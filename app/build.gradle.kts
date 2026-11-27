@@ -5,9 +5,17 @@ plugins {
 android {
     namespace = "com.allniteco.nitelm"
     compileSdk = 37
+    ndkVersion = "29.0.14206865"
+    externalNativeBuild {
+        cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.31.6" }
+    }
     defaultConfig {
         applicationId = "com.allniteco.nitelm"
         minSdk = 26
+        ndk { abiFilters += if (providers.gradleProperty("nitelmDevX86").orNull == "true") "x86_64" else "arm64-v8a" }
+        providers.gradleProperty("nitelmLlamaArchive").orNull?.let { archive ->
+            externalNativeBuild.cmake.arguments += "-DNITELM_LLAMA_ARCHIVE=${file(archive).invariantSeparatorsPath}"
+        }
         targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
@@ -19,7 +27,9 @@ android {
     }
     kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
     buildFeatures { compose = true; buildConfig = true }
-    buildTypes { release { isMinifyEnabled = false } }
+    buildTypes {
+        release { isMinifyEnabled = providers.gradleProperty("nitelmMinifyRelease").orNull == "true" }
+    }
     lint { abortOnError = true }
 }
 dependencies {

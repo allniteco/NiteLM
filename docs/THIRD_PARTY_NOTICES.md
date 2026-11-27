@@ -1,0 +1,8 @@
+# Upstream notices
+
+- llama.cpp and ggml are included from the MIT-licensed pinned llama.cpp archive. Keep the copyright and license text in `LLAMA_CPP_LICENSE.txt`.
+- The upstream archive includes vendor notices for its bundled sources. The common template implementation uses nlohmann JSON. Its MIT license is retained as `NLOHMANN_JSON_LICENSE.txt`. Keep the other notices in the pinned source archive with any redistribution of those sources.
+- Qwen3.5-0.8B and the reference GGUF are distributed under Apache 2.0. Retain `QWEN_LICENSE.txt`, the provenance record, and publisher attributions when distributing weights.
+- This project continues to use the existing Kotlin, AndroidX and Jetpack Compose dependencies. The packaged runtime does not require a network permission or an API key.
+
+[Pinned llama.cpp source and licenses](https://github.com/ggml-org/llama.cpp/tree/8e23278c7c36f4429fb237467d50e2935a91e655/licenses) · [Qwen license](https://huggingface.co/Qwen/Qwen3.5-0.8B/blob/main/LICENSE)

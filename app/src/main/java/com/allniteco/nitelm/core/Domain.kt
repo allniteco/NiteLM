@@ -25,7 +25,8 @@ enum class Destination(val label: String) {
 }
 data class Message(val id: String = UUID.randomUUID().toString(), val user: Boolean, val text: String, val demo: Boolean = false)
 data class Conversation(val id: String = UUID.randomUUID().toString(), val title: String = "New conversation", val messages: List<Message> = emptyList(), val pinned: Boolean = false, val bookmarked: Boolean = false, val project: String = "Personal", val parentId: String? = null, val updatedAt: Long = System.currentTimeMillis())
-data class Preferences(val theme: ThemeChoice = ThemeChoice.System, val mode: Mode = Mode.Adaptive, val reducedMotion: Boolean = false, val textScale: Float = 1f, val context: Int = 2048, val temperature: Float = 0.7f, val topP: Float = 0.9f, val threads: Int = 2, val outputTokens: Int = 512)
+fun defaultInferenceThreads(): Int = ((Runtime.getRuntime().availableProcessors() + 1) / 2).coerceIn(1, 4)
+data class Preferences(val theme: ThemeChoice = ThemeChoice.System, val mode: Mode = Mode.Adaptive, val reducedMotion: Boolean = false, val textScale: Float = 1f, val context: Int = 2048, val temperature: Float = 1f, val topP: Float = 1f, val threads: Int = defaultInferenceThreads(), val outputTokens: Int = 512, val topK: Int = 20, val seed: Int = -1, val presencePenalty: Float = 2f)
 data class ModelCandidate(val id: String, val name: String, val parameters: String, val tier: String, val capability: String, val publisher: String, val description: String)
 object CandidateCatalog {
     val models = listOf(
@@ -42,12 +43,24 @@ object CandidateCatalog {
         (category == "All" || it.capability == category) && listOf(it.name,it.publisher,it.tier,it.description).any { value -> value.contains(query, true) }
     }
 }
+enum class RuntimeState(val label: String) {
+    NoModel("No model installed"), Available("Model available"), Importing("Importing model"),
+    Validating("Validating model"), Loading("Loading model"), Ready("Ready"),
+    Preparing("Preparing context"), Evaluating("Evaluating prompt"), Generating("Generating response"),
+    Cancelling("Cancelling"), Cancelled("Cancelled"), Completed("Completed"), Unloading("Unloading"),
+    ResourceLimited("Available memory is too low"), ThermalRestricted("Device thermal limit reached"), Error("Inference error")
+}
+
+data class InferenceMetrics(val promptTokens: Int, val generatedTokens: Int, val evaluationMs: Long, val firstTokenMs: Long?, val totalMs: Long)
+
 sealed interface GenerationEvent {
     data object Started : GenerationEvent
     data class Delta(val text: String) : GenerationEvent
+    data class Phase(val state: RuntimeState) : GenerationEvent
+    data class Metrics(val value: InferenceMetrics) : GenerationEvent
     data object Completed : GenerationEvent
 }
-data class GenerationRequest(val prompt: String, val mode: Mode, val conversation: List<Message>)
+data class GenerationRequest(val prompt: String, val mode: Mode, val conversation: List<Message>, val configuration: Preferences = Preferences())
 interface IntelligenceEngine {
     val isDemo: Boolean
     fun generate(request: GenerationRequest): Flow<GenerationEvent>

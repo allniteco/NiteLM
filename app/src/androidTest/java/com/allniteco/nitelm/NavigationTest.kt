@@ -18,7 +18,7 @@ class NavigationTest {
     }
     @Test fun opensModeSelector() {
         compose.waitUntil(10_000){compose.onAllNodesWithContentDescription("Choose mode").fetchSemanticsNodes().isNotEmpty()}
-        compose.onNodeWithText("Adaptive · Local first",substring=false).performClick()
+        compose.onNodeWithContentDescription("Choose mode").performClick()
         compose.onNodeWithText("Intelligence Mode",substring=false).assertExists()
     }
 }

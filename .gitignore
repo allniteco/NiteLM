@@ -8,3 +8,4 @@ local.properties
 keystore.properties
 *.gguf
 *.safetensors
+**/.cxx/

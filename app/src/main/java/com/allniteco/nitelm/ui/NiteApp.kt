@@ -8,6 +8,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -42,7 +43,7 @@ import com.allniteco.nitelm.core.*
     fun chat(id:String?) { if(s.generating && id!=s.activeId) {vm.notice("Stop generation before changing conversations."); return}; vm.open(id); routeName=Destination.Chat.name;stack=arrayListOf();draft="";attachment=null }
     BackHandler(route!=Destination.Chat || stack.isNotEmpty()) { back() }
     val ctx=LocalContext.current
-    val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if(uri!=null) { attachment=uri.lastPathSegment?.substringAfterLast('/') ?: "Selected file"; vm.notice("Attachment selected. File analysis is not integrated in Phase 1.") } }
+    val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if(uri!=null) { attachment=uri.lastPathSegment?.substringAfterLast('/') ?: "Selected file"; vm.notice("Attachment selected. File analysis is unavailable in this release.") } }
     val snack=remember { SnackbarHostState() }
     LaunchedEffect(s.notice) { s.notice?.let { snack.showSnackbar(it);vm.notice(null) } }
     Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.background) {
@@ -56,7 +57,7 @@ import com.allniteco.nitelm.core.*
             }
         },bottomBar={ if(route==Destination.Chat || route==Destination.Focus) Column(Modifier.navigationBarsPadding().imePadding().padding(horizontal=12.dp,vertical=8.dp)) {
             if(attachment!=null) RowItem(attachment!!,"Attachment preview only",Icons.Outlined.AttachFile,trailing={ActionIcon(Icons.Outlined.Close,"Remove attachment",{attachment=null})})
-            Composer(draft,{draft=it},s.generating,{toolsSheet=true},{picker.launch(arrayOf("*/*"))},{go(Destination.Voice)},{ if(s.generating) vm.stop() else if(draft.isNotBlank()){vm.send(draft);if(vm.demo && !s.storageError)draft=""} },s.ready && !s.storageError)
+            Composer(draft,{draft=it},s.generating,{toolsSheet=true},{picker.launch(arrayOf("*/*"))},{go(Destination.Voice)},{ if(s.generating) vm.stop() else if(draft.isNotBlank()){if(vm.send(draft))draft=""} },s.ready && !s.storageError && s.model != null && !s.modelBusy)
         } }) { inset ->
             Box(Modifier.fillMaxSize().padding(inset)) {
                 if(!s.ready) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){CircularProgressIndicator()}
@@ -73,7 +74,7 @@ import com.allniteco.nitelm.core.*
                 }
             }
         }
-        if(modeSheet) ModalBottomSheet(onDismissRequest={modeSheet=false}) { Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) { Heading("Intelligence Mode","Choose how NiteLM uses compatible hardware."); Mode.entries.forEach { m-> RowItem(m.name,m.description,modeIcon(m),trailing={RadioButton(s.preferences.mode==m,onClick={vm.preferences{it.copy(mode=m)};modeSheet=false})},onClick={vm.preferences{it.copy(mode=m)};modeSheet=false}) }; RowItem("Model Store","Browse candidate models",Icons.Outlined.Storefront,onClick={modeSheet=false;go(Destination.Models)});Spacer(Modifier.height(16.dp)) } }
+        if(modeSheet) ModalBottomSheet(onDismissRequest={modeSheet=false}) { Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) { Heading("Intelligence Mode","The local CPU runtime uses Inference Configuration. Mode preferences are saved for future runtimes."); Mode.entries.forEach { m-> RowItem(m.name,m.description,modeIcon(m),trailing={RadioButton(s.preferences.mode==m,onClick={vm.preferences{it.copy(mode=m)};modeSheet=false})},onClick={vm.preferences{it.copy(mode=m)};modeSheet=false}) }; RowItem("Model Store","Browse candidate models",Icons.Outlined.Storefront,onClick={modeSheet=false;go(Destination.Models)});Spacer(Modifier.height(16.dp)) } }
         if(toolsSheet) ModalBottomSheet(onDismissRequest={toolsSheet=false}) { Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) { Heading("Attachments & tools","Available actions and future capabilities"); val items=listOf("Attach file" to Icons.Outlined.AttachFile,"Knowledge" to Icons.Outlined.Description,"Voice" to Icons.Outlined.Mic,"Vision" to Icons.Outlined.CameraAlt,"Research" to Icons.Outlined.Science,"Model Store" to Icons.Outlined.Storefront,"Intelligence" to Icons.Outlined.Tune,"Settings" to Icons.Outlined.Settings); items.chunked(2).forEach { pair->Row(Modifier.fillMaxWidth()){pair.forEach { (name,icon)->Box(Modifier.weight(1f)){RowItem(name,icon=icon,onClick={toolsSheet=false;when(name){"Attach file"->picker.launch(arrayOf("*/*"));"Knowledge"->go(Destination.Knowledge);"Voice"->go(Destination.Voice);"Vision"->go(Destination.Vision);"Research"->go(Destination.Research);"Model Store"->go(Destination.Models);"Intelligence"->go(Destination.Intelligence);else->go(Destination.Settings)}})}}} };Spacer(Modifier.height(20.dp)) } }
     }
 }
@@ -88,18 +89,36 @@ fun modeIcon(m:Mode):ImageVector=when(m){Mode.Adaptive->Icons.Outlined.Tune;Mode
 }
 @Composable fun ChatScreen(s:UiState,vm:NiteViewModel,focus:Boolean,onMode:()->Unit,go:(Destination)->Unit,setDraft:(String)->Unit) {
     val active=s.active;val list=rememberLazyListState();val clip=LocalClipboardManager.current
-    LaunchedEffect(s.streaming.length,active?.messages?.size){ if(list.layoutInfo.totalItemsCount>0 && (s.generating || active?.messages?.isNotEmpty()==true)) { if(!list.isScrollInProgress && (list.firstVisibleItemIndex==0 || (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= list.layoutInfo.totalItemsCount-3)) list.scrollToItem(list.layoutInfo.totalItemsCount-1) } }
+    var followTail by remember(active?.id) { mutableStateOf(true) }
+    LaunchedEffect(list, active?.id) {
+        list.interactionSource.interactions.collect { if (it is DragInteraction.Start) followTail = false }
+    }
+    LaunchedEffect(list, active?.id) {
+        snapshotFlow { !list.canScrollForward && !list.isScrollInProgress }.collect {
+            if (it) followTail = true
+        }
+    }
+    LaunchedEffect(s.streaming.length, active?.messages?.size, followTail) {
+        if (followTail && !list.isScrollInProgress && list.layoutInfo.totalItemsCount > 0) {
+            list.scrollToItem(list.layoutInfo.totalItemsCount - 1)
+        }
+    }
     Column(Modifier.fillMaxSize().padding(horizontal=16.dp)) {
-        if(!focus) Panel(selected=true) { RowItem("${s.preferences.mode.name} · Local first",if(vm.demo) "Development preview · no AI model loaded" else "No inference engine installed",modeIcon(s.preferences.mode),trailing={Icon(Icons.Outlined.ExpandMore,"Choose mode")},onClick=onMode) }
+        if(!focus) Panel(selected=true) { RowItem("${s.preferences.mode.name} · Local first",s.model?.let { "${it.name} · ${s.runtime.label}" } ?: s.runtime.label,modeIcon(s.preferences.mode),trailing={Icon(Icons.Outlined.ExpandMore,"Choose mode")},onClick=onMode) }
+        if(s.model==null && active?.messages?.isNotEmpty()==true) {
+            TextButton(onClick={go(if(s.models.isEmpty()) Destination.Import else Destination.Installed)}) {
+                Text(if(s.models.isEmpty()) "Import model" else "Activate model")
+            }
+        }
         if(active==null || active.messages.isEmpty()) {
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical=16.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
                 Spacer(Modifier.height(8.dp));Mark(108.dp);Text("What would you like to explore?",style=MaterialTheme.typography.headlineMedium,textAlign=androidx.compose.ui.text.style.TextAlign.Center); Text("Your intelligence. Your hardware. Your data. Your control.",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
                 listOf(Triple("Be more productive","Plan, organize, and get things done",Icons.Outlined.AutoAwesome),Triple("Understand anything","Explain, summarize, or go deeper",Icons.Outlined.Description),Triple("Build and create","Code, write, design, and more",Icons.Outlined.Code),Triple("Make it yours","Tune intelligence to your work and style",Icons.Outlined.Tune)).forEachIndexed { i,t->Panel { RowItem(t.first,t.second,t.third,trailing={Icon(Icons.Outlined.ChevronRight,null)},onClick={if(i==3)go(Destination.Intelligence)else setDraft(listOf("Help me plan ","Explain ","Help me create ")[i])}) } }
-                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){Icon(Icons.Outlined.Info,null,tint=MaterialTheme.colorScheme.primary);Note(if(vm.demo) "Frontend preview · scripted responses only" else "AI engine not installed")}; TextButton(onClick={go(Destination.Models)}){Text("Explore models")}
+                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){Icon(Icons.Outlined.Info,null,tint=MaterialTheme.colorScheme.primary);Note(s.model?.label ?: s.runtime.label)}; TextButton(onClick={go(Destination.Models)}){Text("Explore models")}; if(s.model==null) TextButton(onClick={go(if(s.models.isEmpty()) Destination.Import else Destination.Installed)}){Text(if(s.models.isEmpty()) "Import model" else "Activate model")}
             }
         } else LazyColumn(Modifier.weight(1f),state=list,contentPadding=PaddingValues(vertical=12.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
-            items(active.messages,key={it.id}) { m-> MessageView(m); if(!m.user) Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){ActionIcon(Icons.Outlined.ContentCopy,"Copy response",{clip.setText(AnnotatedString(m.text))});ActionIcon(Icons.Outlined.Refresh,"Regenerate",{vm.regenerate()},!s.generating && active.messages.lastOrNull()?.id==m.id);ActionIcon(Icons.Outlined.BookmarkBorder,"Bookmark conversation",{vm.modify(active.id){it.copy(bookmarked=!it.bookmarked)}});ActionIcon(Icons.Outlined.MoreVert,"Conversation options",{go(Destination.Branches)})} }
-            if(s.generating) item("stream") { Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){Mark(32.dp);Text("Scripted preview generating",style=MaterialTheme.typography.titleSmall);Spacer(Modifier.weight(1f));TextButton(onClick={vm.stop()}){Text("Stop")}};if(!s.preferences.reducedMotion) LinearProgressIndicator(Modifier.fillMaxWidth());RichText(s.streaming) }
+            items(active.messages,key={it.id}) { m-> MessageView(m); if(!m.user) Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){ActionIcon(Icons.Outlined.ContentCopy,"Copy response",{clip.setText(AnnotatedString(m.text))});ActionIcon(Icons.Outlined.Refresh,"Regenerate",{vm.regenerate()},!s.generating && !s.modelBusy && s.model != null && active.messages.lastOrNull()?.id==m.id);ActionIcon(Icons.Outlined.BookmarkBorder,"Bookmark conversation",{vm.modify(active.id){it.copy(bookmarked=!it.bookmarked)}});ActionIcon(Icons.Outlined.MoreVert,"Conversation options",{go(Destination.Branches)})} }
+            if(s.generating) item("stream") { Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){Mark(32.dp);Text(s.runtime.label,style=MaterialTheme.typography.titleSmall);Spacer(Modifier.weight(1f));TextButton(onClick={vm.stop()}){Text("Stop")}};if(!s.preferences.reducedMotion) LinearProgressIndicator(Modifier.fillMaxWidth());RichText(s.streaming) }
             item("actions"){Row{TextButton(onClick={go(Destination.Branches)}){Text("Manage conversation")};if(!focus)TextButton(onClick={go(Destination.Focus)}){Text("Focus")}}}
         }
     }
