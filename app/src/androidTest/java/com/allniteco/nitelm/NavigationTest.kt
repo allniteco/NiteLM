@@ -21,4 +21,13 @@ class NavigationTest {
         compose.onNodeWithContentDescription("Choose mode").performClick()
         compose.onNodeWithText("Intelligence Mode",substring=false).assertExists()
     }
+    @Test fun homeTabReturnsToStart() {
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithText("What would you like to explore?").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithContentDescription("History").performClick()
+        compose.onNodeWithText("Search conversations").assertExists()
+        compose.onNodeWithContentDescription("Home").performClick()
+        compose.onNodeWithText("What would you like to explore?").assertExists()
+    }
 }

@@ -25,19 +25,19 @@ import com.allniteco.nitelm.core.*
 import java.text.DateFormat
 import java.util.Date
 
-@Composable private fun Page(content:@Composable ColumnScope.()->Unit) { Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=16.dp,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(12.dp),content=content) }
+@Composable private fun Page(content:@Composable ColumnScope.()->Unit) { Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start=16.dp,end=16.dp,top=12.dp + LocalHeaderClearance.current,bottom=12.dp + LocalDockClearance.current),verticalArrangement=Arrangement.spacedBy(10.dp),content=content) }
 @Composable private fun LinkRow(title:String,desc:String,icon:ImageVector,onClick:()->Unit) { RowItem(title,desc,icon,trailing={Icon(Icons.Outlined.ChevronRight,null)},onClick=onClick) }
 @Composable private fun Empty(title:String,desc:String,icon:ImageVector,action:String?=null,onAction:()->Unit={}) { Panel { Icon(icon,null,tint=MaterialTheme.colorScheme.primary,modifier=Modifier.size(32.dp));Text(title,style=MaterialTheme.typography.titleLarge);Text(desc,style=MaterialTheme.typography.bodyMedium);if(action!=null)TextButton(onClick=onAction){Text(action)} } }
 @Composable fun HistoryScreen(s:UiState,open:(String)->Unit,projects:()->Unit,projectOnly:Boolean,manage:(String)->Unit) {
     var query by rememberSaveable { mutableStateOf("") };var filter by rememberSaveable { mutableStateOf("All") }
     val items=s.conversations.filter{c->(filter=="All" || c.project==filter) && (c.title.contains(query,true)||c.messages.any{it.text.contains(query,true)})}.sortedWith(compareByDescending<Conversation>{it.pinned}.thenByDescending{it.updatedAt})
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(8.dp),contentPadding=PaddingValues(vertical=12.dp)) {
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(8.dp),contentPadding=PaddingValues(top=12.dp + LocalHeaderClearance.current,bottom=12.dp + LocalDockClearance.current)) {
         item { Heading(if(projectOnly)"Projects" else "Conversations","Your conversations, organized and easy to find.") }
         item { OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),singleLine=true,leadingIcon={Icon(Icons.Outlined.Search,null)},placeholder={Text("Search conversations")}) }
         item { Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){(listOf("All","Personal","Research","Work")+s.conversations.map{it.project}).distinct().forEach { f->FilterChip(filter==f,{filter=f},{Text(f)}) }} }
         if(!projectOnly)item{LinkRow("Projects","Organize your conversations",Icons.Outlined.Folder,projects)}
         if(items.isEmpty())item { Empty("No conversations found","Start a new conversation or change the search filter.",Icons.Outlined.ChatBubbleOutline) }
-        items(items,key={it.id}) { c->Panel { RowItem(c.title,"${c.project} · ${DateFormat.getDateTimeInstance(DateFormat.SHORT,DateFormat.SHORT).format(Date(c.updatedAt))}",if(c.pinned) Icons.Outlined.PushPin else Icons.Outlined.ChatBubbleOutline,trailing={ActionIcon(Icons.Outlined.MoreVert,"Manage ${c.title}",{manage(c.id)})},onClick={open(c.id)}) } }
+        items(items,key={it.id}) { c->Panel(tiles = true) { RowItem(c.title,"${c.project} · ${DateFormat.getDateTimeInstance(DateFormat.SHORT,DateFormat.SHORT).format(Date(c.updatedAt))}",if(c.pinned) Icons.Outlined.PushPin else Icons.Outlined.ChatBubbleOutline,trailing={ActionIcon(Icons.Outlined.MoreVert,"Manage ${c.title}",{manage(c.id)})},onClick={open(c.id)}) } }
     }
 }
 @Composable fun ManageScreen(s:UiState,vm:NiteViewModel,open:(String?)->Unit) {
@@ -60,7 +60,7 @@ import java.util.Date
 @Composable fun ModelsScreen(details:(String)->Unit,go:(Destination)->Unit) {
     var query by rememberSaveable{mutableStateOf("")};var filter by rememberSaveable{mutableStateOf("All")}
     val models=CandidateCatalog.filter(query,filter)
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal=16.dp),contentPadding=PaddingValues(vertical=12.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal=16.dp),contentPadding=PaddingValues(top=12.dp + LocalHeaderClearance.current,bottom=12.dp + LocalDockClearance.current),verticalArrangement=Arrangement.spacedBy(10.dp)) {
         item{Heading("AI Model Store","Browse models and import the local Qwen artifact")}
         item{OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),leadingIcon={Icon(Icons.Outlined.Search,null)},singleLine=true,placeholder={Text("Search models")})}
         item{Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){listOf("All","Chat","Reasoning","Vision","Audio","Embeddings").forEach{f->FilterChip(filter==f,{filter=f},{Text(f)})}}}
@@ -68,7 +68,13 @@ import java.util.Date
         item{Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){OutlinedButton({go(Destination.Installed)},Modifier.weight(1f)){Text("Installed")};OutlinedButton({go(Destination.Downloads)},Modifier.weight(1f)){Text("Downloads")}}}
         item{Section("Models (${models.size})")}
         if(models.isEmpty())item{Empty("No matching models","Try a different search.",Icons.Outlined.Search)}
-        items(models,key={it.id}){m->Panel{RowItem(m.name,"${m.publisher} · ${m.parameters} parameters",Icons.Outlined.Memory,trailing={Icon(Icons.Outlined.ChevronRight,null)},onClick={details(m.id)});Text(m.description,style=MaterialTheme.typography.bodyMedium);Note(if (m.id == "qwen-lite") "Reference GGUF · local import" else "${m.tier} · ${m.capability} · Candidate");TextButton({details(m.id)}){Text("View details")}}}
+        items(models, key = { it.id }) { model ->
+            Panel(tiles = true) {
+                RowItem(model.name, "${model.publisher} · ${model.parameters} parameters",
+                    Icons.Outlined.Memory, trailing = { Icon(Icons.Outlined.ChevronRight, null) },
+                    onClick = { details(model.id) })
+            }
+        }
         item{LinkRow("Import model","Select a local GGUF file",Icons.Outlined.FileOpen){go(Destination.Import)}}
     }
 }
@@ -89,7 +95,13 @@ import java.util.Date
     Page { Heading(m.name,"${m.publisher} · ${m.capability}");Panel(selected=true){RowItem("${m.parameters} parameters",m.tier,Icons.Outlined.Memory);Text(m.description);Note("Candidate metadata · no installed model")};Section("Model information");listOf("Publisher" to m.publisher,"Parameters" to m.parameters,"Runtime" to "Pending validation","Context length" to "Not verified","License" to "Review required","File size" to "Unknown","Required RAM" to "Not measured").forEach{(a,b)->RowItem(a,b)};Section("Quantization preference");Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){listOf("Q2","Q3","Q4","Q5","Q6","Q8").forEach{q->FilterChip(variant==q,{variant=q},{Text(q)})}};Note("Selection is illustrative. Actual variants depend on the chosen artifact.");Section("Execution location");RowItem("This device","Local execution planned",Icons.Outlined.PhoneAndroid);RowItem("Personal computer","Not connected · future capability",Icons.Outlined.Computer);RowItem("Authorized cloud","Disabled · future capability",Icons.Outlined.CloudOff);Button(onClick={},enabled=false,modifier=Modifier.fillMaxWidth()){Text("Download unavailable")};TextButton({go(Destination.Models)}){Text("Back to Model Store")}}
 }
 @Composable fun IntelligenceScreen(s:UiState,vm:NiteViewModel,go:(Destination)->Unit) {
-    Page { Heading("Intelligence Control Center","Choose how NiteLM thinks, runs and uses your device.");Mode.entries.chunked(2).forEach{pair->Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){pair.forEach{m->Box(Modifier.weight(1f)){Panel(selected=s.preferences.mode==m){RowItem(m.name,icon=modeIcon(m),onClick={vm.preferences{it.copy(mode=m)}});Note(m.description);RadioButton(s.preferences.mode==m,{vm.preferences{it.copy(mode=m)}})}}}}};Panel(selected=true){Text(s.preferences.mode.name,style=MaterialTheme.typography.titleLarge);Text(s.preferences.mode.description);Note("Mode preference saved · CPU execution uses Inference Configuration")};Section("Execution location");RowItem("This device","Local CPU inference",Icons.Outlined.PhoneAndroid,trailing={Icon(Icons.Outlined.CheckCircle,null,tint=MaterialTheme.colorScheme.primary)});RowItem("My computer","Unavailable",Icons.Outlined.Computer);RowItem("Authorized cloud","Unavailable · no network permission",Icons.Outlined.CloudOff);Section("Configuration");LinkRow("Model Store","Browse model candidates",Icons.Outlined.Storefront){go(Destination.Models)};LinkRow("Hardware capability","View actual available device resources",Icons.Outlined.DeveloperBoard){go(Destination.Hardware)};LinkRow("Model recommendations","Device information and candidate models",Icons.Outlined.AutoAwesome){go(Destination.Recommend)};LinkRow("Inference configuration","Saved settings for a future runtime",Icons.Outlined.Tune){go(Destination.Configuration)};LinkRow("Model benchmarks","Latest local inference timings",Icons.Outlined.Speed){go(Destination.Benchmarks)};LinkRow("Privacy","Local data controls",Icons.Outlined.Shield){go(Destination.Privacy)}}
+    Page { Heading("Intelligence Control Center","Choose how NiteLM thinks, runs and uses your device.");Mode.entries.forEach { mode ->
+        Panel(selected = s.preferences.mode == mode, tiles = true) {
+            RowItem(mode.name, mode.description, modeIcon(mode),
+                trailing = { RadioButton(s.preferences.mode == mode, onClick = null) },
+                onClick = { vm.preferences { it.copy(mode = mode) } })
+        }
+    };Panel(selected=true){Text(s.preferences.mode.name,style=MaterialTheme.typography.titleLarge);Text(s.preferences.mode.description);Note("Mode preference saved · CPU execution uses Inference Configuration")};Section("Execution location");RowItem("This device","Local CPU inference",Icons.Outlined.PhoneAndroid,trailing={Icon(Icons.Outlined.CheckCircle,null,tint=MaterialTheme.colorScheme.primary)});RowItem("My computer","Unavailable",Icons.Outlined.Computer);RowItem("Authorized cloud","Unavailable · no network permission",Icons.Outlined.CloudOff);Section("Configuration");LinkRow("Model Store","Browse model candidates",Icons.Outlined.Storefront){go(Destination.Models)};LinkRow("Hardware capability","View actual available device resources",Icons.Outlined.DeveloperBoard){go(Destination.Hardware)};LinkRow("Model recommendations","Device information and candidate models",Icons.Outlined.AutoAwesome){go(Destination.Recommend)};LinkRow("Inference configuration","Saved settings for a future runtime",Icons.Outlined.Tune){go(Destination.Configuration)};LinkRow("Model benchmarks","Latest local inference timings",Icons.Outlined.Speed){go(Destination.Benchmarks)};LinkRow("Privacy","Local data controls",Icons.Outlined.Shield){go(Destination.Privacy)}}
 }
 private data class DeviceInfo(val ram:Long,val freeRam:Long,val totalDisk:Long,val freeDisk:Long,val battery:Int,val cpu:Int,val lowMemory:Boolean,val charging:Boolean)
 private fun device(context:Context):DeviceInfo {val am=context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager;val mem=ActivityManager.MemoryInfo().also{am.getMemoryInfo(it)};val stat=StatFs(context.filesDir.path);val bm=context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager;return DeviceInfo(mem.totalMem,mem.availMem,stat.totalBytes,stat.availableBytes,bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY),Runtime.getRuntime().availableProcessors(),mem.lowMemory,bm.isCharging)}
@@ -162,8 +174,58 @@ private fun gb(v:Long)=String.format(java.util.Locale.ROOT,"%.2f GB",v/1e9)
 @Composable fun SettingsScreen(route:Destination,s:UiState,vm:NiteViewModel,go:(Destination)->Unit) {
     val ctx=LocalContext.current;var clear by remember{mutableStateOf(false)}
     Page { when(route){
-        Destination.Settings->{Heading("Settings","Make NiteLM yours.");LinkRow("Language & accessibility","Display and text preferences",Icons.Outlined.Language){go(Destination.Accessibility)};LinkRow("Appearance",s.preferences.theme.name,Icons.Outlined.Palette){go(Destination.Appearance)};LinkRow("Intelligence","Modes, hardware and inference settings",Icons.Outlined.AutoAwesome){go(Destination.Intelligence)};LinkRow("Model Store","Explore model candidates",Icons.Outlined.Storefront){go(Destination.Models)};LinkRow("Privacy Center","Control your data",Icons.Outlined.Shield){go(Destination.Privacy)};LinkRow("Storage management","Local data and capacity",Icons.Outlined.Storage){go(Destination.Storage)};LinkRow("About NiteLM","Version, developer and dependency notices",Icons.Outlined.Info){go(Destination.About)}}
-        Destination.Appearance->{Heading("Appearance","Choose a theme for NiteLM.");ThemeChoice.entries.forEach{t->Panel(selected=s.preferences.theme==t){RowItem(t.name,when(t){ThemeChoice.System->"Follow device appearance";ThemeChoice.Light->"Pure white";ThemeChoice.Dark->"Deep graphite";ThemeChoice.Black->"AMOLED black"},Icons.Outlined.Palette,trailing={RadioButton(s.preferences.theme==t,{vm.preferences{it.copy(theme=t)}})},onClick={vm.preferences{it.copy(theme=t)}})}};RowItem("Reduced motion","Disable optional animation",Icons.Outlined.MotionPhotosOff,trailing={Switch(s.preferences.reducedMotion,{v->vm.preferences{it.copy(reducedMotion=v)}})})}
+        Destination.Settings -> {
+            Section("Personalization")
+            Panel(tiles = true) {
+                LinkRow("Appearance", s.preferences.theme.name, Icons.Outlined.Palette) { go(Destination.Appearance) }
+                HorizontalDivider()
+                LinkRow("Language & accessibility", "Display and text preferences", Icons.Outlined.Language) {
+                    go(Destination.Accessibility)
+                }
+            }
+            Section("On-device intelligence")
+            Panel(tiles = true) {
+                LinkRow("Intelligence", "Modes, hardware and inference settings", Icons.Outlined.AutoAwesome) {
+                    go(Destination.Intelligence)
+                }
+                HorizontalDivider()
+                LinkRow("Model Store", "Browse and import GGUF models", Icons.Outlined.Storefront) { go(Destination.Models) }
+            }
+            Section("Data & support")
+            Panel(tiles = true) {
+                LinkRow("Privacy Center", "Control your data", Icons.Outlined.Shield) { go(Destination.Privacy) }
+                HorizontalDivider()
+                LinkRow("Storage management", "Local data and capacity", Icons.Outlined.Storage) { go(Destination.Storage) }
+                HorizontalDivider()
+                LinkRow("About NiteLM", "Version and dependency notices", Icons.Outlined.Info) { go(Destination.About) }
+            }
+        }
+        Destination.Appearance -> {
+            Section("Display mode")
+            Panel(tiles = true) {
+                ThemeChoice.entries.forEachIndexed { index, theme ->
+                    if (index != 0) HorizontalDivider()
+                    val select = { vm.preferences { it.copy(theme = theme) } }
+                    RowItem(
+                        theme.name,
+                        when (theme) {
+                            ThemeChoice.System -> "Follow device appearance"
+                            ThemeChoice.Light -> "Soft light"
+                            ThemeChoice.Dark -> "Deep graphite"
+                            ThemeChoice.Black -> "AMOLED black"
+                        },
+                        Icons.Outlined.Palette,
+                        trailing = { RadioButton(s.preferences.theme == theme, onClick = null) },
+                        onClick = select,
+                    )
+                }
+            }
+            Section("Motion")
+            Panel(tiles = true) {
+                RowItem("Reduced motion", "Disable optional animation", Icons.Outlined.MotionPhotosOff,
+                    trailing = { Switch(s.preferences.reducedMotion, { value -> vm.preferences { it.copy(reducedMotion = value) } }) })
+            }
+        }
         Destination.Accessibility->{Heading("Language & Accessibility","Readable, comfortable interaction.");RowItem("Language","English · additional translations not yet implemented",Icons.Outlined.Language);SettingSlider("Text size",s.preferences.textScale,.85f..1.4f,10,"${(s.preferences.textScale*100).toInt()}%"){v->vm.preferences{it.copy(textScale=v)}};RowItem("Reduced motion","Saved accessibility preference",Icons.Outlined.MotionPhotosOff,trailing={Switch(s.preferences.reducedMotion,{v->vm.preferences{it.copy(reducedMotion=v)}})});Note("Android system font scaling is respected. TalkBack labels are supplied for icon actions; device accessibility testing remains pending.")}
         Destination.Privacy->{Heading("Privacy Center","Your intelligence. Your data. Your control.");Panel(selected=true){RowItem("On-device inference","This build has no Internet permission",Icons.Outlined.Shield);Note("Conversations are saved in app-private local storage. Additional application-level encryption is not implemented yet. Android backup is disabled.")};RowItem("Remote inference","Unavailable",Icons.Outlined.CloudOff);RowItem("Telemetry and advertising","Not included",Icons.Outlined.VisibilityOff);LinkRow("Manage local data","Review and delete saved conversations",Icons.Outlined.Storage){go(Destination.Storage)}}
         Destination.Storage->{val d=remember{device(ctx)};Heading("Storage Management","Manage local conversation data.");Panel{Text(gb(d.freeDisk),style=MaterialTheme.typography.headlineLarge);Note("Free of ${gb(d.totalDisk)} device filesystem capacity")};RowItem("Conversations","${s.conversations.size} saved conversations",Icons.Outlined.ChatBubbleOutline);RowItem("Installed models","${s.models.size} · ${gb(s.models.sumOf { it.size })}",Icons.Outlined.Layers);OutlinedButton(onClick={clear=true},enabled=!s.generating && s.conversations.isNotEmpty()){Text("Delete all conversations")};Note("Deletion removes local records; this is not secure physical erasure.")}
