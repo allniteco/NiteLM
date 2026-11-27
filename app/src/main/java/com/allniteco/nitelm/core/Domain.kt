@@ -1,0 +1,70 @@
+package com.allniteco.nitelm.core
+
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.delay
+import java.util.UUID
+
+enum class ThemeChoice { System, Light, Dark, Black }
+enum class Mode(val description: String) {
+    Adaptive("Balances quality and speed within your privacy settings."),
+    Lite("Fast, efficient assistance for low-memory devices."),
+    Standard("Balanced general use for everyday tasks."),
+    Advanced("Deeper reasoning on capable hardware."),
+    Expert("Complex academic and professional tasks."),
+    Ultra("Extended compute on compatible authorized hardware.")
+}
+enum class Destination(val label: String) {
+    Chat("NiteLM"), History("Conversations"), Branches("Conversation management"), Focus("Focus"),
+    Models("Model Store"), Details("Model Details"), Installed("Installed Models"), Downloads("Model Downloads"),
+    Recommend("Model Recommendations"), Intelligence("Intelligence Control Center"), Hardware("Hardware Capability"),
+    Configuration("Inference Configuration"), Benchmarks("Model Benchmarks"), Import("Import Model"),
+    Settings("Settings"), Appearance("Appearance"), Accessibility("Language & Accessibility"), Privacy("Privacy Center"),
+    Storage("Storage Management"), About("About NiteLM"), Projects("Projects"), Tools("Tools"),
+    Knowledge("Knowledge"), Voice("Voice Intelligence"), Vision("Vision Intelligence"), Research("Research Workspace")
+}
+data class Message(val id: String = UUID.randomUUID().toString(), val user: Boolean, val text: String, val demo: Boolean = false)
+data class Conversation(val id: String = UUID.randomUUID().toString(), val title: String = "New conversation", val messages: List<Message> = emptyList(), val pinned: Boolean = false, val bookmarked: Boolean = false, val project: String = "Personal", val parentId: String? = null, val updatedAt: Long = System.currentTimeMillis())
+data class Preferences(val theme: ThemeChoice = ThemeChoice.System, val mode: Mode = Mode.Adaptive, val reducedMotion: Boolean = false, val textScale: Float = 1f, val context: Int = 2048, val temperature: Float = 0.7f, val topP: Float = 0.9f, val threads: Int = 2, val outputTokens: Int = 512)
+data class ModelCandidate(val id: String, val name: String, val parameters: String, val tier: String, val capability: String, val publisher: String, val description: String)
+object CandidateCatalog {
+    val models = listOf(
+        ModelCandidate("qwen-lite", "Qwen 3.5 · 0.8B", "0.8B", "Lite", "Chat", "Qwen", "Lightweight candidate for basic assistance."),
+        ModelCandidate("qwen-standard", "Qwen 3.5 · 2B", "2B", "Standard", "Chat", "Qwen", "Balanced candidate for everyday conversations."),
+        ModelCandidate("qwen-advanced", "Qwen 3.5 · 4B", "4B", "Advanced", "Chat", "Qwen", "Candidate for more demanding text tasks."),
+        ModelCandidate("qwen-9b", "Qwen 3.5 · 9B", "9B", "Advanced", "Chat", "Qwen", "Candidate for high-memory devices."),
+        ModelCandidate("gemma", "Gemma family", "Varies", "Advanced", "Vision", "Google", "Multimodal candidate; runtime validation required."),
+        ModelCandidate("whisper", "Whisper family", "Varies", "Specialized", "Audio", "OpenAI", "Offline transcription candidate."),
+        ModelCandidate("gpt-oss", "GPT-OSS family", "20B / 120B", "Expert", "Reasoning", "OpenAI", "Candidate for compatible personal computers."),
+        ModelCandidate("embeddings", "Embedding models", "Varies", "Specialized", "Embeddings", "Various", "Candidate for local semantic retrieval.")
+    )
+    fun filter(query: String, category: String): List<ModelCandidate> = models.filter {
+        (category == "All" || it.capability == category) && listOf(it.name,it.publisher,it.tier,it.description).any { value -> value.contains(query, true) }
+    }
+}
+sealed interface GenerationEvent {
+    data object Started : GenerationEvent
+    data class Delta(val text: String) : GenerationEvent
+    data object Completed : GenerationEvent
+}
+data class GenerationRequest(val prompt: String, val mode: Mode, val conversation: List<Message>)
+interface IntelligenceEngine {
+    val isDemo: Boolean
+    fun generate(request: GenerationRequest): Flow<GenerationEvent>
+}
+/** Deliberately deterministic fixture; never answers a real question. */
+class PreviewEngine : IntelligenceEngine {
+    override val isDemo = true
+    override fun generate(request: GenerationRequest): Flow<GenerationEvent> = flow {
+        emit(GenerationEvent.Started)
+        val content = "**Frontend demonstration**\n\nThis is a scripted response, not AI inference. Your message is stored locally.\n\n## What this preview demonstrates\n- Streaming response rendering\n- Cancellation and conversation history\n- Local settings and model-management navigation\n\n## Technical formatting preview\nExample equation: f(x) = x²\n```kotlin\nval squares = (1..5).map { it * it }\n```\n\nActual answers will become available when a verified model and inference runtime are integrated."
+        for (piece in content.chunked(12)) { delay(35); emit(GenerationEvent.Delta(piece)) }
+        emit(GenerationEvent.Completed)
+    }
+}
+class UnavailableEngine : IntelligenceEngine {
+    override val isDemo = false
+    override fun generate(request: GenerationRequest): Flow<GenerationEvent> = flow { error("No verified inference runtime is installed.") }
+}
+fun Conversation.appendUser(text: String): Conversation = copy(title = if (messages.isEmpty()) text.take(64) else title, messages = messages + Message(user = true,text = text), updatedAt = System.currentTimeMillis())
+fun Conversation.branch(): Conversation = copy(id = UUID.randomUUID().toString(), title = "$title (branch)", parentId = id, pinned = false, updatedAt = System.currentTimeMillis())
