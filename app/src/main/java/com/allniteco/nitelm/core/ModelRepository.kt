@@ -17,7 +17,7 @@ data class ModelSelection(val uri: Uri, val name: String, val size: Long?,
     val architecture: String? = null, val modelName: String? = null, val preflightError: String? = null)
 data class LocalModel(val sha256: String, val name: String, val architecture: String, val size: Long) {
     val referenceArtifact get() = sha256 == ModelRepository.REFERENCE_SHA
-    val label get() = if (referenceArtifact) "Qwen · 0.8B · Q4_K_M" else "$architecture · user import"
+    val label get() = ModelRepository.knownLabel(sha256) ?: "$architecture · user import"
 }
 
 class ModelRepository(private val context: Context) {
@@ -102,7 +102,8 @@ class ModelRepository(private val context: Context) {
             }
             if (selection.size != null && copied != selection.size) throw IOException("The selected file was incomplete or changed during import")
             val hash = digest.digest().joinToString("") { "%02x".format(it) }
-            if (selection.name == REFERENCE_NAME && hash != REFERENCE_SHA) throw IOException("Checksum mismatch for the reference model")
+            val expected = knownArtifacts[selection.name]?.first
+            if (expected != null && hash != expected) throw IOException("Checksum mismatch for the named model artifact")
             val model = inspect(partial, hash)
             if (file(model).exists()) throw IOException("This model is already installed")
             validate(partial)
@@ -126,7 +127,8 @@ class ModelRepository(private val context: Context) {
         val metadata = header.read()
         val architecture = metadata["general.architecture"]
         if (architecture != ARCHITECTURE) throw IOException("Unsupported GGUF architecture: ${architecture ?: "unknown"}")
-        val name = if (hash == REFERENCE_SHA) "Qwen3.5-0.8B" else metadata["general.name"]?.take(100) ?: "Imported model"
+        val name = knownArtifacts.entries.firstOrNull { it.value.first == hash }?.key?.removeSuffix("-Q4_K_M.gguf")
+            ?: metadata["general.name"]?.take(100) ?: "Imported model"
         LocalModel(hash, name, architecture, file.length())
     }
 
@@ -135,6 +137,18 @@ class ModelRepository(private val context: Context) {
         private const val ARCHITECTURE = "qwen35"
         const val REFERENCE_NAME = "Qwen3.5-0.8B-Q4_K_M.gguf"
         const val REFERENCE_SHA = "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517"
+        private val knownArtifacts = mapOf(
+            REFERENCE_NAME to (REFERENCE_SHA to "Qwen · 0.8B · Q4_K_M"),
+            "Qwen3.5-2B-Q4_K_M.gguf" to
+                ("aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223" to "Qwen · 2B · Q4_K_M"),
+            "Qwen3.5-4B-Q4_K_M.gguf" to
+                ("00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4" to "Qwen · 4B · Q4_K_M"),
+            "Qwen3.5-9B-Q4_K_M.gguf" to
+                ("03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8" to "Qwen · 9B · Q4_K_M"),
+        )
+
+        internal fun knownLabel(sha256: String): String? =
+            knownArtifacts.values.firstOrNull { it.first == sha256 }?.second
     }
 }
 

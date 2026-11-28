@@ -9,4 +9,6 @@
 # class:
 #-keepclassmembers class fqcn.of.javascript.interface.for.webview {
 #   public *;
-#}-keep class com.allniteco.nitelm.core.NativeBridge { native <methods>; }
+#}
+
+-keep class com.allniteco.nitelm.core.NativeBridge { native <methods>; }

@@ -25,13 +25,13 @@ import com.allniteco.nitelm.core.*
 import java.text.DateFormat
 import java.util.Date
 
-@Composable private fun Page(content:@Composable ColumnScope.()->Unit) { Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start=16.dp,end=16.dp,top=12.dp + LocalHeaderClearance.current,bottom=12.dp + LocalDockClearance.current),verticalArrangement=Arrangement.spacedBy(10.dp),content=content) }
+@Composable private fun Page(content:@Composable ColumnScope.()->Unit) { Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) { content() } }
 @Composable private fun LinkRow(title:String,desc:String,icon:ImageVector,onClick:()->Unit) { RowItem(title,desc,icon,trailing={Icon(Icons.Outlined.ChevronRight,null)},onClick=onClick) }
 @Composable private fun Empty(title:String,desc:String,icon:ImageVector,action:String?=null,onAction:()->Unit={}) { Panel { Icon(icon,null,tint=MaterialTheme.colorScheme.primary,modifier=Modifier.size(32.dp));Text(title,style=MaterialTheme.typography.titleLarge);Text(desc,style=MaterialTheme.typography.bodyMedium);if(action!=null)TextButton(onClick=onAction){Text(action)} } }
 @Composable fun HistoryScreen(s:UiState,open:(String)->Unit,projects:()->Unit,projectOnly:Boolean,manage:(String)->Unit) {
     var query by rememberSaveable { mutableStateOf("") };var filter by rememberSaveable { mutableStateOf("All") }
     val items=s.conversations.filter{c->(filter=="All" || c.project==filter) && (c.title.contains(query,true)||c.messages.any{it.text.contains(query,true)})}.sortedWith(compareByDescending<Conversation>{it.pinned}.thenByDescending{it.updatedAt})
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(8.dp),contentPadding=PaddingValues(top=12.dp + LocalHeaderClearance.current,bottom=12.dp + LocalDockClearance.current)) {
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(8.dp),contentPadding=PaddingValues(bottom=12.dp)) {
         item { Heading(if(projectOnly)"Projects" else "Conversations","Your conversations, organized and easy to find.") }
         item { OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),singleLine=true,leadingIcon={Icon(Icons.Outlined.Search,null)},placeholder={Text("Search conversations")}) }
         item { Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){(listOf("All","Personal","Research","Work")+s.conversations.map{it.project}).distinct().forEach { f->FilterChip(filter==f,{filter=f},{Text(f)}) }} }
@@ -54,13 +54,13 @@ import java.util.Date
         LinkRow("Duplicate","Create an independent copy",Icons.Outlined.ContentCopy){vm.duplicate(c.id)}
         LinkRow("Delete","Remove this conversation from local history",Icons.Outlined.DeleteOutline){if(!s.generating)deletion=true else vm.notice("Stop generation first.")}
     }
-    if((rename||project)&&c!=null) AlertDialog(onDismissRequest={rename=false;project=false},title={Text(if(rename)"Rename conversation" else "Move to project")},text={OutlinedTextField(text,{text=it},singleLine=true)},confirmButton={TextButton(onClick={vm.modify(c.id){if(rename)it.copy(title=text.trim().take(100))else it.copy(project=text.trim().take(50))};rename=false;project=false},enabled=text.isNotBlank()){Text("Save")}},dismissButton={TextButton(onClick={rename=false;project=false}){Text("Cancel")}})
-    if(deletion&&c!=null)AlertDialog(onDismissRequest={deletion=false},title={Text("Delete conversation?")},text={Text("This removes the saved conversation from NiteLM.")},confirmButton={TextButton(onClick={vm.delete(c.id);deletion=false;open(null)}){Text("Delete")}},dismissButton={TextButton(onClick={deletion=false}){Text("Cancel")}})
+    if((rename||project)&&c!=null) AlertDialog(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp, onDismissRequest={rename=false;project=false},title={Text(if(rename)"Rename conversation" else "Move to project")},text={OutlinedTextField(text,{text=it},singleLine=true)},confirmButton={TextButton(onClick={vm.modify(c.id){if(rename)it.copy(title=text.trim().take(100))else it.copy(project=text.trim().take(50))};rename=false;project=false},enabled=text.isNotBlank()){Text("Save")}},dismissButton={TextButton(onClick={rename=false;project=false}){Text("Cancel")}})
+    if(deletion&&c!=null)AlertDialog(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp, onDismissRequest={deletion=false},title={Text("Delete conversation?")},text={Text("This removes the saved conversation from NiteLM.")},confirmButton={TextButton(onClick={vm.delete(c.id);deletion=false;open(null)}){Text("Delete")}},dismissButton={TextButton(onClick={deletion=false}){Text("Cancel")}})
 }
 @Composable fun ModelsScreen(details:(String)->Unit,go:(Destination)->Unit) {
     var query by rememberSaveable{mutableStateOf("")};var filter by rememberSaveable{mutableStateOf("All")}
     val models=CandidateCatalog.filter(query,filter)
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal=16.dp),contentPadding=PaddingValues(top=12.dp + LocalHeaderClearance.current,bottom=12.dp + LocalDockClearance.current),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal=16.dp),contentPadding=PaddingValues(bottom=12.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
         item{Heading("AI Model Store","Browse models and import the local Qwen artifact")}
         item{OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),leadingIcon={Icon(Icons.Outlined.Search,null)},singleLine=true,placeholder={Text("Search models")})}
         item{Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){listOf("All","Chat","Reasoning","Vision","Audio","Embeddings").forEach{f->FilterChip(filter==f,{filter=f},{Text(f)})}}}
@@ -175,8 +175,10 @@ private fun gb(v:Long)=String.format(java.util.Locale.ROOT,"%.2f GB",v/1e9)
     val ctx=LocalContext.current;var clear by remember{mutableStateOf(false)}
     Page { when(route){
         Destination.Settings -> {
-            Section("Personalization")
+            Section("Your NiteLM")
             Panel(tiles = true) {
+                LinkRow("Personalization", "Local profile and response preferences", Icons.Outlined.PersonOutline) { go(Destination.Personalization) }
+                HorizontalDivider()
                 LinkRow("Appearance", s.preferences.theme.name, Icons.Outlined.Palette) { go(Destination.Appearance) }
                 HorizontalDivider()
                 LinkRow("Language & accessibility", "Display and text preferences", Icons.Outlined.Language) {
@@ -200,6 +202,25 @@ private fun gb(v:Long)=String.format(java.util.Locale.ROOT,"%.2f GB",v/1e9)
                 LinkRow("About NiteLM", "Version and dependency notices", Icons.Outlined.Info) { go(Destination.About) }
             }
         }
+        Destination.Personalization -> {
+            var name by rememberSaveable { mutableStateOf(s.preferences.localName) }
+            var instructions by rememberSaveable { mutableStateOf(s.preferences.customInstructions) }
+            Section("Local profile")
+            OutlinedTextField(name, { name = it.take(48) }, Modifier.fillMaxWidth(),
+                label = { Text("Display name") }, singleLine = true)
+            Section("Response preferences")
+            OutlinedTextField(instructions, { instructions = it.take(600) }, Modifier.fillMaxWidth(),
+                label = { Text("Custom instructions") }, minLines = 3, maxLines = 6,
+                supportingText = { Text("Included in new local requests. ${instructions.length}/600") })
+            Button(onClick = { vm.preferences { it.copy(localName = name.trim(), customInstructions = instructions.trim()) } },
+                enabled = name.trim() != s.preferences.localName || instructions.trim() != s.preferences.customInstructions) {
+                Text("Save personalization")
+            }
+            RowItem("Use earlier messages", "Include earlier turns from the current chat in local requests",
+                Icons.Outlined.History, trailing = {
+                    Switch(s.preferences.useChatContext, { enabled -> vm.preferences { it.copy(useChatContext = enabled) } })
+                })
+        }
         Destination.Appearance -> {
             Section("Display mode")
             Panel(tiles = true) {
@@ -210,9 +231,9 @@ private fun gb(v:Long)=String.format(java.util.Locale.ROOT,"%.2f GB",v/1e9)
                         theme.name,
                         when (theme) {
                             ThemeChoice.System -> "Follow device appearance"
-                            ThemeChoice.Light -> "Soft light"
-                            ThemeChoice.Dark -> "Deep graphite"
-                            ThemeChoice.Black -> "AMOLED black"
+                            ThemeChoice.Light -> "White background"
+                            ThemeChoice.Dark -> "Charcoal surfaces"
+                            ThemeChoice.Black -> "Pure black surfaces"
                         },
                         Icons.Outlined.Palette,
                         trailing = { RadioButton(s.preferences.theme == theme, onClick = null) },
@@ -232,7 +253,7 @@ private fun gb(v:Long)=String.format(java.util.Locale.ROOT,"%.2f GB",v/1e9)
         Destination.About->{Heading("NiteLM","by AllNite Co.");Mark(92.dp);Text("Version 0.1.0 · Phase 2",style=MaterialTheme.typography.titleLarge);Text("Your intelligence. Your hardware. Your data. Your control.");Note("Local CPU inference with llama.cpp and independently published model weights. No bundled models, analytics or advertisements.");Section("Dependencies");listOf("AndroidX / Jetpack Compose","Kotlin and Kotlin coroutines","Material 3").forEach{RowItem(it,"License and dependency audit before distribution",Icons.Outlined.Description)};Note("See project documentation for development notes and verification status.")}
         else->Unit
     }}
-    if(clear)AlertDialog(onDismissRequest={clear=false},title={Text("Delete all conversations?")},text={Text("All saved conversation records will be removed from this application.")},confirmButton={TextButton({vm.clear();clear=false}){Text("Delete all")}},dismissButton={TextButton({clear=false}){Text("Cancel")}})
+    if(clear)AlertDialog(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp, onDismissRequest={clear=false},title={Text("Delete all conversations?")},text={Text("All saved conversation records will be removed from this application.")},confirmButton={TextButton({vm.clear();clear=false}){Text("Delete all")}},dismissButton={TextButton({clear=false}){Text("Cancel")}})
 }
 @Composable fun Workspace(route:Destination,go:(Destination)->Unit,pick:()->Unit){Page{Heading(route.label,"Future intelligence workspace");when(route){Destination.Knowledge->Empty("Document intelligence","Select a file for a preview. Document extraction, indexing and AI retrieval are not implemented.",Icons.Outlined.Description,"Choose file",pick);Destination.Voice->Empty("Voice intelligence","Speech recognition and synthesis require validated local models. Microphone access is not requested in Phase 1.",Icons.Outlined.Mic);Destination.Vision->Empty("Image intelligence","Choose an image file. Vision analysis is not available yet.",Icons.Outlined.CameraAlt,"Choose file",pick);Destination.Research->Empty("Research workspace","Web retrieval, citation verification and tool execution require future integrations.",Icons.Outlined.Science);else->Empty("Tools","Additional intelligence tools are planned.",Icons.Outlined.Build)};LinkRow("Model Store","Explore future model capabilities",Icons.Outlined.Storefront){go(Destination.Models)}}}
 

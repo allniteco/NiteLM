@@ -14,7 +14,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 
-data class UiState(val ready: Boolean = false, val conversations: List<Conversation> = emptyList(), val preferences: Preferences = Preferences(), val activeId: String? = null, val generating: Boolean = false, val streaming: String = "", val notice: String? = null, val storageError: Boolean = false,
+data class UiState(val ready: Boolean = false, val conversations: List<Conversation> = emptyList(), val preferences: Preferences = Preferences(), val activeId: String? = null, val generating: Boolean = false, val notice: String? = null, val storageError: Boolean = false,
     val models: List<LocalModel> = emptyList(), val model: LocalModel? = null,
     val selection: ModelSelection? = null, val copiedBytes: Long = 0,
     val runtime: RuntimeState = RuntimeState.NoModel, val modelBusy: Boolean = false,
@@ -43,6 +43,8 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
     private val mutable = MutableStateFlow(UiState())
+    private val preview = MutableStateFlow("")
+    val streamingPreview = preview.asStateFlow()
     val state = mutable.asStateFlow()
     private val writes = Channel<Snapshot>(Channel.CONFLATED)
     init {
@@ -61,7 +63,7 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
     private fun save() { val s = mutable.value; if(s.ready && !s.storageError) writes.trySend(Snapshot(s.conversations,s.preferences)) }
     fun preferences(transform: (Preferences)->Preferences) { mutable.update { it.copy(preferences = transform(it.preferences)) }; save() }
     fun notice(text: String?) { mutable.update { it.copy(notice=text) } }
-    fun open(id: String?) { if(mutable.value.generating && mutable.value.activeId!=id) { notice("Stop the current generation before changing conversations."); return }; mutable.update { if(it.activeId==id) it else it.copy(activeId=id,streaming="") } }
+    fun open(id: String?) { if(mutable.value.generating && mutable.value.activeId!=id) { notice("Stop the current generation before changing conversations."); return }; mutable.update { if(it.activeId==id) it else it.copy(activeId=id) } }
     fun modify(id: String, transform: (Conversation)->Conversation) { mutable.update { s -> s.copy(conversations=s.conversations.map { if(it.id==id) transform(it) else it }) }; save() }
     fun delete(id: String) { if(mutable.value.generating && mutable.value.activeId==id) return; mutable.update { it.copy(conversations=it.conversations.filterNot { c->c.id==id }, activeId=it.activeId.takeUnless { a->a==id }) }; save() }
     fun branch(id: String) { if(mutable.value.generating) return; val c=mutable.value.conversations.firstOrNull { it.id==id }?.branch() ?: return; mutable.update { it.copy(conversations=it.conversations+c, activeId=c.id) }; save() }
@@ -239,13 +241,23 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         engine.arm()
         cancelRequested = false
         val p = mutable.value.preferences
-        mutable.update { it.copy(generating = true, streaming = "", runtime = RuntimeState.Preparing, metrics = null) }
+        mutable.update { it.copy(generating = true, runtime = RuntimeState.Preparing, metrics = null) }
+        preview.value = ""
         viewModelScope.launch {
+            val response = StringBuilder()
+            var lastPreviewMs = -33L
             var result = RuntimeState.Completed
             try {
                 engine.generate(GenerationRequest(prompt, p.mode, c.messages, p)).collect { event ->
                     when (event) {
-                        is GenerationEvent.Delta -> mutable.update { it.copy(streaming = it.streaming + event.text) }
+                        is GenerationEvent.Delta -> {
+                            response.append(event.text)
+                            val now = SystemClock.uptimeMillis()
+                            if (now - lastPreviewMs >= 33L) {
+                                preview.value = response.toString()
+                                lastPreviewMs = now
+                            }
+                        }
                         is GenerationEvent.Phase -> if (!cancelRequested) mutable.update { it.copy(runtime = event.state) }
                         is GenerationEvent.Metrics -> mutable.update { it.copy(metrics = event.value) }
                         else -> Unit
@@ -262,12 +274,13 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
                 notice(e.message ?: "Generation failed")
             } finally {
                 if (cancelRequested) result = RuntimeState.Cancelled
-                val partial = mutable.value.streaming
+                val partial = response.toString()
                 if (partial.isNotBlank()) modify(c.id) {
                     it.copy(messages = (if (replace) c.messages else it.messages) + Message(user = false, text = partial),
                         updatedAt = System.currentTimeMillis())
                 }
-                mutable.update { it.copy(generating = false, streaming = "", runtime = result) }
+                mutable.update { it.copy(generating = false, runtime = result) }
+                preview.value = ""
                 settleResources()
             }
         }

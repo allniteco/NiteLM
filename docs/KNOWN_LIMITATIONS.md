@@ -7,3 +7,5 @@
 - Android can terminate the app process in the background. Interrupted import files are removed on restart. Partially streamed output is saved when cancellation completes inside a running process.
 - Native processing runs in the application process. An abort in a third-party native parser can terminate NiteLM.
 - The reference model is small and can make factual, arithmetic, multilingual and coding errors.
+
+- The Phase 3A publishing tool is local. Signed catalog retrieval, network transfer recovery, and enforced registry revocation have no Android implementation yet. See [Phase 3B readiness](PHASE_3B_READINESS.md).

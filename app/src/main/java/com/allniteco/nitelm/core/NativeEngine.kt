@@ -120,10 +120,16 @@ class NativeEngine(context: Context) : IntelligenceEngine {
             if (cancelled()) return@withLock
             val start = SystemClock.elapsedRealtime()
             emit(GenerationEvent.Phase(RuntimeState.Preparing))
-            val messages = request.conversation.filterNot { it.demo }.takeLast(128).dropWhile { !it.user }
-                .map { message ->
+            val history = request.conversation.filterNot { it.demo }
+            val relevant = if (p.useChatContext) history.takeLast(128).dropWhile { !it.user }
+                else history.takeLast(1)
+            val messages = relevant
+                .mapIndexed { index, message ->
                     val role = if (message.user) "u" else "a"
-                    (role + message.text).encodeToByteArray()
+                    val content = if (message.user && index == relevant.lastIndex && p.customInstructions.isNotBlank()) {
+                        "Response preferences:\n${p.customInstructions.trim()}\n\nCurrent request:\n${message.text}"
+                    } else message.text
+                    (role + content).encodeToByteArray()
                 }.toTypedArray()
             val cpuCount = Runtime.getRuntime().availableProcessors()
             val threads = p.threads.coerceAtMost(if (power.isPowerSaveMode) minOf(cpuCount, 2) else cpuCount)

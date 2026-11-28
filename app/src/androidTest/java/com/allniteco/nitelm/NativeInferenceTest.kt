@@ -77,6 +77,7 @@ class NativeInferenceTest {
             reject(header("unrecognized"), "unsupported.gguf")
             reject(header("qwen35"), "../escape.gguf")
             reject(header("qwen35"), ModelRepository.REFERENCE_NAME)
+            reject(header("qwen35"), "Qwen3.5-2B-Q4_K_M.gguf")
             reject(header("qwen35"), "oversized.gguf", size = Long.MAX_VALUE)
             reject(header("qwen35") + ByteArray(1024 * 1024), "cancelled.gguf",
                 progress = { throw kotlinx.coroutines.CancellationException("Cancelled by fixture") })

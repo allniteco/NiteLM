@@ -5,7 +5,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.delay
 import java.util.UUID
 
-enum class ThemeChoice { System, Light, Dark, Black }
+enum class ThemeChoice { Light, Dark, Black, System }
 enum class Mode(val description: String) {
     Adaptive("Balances quality and speed within your privacy settings."),
     Lite("Fast, efficient assistance for low-memory devices."),
@@ -19,14 +19,14 @@ enum class Destination(val label: String) {
     Models("Model Store"), Details("Model Details"), Installed("Installed Models"), Downloads("Model Downloads"),
     Recommend("Model Recommendations"), Intelligence("Intelligence Control Center"), Hardware("Hardware Capability"),
     Configuration("Inference Configuration"), Benchmarks("Model Benchmarks"), Import("Import Model"),
-    Settings("Settings"), Appearance("Appearance"), Accessibility("Language & Accessibility"), Privacy("Privacy Center"),
+    Settings("Settings"), Personalization("Personalization"), Appearance("Appearance"), Accessibility("Language & Accessibility"), Privacy("Privacy Center"),
     Storage("Storage Management"), About("About NiteLM"), Projects("Projects"), Tools("Tools"),
     Knowledge("Knowledge"), Voice("Voice Intelligence"), Vision("Vision Intelligence"), Research("Research Workspace")
 }
 data class Message(val id: String = UUID.randomUUID().toString(), val user: Boolean, val text: String, val demo: Boolean = false)
 data class Conversation(val id: String = UUID.randomUUID().toString(), val title: String = "New conversation", val messages: List<Message> = emptyList(), val pinned: Boolean = false, val bookmarked: Boolean = false, val project: String = "Personal", val parentId: String? = null, val updatedAt: Long = System.currentTimeMillis())
 fun defaultInferenceThreads(): Int = ((Runtime.getRuntime().availableProcessors() + 1) / 2).coerceIn(1, 4)
-data class Preferences(val theme: ThemeChoice = ThemeChoice.System, val mode: Mode = Mode.Adaptive, val reducedMotion: Boolean = false, val textScale: Float = 1f, val context: Int = 2048, val temperature: Float = 1f, val topP: Float = 1f, val threads: Int = defaultInferenceThreads(), val outputTokens: Int = 512, val topK: Int = 20, val seed: Int = -1, val presencePenalty: Float = 2f)
+data class Preferences(val theme: ThemeChoice = ThemeChoice.System, val mode: Mode = Mode.Adaptive, val reducedMotion: Boolean = false, val textScale: Float = 1f, val context: Int = 2048, val temperature: Float = 1f, val topP: Float = 1f, val threads: Int = defaultInferenceThreads(), val outputTokens: Int = 512, val topK: Int = 20, val seed: Int = -1, val presencePenalty: Float = 2f, val localName: String = "", val customInstructions: String = "", val useChatContext: Boolean = true)
 data class ModelCandidate(val id: String, val name: String, val parameters: String, val tier: String, val capability: String, val publisher: String, val description: String)
 object CandidateCatalog {
     val models = listOf(
