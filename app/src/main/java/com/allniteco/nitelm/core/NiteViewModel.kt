@@ -10,6 +10,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.net.Uri
 import java.io.IOException
+import com.allniteco.nitelm.distribution.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
@@ -18,13 +19,17 @@ data class UiState(val ready: Boolean = false, val conversations: List<Conversat
     val models: List<LocalModel> = emptyList(), val model: LocalModel? = null,
     val selection: ModelSelection? = null, val copiedBytes: Long = 0,
     val runtime: RuntimeState = RuntimeState.NoModel, val modelBusy: Boolean = false,
-    val metrics: InferenceMetrics? = null, val loadMs: Long? = null) {
+    val metrics: InferenceMetrics? = null, val loadMs: Long? = null,
+    val streamingId: String? = null, val saveFailed: Boolean = false) {
     val active get() = conversations.firstOrNull { it.id == activeId }
 }
 class NiteViewModel(app: Application) : AndroidViewModel(app) {
     private val store = LocalStore(app)
     private val engine = NativeEngine(app)
     private val models = ModelRepository(app)
+    private val downloads = ModelDownloads(app)
+    internal val download = downloads.observe(ModelCatalog.reference)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, ModelDownload())
     private val power = app.getSystemService(PowerManager::class.java)
     private var cancelRequested = false
     private var importJob: Job? = null
@@ -53,21 +58,97 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
             power.addThermalStatusListener(mainExecutor, thermalListener)
 
         viewModelScope.launch {
-            val installed = withContext(Dispatchers.IO) { models.installed() }
-            mutable.update { it.copy(models = installed, runtime = if (installed.isEmpty()) RuntimeState.NoModel else RuntimeState.Available) }
-            try { val saved = withContext(Dispatchers.IO) { store.read() }; mutable.update { it.copy(ready = true, conversations = saved.conversations, preferences = saved.preferences) } }
-            catch(e: Exception) { mutable.update { it.copy(ready=true,storageError=true,notice="Saved data could not be read. Writes are disabled to protect it.") } }
+            val installedModels = async(Dispatchers.IO) {
+                models.clearInterruptedImport()
+                LegacyRecovery.clearInterruptedExport(app)
+                models.installed()
+            }
+            val saved = withContext(Dispatchers.IO) {
+                try { store.read() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+            }
+            val installed = installedModels.await()
+            mutable.update { state ->
+                val runtime = if (installed.isEmpty()) RuntimeState.NoModel else RuntimeState.Available
+                if (saved != null) state.copy(ready = true, conversations = saved.conversations,
+                    preferences = saved.preferences, activeId = saved.activeId?.takeIf { id -> saved.conversations.any { it.id == id } },
+                    models = installed, runtime = runtime)
+                else state.copy(ready = true, storageError = true, models = installed, runtime = runtime,
+                    notice = "Saved data could not be read. Writes are disabled to protect it.")
+            }
         }
-        viewModelScope.launch(Dispatchers.IO) { for(s in writes) try { store.write(s) } catch(e: Exception) { mutable.update { it.copy(notice="Local save failed. Check storage.") } } }
+        viewModelScope.launch {
+            download.filter { it.phase == DownloadPhase.Completed }.collect {
+                refreshInstalled()
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            for (snapshot in writes) {
+                try {
+                    store.write(snapshot)
+                    mutable.update { it.copy(saveFailed = false) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    mutable.update { it.copy(saveFailed = true) }
+                }
+            }
+        }
     }
-    private fun save() { val s = mutable.value; if(s.ready && !s.storageError) writes.trySend(Snapshot(s.conversations,s.preferences)) }
+    private suspend fun refreshInstalled() {
+        val installed = withContext(Dispatchers.IO) { models.installed() }
+        mutable.update { state ->
+            val updated = state.copy(models = installed)
+            if (state.modelBusy || state.generating) updated else updated.copy(runtime = restingState(updated))
+        }
+    }
+    fun retrySave() = save()
+
+    fun retryRead() {
+        if (!mutable.value.storageError) return
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                try { store.read() } catch (_: Exception) { null }
+            }
+            if (saved == null) {
+                notice("Saved data is still unreadable. The original file was preserved.")
+            } else {
+                mutable.update { state ->
+                    if (!state.storageError) state else state.copy(conversations = saved.conversations, preferences = saved.preferences,
+                        activeId = saved.activeId?.takeIf { id -> saved.conversations.any { it.id == id } },
+                        storageError = false, saveFailed = false)
+                }
+            }
+        }
+    }
+    private fun save() {
+        val s = mutable.value
+        if (s.ready && !s.storageError) writes.trySend(Snapshot(s.conversations, s.preferences, s.activeId))
+    }
     fun preferences(transform: (Preferences)->Preferences) { mutable.update { it.copy(preferences = transform(it.preferences)) }; save() }
     fun notice(text: String?) { mutable.update { it.copy(notice=text) } }
-    fun open(id: String?) { if(mutable.value.generating && mutable.value.activeId!=id) { notice("Stop the current generation before changing conversations."); return }; mutable.update { if(it.activeId==id) it else it.copy(activeId=id) } }
+    fun open(id: String?) { if(mutable.value.generating && mutable.value.activeId!=id) { notice("Stop the current generation before changing conversations."); return }; mutable.update { if(it.activeId==id) it else it.copy(activeId=id) }; save() }
     fun modify(id: String, transform: (Conversation)->Conversation) { mutable.update { s -> s.copy(conversations=s.conversations.map { if(it.id==id) transform(it) else it }) }; save() }
     fun delete(id: String) { if(mutable.value.generating && mutable.value.activeId==id) return; mutable.update { it.copy(conversations=it.conversations.filterNot { c->c.id==id }, activeId=it.activeId.takeUnless { a->a==id }) }; save() }
-    fun branch(id: String) { if(mutable.value.generating) return; val c=mutable.value.conversations.firstOrNull { it.id==id }?.branch() ?: return; mutable.update { it.copy(conversations=it.conversations+c, activeId=c.id) }; save() }
-    fun duplicate(id: String) { if(mutable.value.generating) return; val c=mutable.value.conversations.firstOrNull { it.id==id }?.branch()?.copy(parentId=null) ?: return; mutable.update { it.copy(conversations=it.conversations+c,activeId=c.id) }; save() }
+    fun branch(id: String, throughMessage: String? = null) {
+        if (mutable.value.generating) return
+        val original = mutable.value.conversations.firstOrNull { it.id == id } ?: return
+        val branch = original.branch()
+        val result = if (throughMessage == null) branch else {
+            val index = original.messages.indexOfFirst { it.id == throughMessage }
+            if (index < 0) return
+            branch.copy(messages = branch.messages.take(index + 1))
+        }
+        mutable.update { it.copy(conversations = it.conversations + result, activeId = result.id) }
+        save()
+    }
+
+    fun duplicate(id: String) {
+        if (mutable.value.generating) return
+        val original = mutable.value.conversations.firstOrNull { it.id == id } ?: return
+        val copy = original.branch().copy(title = "${original.title} (copy)", parentId = null)
+        mutable.update { it.copy(conversations = it.conversations + copy, activeId = copy.id) }
+        save()
+    }
     fun clear() { if(mutable.value.generating) return; mutable.update { it.copy(conversations=emptyList(),activeId=null) }; save() }
     fun select(uri: Uri) {
         modelOperation(RuntimeState.Validating) {
@@ -80,7 +161,6 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         val selected = mutable.value.selection?.takeIf { it.preflightError == null } ?: return
         modelOperation(RuntimeState.Importing) {
             importJob = currentCoroutineContext().job
-            unloadCurrent()
             var lastUpdate = 0L
             val model = withContext(Dispatchers.IO) {
                 models.import(selected, { copied ->
@@ -91,6 +171,7 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }) { file ->
                     mutable.update { it.copy(runtime = RuntimeState.Validating) }
+                    unloadCurrent()
                     if (!engine.load(file, false, mutable.value.preferences.context))
                         throw CancellationException("Model import cancelled")
                 }
@@ -99,10 +180,16 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun downloadModel() = downloads.start(ModelCatalog.reference)
+    fun pauseDownload() = downloads.pause(ModelCatalog.reference)
+    fun cancelDownload() = downloads.discard(ModelCatalog.reference)
+
     fun activate(model: LocalModel) = modelOperation(RuntimeState.Loading) {
-        unloadCurrent()
         val start = SystemClock.elapsedRealtime()
-        val loaded = engine.load(models.file(model), true, mutable.value.preferences.context)
+        importJob = currentCoroutineContext().job
+        val source = withContext(Dispatchers.IO) { models.verifiedFile(model) }
+        unloadCurrent()
+        val loaded = engine.load(source, true, mutable.value.preferences.context)
         if (!loaded || cancelRequested) {
             engine.unload()
             mutable.update { it.copy(runtime = RuntimeState.Cancelled) }
@@ -138,7 +225,7 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun modelOperation(phase: RuntimeState, operation: suspend () -> Unit) {
         val s = mutable.value
-        if (s.generating || s.modelBusy) return
+        if (!s.ready || s.generating || s.modelBusy) return
         idleJob?.cancel()
         engine.arm()
         cancelRequested = false
@@ -180,6 +267,12 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         importJob?.cancel()
     }
 
+    fun onBackgrounded() {
+        stop()
+        cancelModelOperation()
+        viewModelScope.launch { engine.releaseContext() }
+    }
+
     private fun restrict(reason: RuntimeState) {
         val s = mutable.value
         if (s.generating || s.modelBusy) {
@@ -205,7 +298,9 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         }
         idleJob?.cancel()
         if (mutable.value.model != null) idleJob = viewModelScope.launch {
-            delay(5 * 60 * 1000L)
+            delay(30_000L)
+            engine.releaseContext()
+            delay(270_000L)
             idleJob = null
             unload()
         }
@@ -220,6 +315,7 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
             return false
         }
         val c = (s.active ?: Conversation()).appendUser(prompt)
+        if (!allowsGeneration(c, prompt, s.preferences)) return false
         mutable.update { it.copy(conversations = it.conversations.filterNot { old -> old.id == c.id } + c, activeId = c.id) }
         save()
         runGeneration(c, prompt)
@@ -236,50 +332,97 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         runGeneration(request, request.messages.last().text, replace = true)
     }
 
-    private fun runGeneration(c: Conversation, prompt: String, replace: Boolean = false) {
+    fun continueResponse() {
+        val s = mutable.value
+        val conversation = s.active ?: return
+        if (s.generating || s.modelBusy || s.model == null || s.storageError) return
+        val last = conversation.messages.lastOrNull() ?: return
+        if (last.user || last.demo || !last.incomplete) return
+        val prompt = conversation.messages.lastOrNull { it.user }?.text ?: return
+        runGeneration(conversation, prompt, continuing = true)
+    }
+
+    private fun allowsGeneration(c: Conversation, prompt: String, p: Preferences): Boolean {
+        val context = inferenceHistory(c.messages, p.useChatContext, p.context).map { it.text }
+        if (!ContentSafety.allowsRequest(prompt, "${p.localName} ${p.customInstructions}", context)) {
+            notice(ContentSafety.refusal)
+            return false
+        }
+        return true
+    }
+
+    private fun runGeneration(c: Conversation, prompt: String, replace: Boolean = false, continuing: Boolean = false) {
+        val p = mutable.value.preferences
+        if ((replace || continuing) && !allowsGeneration(c, prompt, p)) return
         idleJob?.cancel()
         engine.arm()
         cancelRequested = false
-        val p = mutable.value.preferences
-        mutable.update { it.copy(generating = true, runtime = RuntimeState.Preparing, metrics = null) }
-        preview.value = ""
+        val existing = c.messages.lastOrNull()?.takeIf { continuing && !it.user }
+        val response = StringBuilder(existing?.text.orEmpty())
+        val initialLength = response.length
+        val message = existing ?: Message(user = false, text = "")
+        mutable.update { it.copy(generating = true, runtime = RuntimeState.Preparing, metrics = null, streamingId = message.id) }
+        preview.value = response.toString()
         viewModelScope.launch {
-            val response = StringBuilder()
-            var lastPreviewMs = -33L
             var result = RuntimeState.Completed
+            var completed = false
+            var hitLimit = false
+            val review = ResponseReview(response.toString())
+            fun persist(incomplete: Boolean) {
+                if (response.length <= initialLength || (replace && !completed)) return
+                val text = response.toString()
+                if (text.isBlank()) return
+                modify(c.id) { current ->
+                    val messages = when {
+                        replace -> c.messages
+                        current.messages.lastOrNull()?.id == message.id -> current.messages.dropLast(1)
+                        else -> current.messages
+                    }
+                    current.copy(messages = messages + message.copy(text = text, incomplete = incomplete),
+                        updatedAt = System.currentTimeMillis())
+                }
+            }
             try {
-                engine.generate(GenerationRequest(prompt, p.mode, c.messages, p)).collect { event ->
+                engine.generate(GenerationRequest(prompt, p.mode, c.messages, p, continuing))
+                    .transform { event ->
+                        if (event is GenerationEvent.Delta) review.append(event.text)
+                        else emit(event)
+                    }.flowOn(Dispatchers.Default).collect { event ->
                     when (event) {
-                        is GenerationEvent.Delta -> {
-                            response.append(event.text)
-                            val now = SystemClock.uptimeMillis()
-                            if (now - lastPreviewMs >= 33L) {
-                                preview.value = response.toString()
-                                lastPreviewMs = now
-                            }
-                        }
+                        is GenerationEvent.Delta -> error("Unreviewed generation event")
                         is GenerationEvent.Phase -> if (!cancelRequested) mutable.update { it.copy(runtime = event.state) }
                         is GenerationEvent.Metrics -> mutable.update { it.copy(metrics = event.value) }
-                        else -> Unit
+                        GenerationEvent.OutputLimit -> hitLimit = true
+                        GenerationEvent.Completed -> completed = true
+                        GenerationEvent.Started -> Unit
                     }
                 }
+                if (completed && !cancelRequested) {
+                    val approved = withContext(Dispatchers.Default) { review.finish() }
+                    if (!cancelRequested) response.append(approved)
+                }
+                if (response.length == initialLength && !cancelRequested) {
+                    notice("The model returned no additional text. Try rephrasing or regenerating.")
+                }
+            } catch (_: ContentWithheld) {
+                completed = false
+                engine.cancel()
+                notice(ContentSafety.refusal)
             } catch (e: CancellationException) {
                 result = RuntimeState.Cancelled
                 throw e
             } catch (e: InferenceRestricted) {
                 result = e.state
+                pendingRestriction = e.state
                 notice(e.state.label)
             } catch (e: Exception) {
                 result = RuntimeState.Error
                 notice(e.message ?: "Generation failed")
             } finally {
                 if (cancelRequested) result = RuntimeState.Cancelled
-                val partial = response.toString()
-                if (partial.isNotBlank()) modify(c.id) {
-                    it.copy(messages = (if (replace) c.messages else it.messages) + Message(user = false, text = partial),
-                        updatedAt = System.currentTimeMillis())
-                }
-                mutable.update { it.copy(generating = false, runtime = result) }
+                if (result == RuntimeState.Cancelled) completed = false
+                persist(incomplete = !completed || hitLimit)
+                mutable.update { it.copy(generating = false, runtime = result, streamingId = null) }
                 preview.value = ""
                 settleResources()
             }
@@ -298,6 +441,5 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         if (Build.VERSION.SDK_INT >= 29 && thermalListener != null) power.removeThermalStatusListener(thermalListener)
         engine.cancel()
         CoroutineScope(Dispatchers.IO).launch { engine.shutdown() }
-        super.onCleared()
     }
 }

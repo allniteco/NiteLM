@@ -148,7 +148,7 @@ def acquire(args):
                 "--proto", "=https", "--proto-redir", "=https",
                 "--continue-at", "-", "--retry", "2", "--connect-timeout", "20",
                 "--speed-limit", "1024", "--speed-time", "30", "--max-filesize", str(size),
-                "--silent", "--show-error",
+                "--progress-bar", "--show-error",
                 "--output", str(part), f"https://huggingface.co/{repo}/resolve/{revision}/{filename}",
             ], check=True)
         check_artifact(part, size, digest)

@@ -6,7 +6,7 @@ fun main() = runBlocking {
     val request = GenerationRequest("hello", Mode.Adaptive, emptyList())
     check(CandidateCatalog.models.map { it.id }.distinct().size == CandidateCatalog.models.size)
     check(CandidateCatalog.filter("qwen", "All").size == 4)
-    check(CandidateCatalog.filter("", "Audio").single().id == "whisper")
+    check(CandidateCatalog.filter("", "Audio").isEmpty())
     check(CandidateCatalog.filter("missing-model", "All").isEmpty())
     val root = Conversation().appendUser("Hello")
     check(root.title == "Hello" && root.messages.single().user)

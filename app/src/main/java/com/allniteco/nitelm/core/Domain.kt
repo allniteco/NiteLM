@@ -5,14 +5,15 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.delay
 import java.util.UUID
 
-enum class ThemeChoice { Light, Dark, Black, System }
+enum class ThemeChoice { Light, Dark }
 enum class Mode(val description: String) {
-    Adaptive("Balances quality and speed within your privacy settings."),
-    Lite("Fast, efficient assistance for low-memory devices."),
-    Standard("Balanced general use for everyday tasks."),
-    Advanced("Deeper reasoning on capable hardware."),
-    Expert("Complex academic and professional tasks."),
-    Ultra("Extended compute on compatible authorized hardware.")
+    Adaptive("Uses your inference limits and adapts them to device conditions."),
+    Lite("Uses at most 1,024 context tokens, 256 output tokens, and two CPU threads.");
+
+    internal fun limits(p: Preferences): Preferences = when (this) {
+        Adaptive -> p
+        Lite -> p.copy(context = minOf(p.context, 1024), outputTokens = minOf(p.outputTokens, 256), threads = minOf(p.threads, 2))
+    }
 }
 enum class Destination(val label: String) {
     Chat("NiteLM"), History("Conversations"), Branches("Conversation management"), Focus("Focus"),
@@ -20,24 +21,19 @@ enum class Destination(val label: String) {
     Recommend("Model Recommendations"), Intelligence("Intelligence Control Center"), Hardware("Hardware Capability"),
     Configuration("Inference Configuration"), Benchmarks("Model Benchmarks"), Import("Import Model"),
     Settings("Settings"), Personalization("Personalization"), Appearance("Appearance"), Accessibility("Language & Accessibility"), Privacy("Privacy Center"),
-    Storage("Storage Management"), About("About NiteLM"), Projects("Projects"), Tools("Tools"),
-    Knowledge("Knowledge"), Voice("Voice Intelligence"), Vision("Vision Intelligence"), Research("Research Workspace")
+    Storage("Storage Management"), About("About NiteLM"), Projects("Projects")
 }
-data class Message(val id: String = UUID.randomUUID().toString(), val user: Boolean, val text: String, val demo: Boolean = false)
+data class Message(val id: String = UUID.randomUUID().toString(), val user: Boolean, val text: String, val demo: Boolean = false, val incomplete: Boolean = false)
 data class Conversation(val id: String = UUID.randomUUID().toString(), val title: String = "New conversation", val messages: List<Message> = emptyList(), val pinned: Boolean = false, val bookmarked: Boolean = false, val project: String = "Personal", val parentId: String? = null, val updatedAt: Long = System.currentTimeMillis())
 fun defaultInferenceThreads(): Int = ((Runtime.getRuntime().availableProcessors() + 1) / 2).coerceIn(1, 4)
-data class Preferences(val theme: ThemeChoice = ThemeChoice.System, val mode: Mode = Mode.Adaptive, val reducedMotion: Boolean = false, val textScale: Float = 1f, val context: Int = 2048, val temperature: Float = 1f, val topP: Float = 1f, val threads: Int = defaultInferenceThreads(), val outputTokens: Int = 512, val topK: Int = 20, val seed: Int = -1, val presencePenalty: Float = 2f, val localName: String = "", val customInstructions: String = "", val useChatContext: Boolean = true)
+data class Preferences(val theme: ThemeChoice = ThemeChoice.Light, val mode: Mode = Mode.Adaptive, val reducedMotion: Boolean = false, val textScale: Float = 1f, val context: Int = 2048, val temperature: Float = 1f, val topP: Float = 1f, val threads: Int = defaultInferenceThreads(), val outputTokens: Int = 512, val topK: Int = 20, val seed: Int = -1, val presencePenalty: Float = 2f, val localName: String = "", val customInstructions: String = "", val useChatContext: Boolean = true)
 data class ModelCandidate(val id: String, val name: String, val parameters: String, val tier: String, val capability: String, val publisher: String, val description: String)
 object CandidateCatalog {
     val models = listOf(
         ModelCandidate("qwen-lite", "Qwen 3.5 · 0.8B", "0.8B", "Lite", "Chat", "Qwen", "Lightweight candidate for basic assistance."),
         ModelCandidate("qwen-standard", "Qwen 3.5 · 2B", "2B", "Standard", "Chat", "Qwen", "Balanced candidate for everyday conversations."),
         ModelCandidate("qwen-advanced", "Qwen 3.5 · 4B", "4B", "Advanced", "Chat", "Qwen", "Candidate for more demanding text tasks."),
-        ModelCandidate("qwen-9b", "Qwen 3.5 · 9B", "9B", "Advanced", "Chat", "Qwen", "Candidate for high-memory devices."),
-        ModelCandidate("gemma", "Gemma family", "Varies", "Advanced", "Vision", "Google", "Multimodal candidate; runtime validation required."),
-        ModelCandidate("whisper", "Whisper family", "Varies", "Specialized", "Audio", "OpenAI", "Offline transcription candidate."),
-        ModelCandidate("gpt-oss", "GPT-OSS family", "20B / 120B", "Expert", "Reasoning", "OpenAI", "Candidate for compatible personal computers."),
-        ModelCandidate("embeddings", "Embedding models", "Varies", "Specialized", "Embeddings", "Various", "Candidate for local semantic retrieval.")
+        ModelCandidate("qwen-9b", "Qwen 3.5 · 9B", "9B", "Advanced", "Chat", "Qwen", "Candidate for high-memory devices.")
     )
     fun filter(query: String, category: String): List<ModelCandidate> = models.filter {
         (category == "All" || it.capability == category) && listOf(it.name,it.publisher,it.tier,it.description).any { value -> value.contains(query, true) }
@@ -58,9 +54,10 @@ sealed interface GenerationEvent {
     data class Delta(val text: String) : GenerationEvent
     data class Phase(val state: RuntimeState) : GenerationEvent
     data class Metrics(val value: InferenceMetrics) : GenerationEvent
+    data object OutputLimit : GenerationEvent
     data object Completed : GenerationEvent
 }
-data class GenerationRequest(val prompt: String, val mode: Mode, val conversation: List<Message>, val configuration: Preferences = Preferences())
+data class GenerationRequest(val prompt: String, val mode: Mode, val conversation: List<Message>, val configuration: Preferences = Preferences(), val continuing: Boolean = false)
 interface IntelligenceEngine {
     val isDemo: Boolean
     fun generate(request: GenerationRequest): Flow<GenerationEvent>
@@ -81,3 +78,23 @@ class UnavailableEngine : IntelligenceEngine {
 }
 fun Conversation.appendUser(text: String): Conversation = copy(title = if (messages.isEmpty()) text.take(64) else title, messages = messages + Message(user = true,text = text), updatedAt = System.currentTimeMillis())
 fun Conversation.branch(): Conversation = copy(id = UUID.randomUUID().toString(), title = "$title (branch)", parentId = id, pinned = false, updatedAt = System.currentTimeMillis())
+
+internal fun inferenceHistory(messages: List<Message>, includeEarlier: Boolean, context: Int): List<Message> {
+    val history = messages.filterNot { it.demo }
+    val latestUser = history.indexOfLast { it.user }
+    if (latestUser < 0) return emptyList()
+    if (!includeEarlier) return history.drop(latestUser)
+    var start = latestUser
+    var characters = history.drop(latestUser).sumOf { it.text.length }
+    val earliest = (history.size - 128).coerceAtLeast(0)
+    while (start > earliest) {
+        var previous = start - 1
+        while (previous >= earliest && !history[previous].user) previous--
+        if (previous < earliest) break
+        val length = (previous until start).sumOf { history[it].text.length }
+        if (characters + length > context * 24) break
+        characters += length
+        start = previous
+    }
+    return history.drop(start)
+}

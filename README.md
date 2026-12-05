@@ -29,3 +29,7 @@ adb -s emulator-5580 shell getconf PAGE_SIZE
 ```
 
 The normal build produces ARM64 APKs. Use `-PnitelmMinifyRelease=true` to exercise R8 on the release build. The JNI keep rule preserves the bridge class and native method names.
+
+## Model downloads
+
+Model Store can download the verified Qwen3.5-0.8B Q4_K_M model for offline inference. Manual GGUF import remains available. See the [Phase 03 distribution and device verification guide](docs/PHASE_03_DISTRIBUTION.md).

@@ -1,6 +1,7 @@
 package com.allniteco.nitelm
 
 import androidx.compose.ui.test.*
+import androidx.compose.ui.geometry.Offset
 import androidx.lifecycle.Lifecycle
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -12,11 +13,30 @@ import org.junit.runner.RunWith
 class NavigationTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
+    @Test fun setupOpensModelStore() {
+        waitForText("Get a model")
+        compose.onNodeWithText("Get a model").performClick()
+        waitForText("AI Model Store")
+        compose.onNodeWithText("AI Model Store").assertExists()
+    }
+
     @Test fun opensSettingsAndAppearance() {
         openNavigation()
         compose.onNodeWithContentDescription("Settings").performClick()
         compose.onNodeWithText("Appearance", substring = false).performClick()
-        listOf("Light", "Dark", "Black", "System").forEach { compose.onNodeWithText(it).assertExists() }
+        listOf("Light", "Dark").forEach { compose.onNodeWithText(it).assertExists() }
+        listOf("Black", "System").forEach { compose.onNodeWithText(it).assertDoesNotExist() }
+    }
+
+    @Test fun searchesSettingsByDescriptionAndClearsTheFilter() {
+        openNavigation()
+        compose.onNodeWithContentDescription("Settings").performClick()
+        waitForText("Search settings")
+        compose.onNodeWithText("Search settings").performTextInput("response preferences")
+        compose.onNodeWithText("Personalization").assertIsDisplayed()
+        compose.onNodeWithText("Appearance").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Clear settings search").performClick()
+        compose.onNodeWithText("Appearance").assertIsDisplayed()
     }
 
     @Test fun opensModeSelector() {
@@ -36,18 +56,47 @@ class NavigationTest {
         compose.onNodeWithText("What would you like to explore?").assertExists()
     }
 
-    @Test fun opensAttachmentActions() {
-        compose.onNodeWithContentDescription("Attachments and tools").performClick()
-        compose.onNodeWithText("Choose a file").assertExists()
+    @Test fun opensChatTools() {
+        compose.onNodeWithContentDescription("Chat tools").performClick()
+        waitForText("Import a GGUF model")
+        compose.onNodeWithText("Import a GGUF model").assertExists()
         compose.onNodeWithText("Manage local models").assertExists()
     }
 
     @Test fun opensDrawerSearchAndBookmarkFilter() {
         openNavigation()
         compose.onNodeWithContentDescription("Search drawer").performClick()
+        waitForText("Find a conversation")
         compose.onNodeWithText("Find a conversation").performTextInput("unmatched-test-query")
         compose.onNodeWithText("No conversations found").assertIsDisplayed()
         compose.onNodeWithText("Bookmarked").performClick().assertIsSelected()
+    }
+
+    @Test fun drawerSettlesAfterReversalAndRespondsToFastSwipes() {
+        waitForText("What would you like to explore?")
+        val root = compose.onRoot()
+        root.performTouchInput {
+            val y = height * .38f
+            down(Offset(width * .14f, y))
+            advanceEventTime(120)
+            moveTo(Offset(width * .50f, y))
+            advanceEventTime(180)
+            moveTo(Offset(width * .15f, y))
+            advanceEventTime(100)
+            up()
+        }
+        compose.onNodeWithText("All conversations").assertIsNotDisplayed()
+
+        root.performTouchInput {
+            val y = height * .38f
+            swipe(Offset(width * .14f, y), Offset(width * .76f, y), durationMillis = 180)
+        }
+        compose.onNodeWithText("All conversations").assertIsDisplayed()
+        root.performTouchInput {
+            val y = height * .38f
+            swipe(Offset(width * .72f, y), Offset(width * .13f, y), durationMillis = 180)
+        }
+        compose.onNodeWithText("All conversations").assertIsNotDisplayed()
     }
 
     @Test fun draftSurvivesBackgroundAndActivityRecreation() {
@@ -63,10 +112,54 @@ class NavigationTest {
         input.assertExists()
     }
 
+    @Test fun nestedRoutesReturnThroughTheSameNavigationStack() {
+        openNavigation()
+        compose.onNodeWithContentDescription("Settings").performClick()
+        compose.onNodeWithText("Appearance", substring = false).performClick()
+        compose.onNodeWithText("Light").assertIsDisplayed()
+        compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        compose.onNodeWithText("Appearance", substring = false).assertIsDisplayed()
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithText("What would you like to explore?").assertIsDisplayed()
+    }
+
+    @Test fun composerWidensAboveTheKeyboardAndKeepsItsDraft() {
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R)
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithContentDescription("Choose mode").fetchSemanticsNodes().isNotEmpty()
+        }
+        val bar = compose.onNodeWithTag("floating-composer")
+        val idleBounds = bar.fetchSemanticsNode().boundsInRoot
+        val input = compose.onNode(hasSetTextAction())
+        input.performClick()
+        input.assertIsFocused()
+        compose.activityRule.scenario.onActivity { activity ->
+            val ime = activity.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+            activity.currentFocus?.let { ime.showSoftInput(it, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT) }
+        }
+        compose.waitUntil(15_000) {
+            val bounds = bar.fetchSemanticsNode().boundsInRoot
+            bounds.bottom < idleBounds.bottom - 40f && bounds.height > idleBounds.height
+        }
+        compose.waitForIdle()
+        val openBounds = bar.fetchSemanticsNode().boundsInRoot
+        check(openBounds.width > idleBounds.width)
+        check(openBounds.height > idleBounds.height)
+        val draft = "Keyboard geometry fixture"
+        compose.onNode(hasSetTextAction()).performTextInput(draft)
+        compose.onNode(hasSetTextAction() and hasText(draft)).assertIsDisplayed()
+    }
+
     private fun openNavigation() {
         compose.waitUntil(10_000) {
             compose.onAllNodesWithContentDescription("Open navigation").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithContentDescription("Open navigation").performClick()
+    }
+
+    private fun waitForText(text: String) {
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+        }
     }
 }

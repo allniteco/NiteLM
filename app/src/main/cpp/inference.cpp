@@ -15,7 +15,10 @@ struct Session {
     common_chat_templates_ptr templates;
     std::unique_ptr<llama_context, decltype(&llama_free)> context{nullptr, llama_free};
     std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)> sampler{nullptr, llama_sampler_free};
+    int context_capacity = 0;
+    llama_token pending_token = LLAMA_TOKEN_NULL;
     int remaining = 0;
+    int output_limit = 0;
 };
 Session & session(jlong id) { return *reinterpret_cast<Session *>(id); }
 void fail(JNIEnv * env, const char * message) {
@@ -91,20 +94,30 @@ extern "C" JNIEXPORT jboolean JNICALL JNI_METHOD(load)(JNIEnv * env, jobject, jl
         return true;
     } catch (...) { fail(env, "The runtime could not load this model"); return false; }
 }
-extern "C" JNIEXPORT void JNICALL JNI_METHOD(end)(JNIEnv *, jobject, jlong id) {
+extern "C" JNIEXPORT void JNICALL JNI_METHOD(end)(JNIEnv *, jobject, jlong id, jboolean keep_context) {
     auto & s = session(id);
     s.sampler.reset();
-    s.context.reset();
+    s.pending_token = LLAMA_TOKEN_NULL;
+    if (!keep_context) {
+        s.context.reset();
+        s.context_capacity = 0;
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL JNI_METHOD(setThreads)(JNIEnv *, jobject, jlong id, jint threads) {
+    auto & s = session(id);
+    if (s.context) llama_set_n_threads(s.context.get(), threads, threads);
 }
 
 extern "C" JNIEXPORT jint JNICALL JNI_METHOD(prepare)(JNIEnv * env, jobject, jlong id, jobjectArray messages,
-    jint context, jint limit, jint threads, jfloat temperature, jfloat topP, jfloat presencePenalty, jint topK, jint seed) {
+    jint context, jint limit, jint threads, jfloat temperature, jfloat topP, jfloat presencePenalty, jint topK, jint seed, jboolean continuing) {
     auto & s = session(id);
     try {
         common_chat_templates_inputs input;
         input.use_jinja = true;
         input.enable_thinking = false;
-        input.add_generation_prompt = true;
+        input.add_generation_prompt = !continuing;
+        if (continuing) input.continue_final_message = COMMON_CHAT_CONTINUATION_CONTENT;
         const int count = env->GetArrayLength(messages);
         for (int i = 0; i < count; ++i) {
             auto array = static_cast<jbyteArray>(env->GetObjectArrayElement(messages, i));
@@ -116,26 +129,35 @@ extern "C" JNIEXPORT jint JNICALL JNI_METHOD(prepare)(JNIEnv * env, jobject, jlo
         }
 
         auto tokens = prompt_tokens(s, input);
-        while (tokens.size() + limit > static_cast<size_t>(context) && input.messages.size() > 1 && !s.cancelled) {
-            auto next = input.messages.begin() + 1;
-            while (next->role != "user" && next + 1 != input.messages.end()) ++next;
+        while (tokens.size() + limit > static_cast<size_t>(context) && !s.cancelled) {
+            const auto next = std::find_if(input.messages.begin() + 1, input.messages.end(),
+                [](const auto & message) { return message.role == "user"; });
+            if (next == input.messages.end()) break;
             input.messages.erase(input.messages.begin(), next);
             tokens = prompt_tokens(s, input);
         }
         if (s.cancelled) return 0;
-        if (tokens.size() + limit > static_cast<size_t>(context)) {
+        if (tokens.size() >= static_cast<size_t>(context)) {
             fail(env, "The latest prompt exceeds the context budget. Shorten it or reduce the output limit.");
             return 0;
         }
-        auto params = llama_context_default_params();
-        params.n_ctx = context;
-        params.n_batch = 128;
-        params.n_ubatch = 128;
-        params.n_threads = threads;
-        params.n_threads_batch = threads;
-        params.abort_callback = abort_decode;
-        params.abort_callback_data = &s;
-        s.context.reset(llama_init_from_model(s.model.get(), params));
+        if (s.context && s.context_capacity == context) {
+            auto memory = llama_get_memory(s.context.get());
+            if (memory) llama_memory_clear(memory, true);
+            llama_set_n_threads(s.context.get(), threads, threads);
+        } else {
+            s.context.reset();
+            auto params = llama_context_default_params();
+            params.n_ctx = context;
+            params.n_batch = 128;
+            params.n_ubatch = 128;
+            params.n_threads = threads;
+            params.n_threads_batch = threads;
+            params.abort_callback = abort_decode;
+            params.abort_callback_data = &s;
+            s.context.reset(llama_init_from_model(s.model.get(), params));
+            s.context_capacity = context;
+        }
         if (!s.context) { fail(env, "Insufficient resources to initialize the model context"); return 0; }
         auto sampling = llama_sampler_chain_default_params();
         s.sampler.reset(llama_sampler_chain_init(sampling));
@@ -152,7 +174,9 @@ extern "C" JNIEXPORT jint JNICALL JNI_METHOD(prepare)(JNIEnv * env, jobject, jlo
             llama_sampler_chain_add(s.sampler.get(), llama_sampler_init_temp(temperature));
             llama_sampler_chain_add(s.sampler.get(), llama_sampler_init_dist(static_cast<uint32_t>(seed)));
         }
-        s.remaining = limit;
+        s.output_limit = std::min<int>(limit, context - static_cast<int>(tokens.size()));
+        s.remaining = s.output_limit;
+        s.pending_token = LLAMA_TOKEN_NULL;
         const int total = tokens.size();
         for (int offset = 0; offset < total; offset += 128) {
             if (s.cancelled) return 0;
@@ -165,10 +189,19 @@ extern "C" JNIEXPORT jint JNICALL JNI_METHOD(prepare)(JNIEnv * env, jobject, jlo
         return total;
     } catch (...) { fail(env, "Could not format or evaluate the model prompt"); return 0; }
 }
+extern "C" JNIEXPORT jint JNICALL JNI_METHOD(outputLimit)(JNIEnv *, jobject, jlong id) {
+    return session(id).output_limit;
+}
 extern "C" JNIEXPORT jbyteArray JNICALL JNI_METHOD(next)(JNIEnv * env, jobject, jlong id) {
     auto & s = session(id);
     try {
         if (s.cancelled || s.remaining <= 0) return nullptr;
+        if (s.pending_token != LLAMA_TOKEN_NULL &&
+            llama_decode(s.context.get(), llama_batch_get_one(&s.pending_token, 1)) != 0) {
+            if (!s.cancelled) fail(env, "Model token evaluation failed");
+            return nullptr;
+        }
+        if (s.cancelled) return nullptr;
         auto token = llama_sampler_sample(s.sampler.get(), s.context.get(), -1);
         const auto * vocab = llama_model_get_vocab(s.model.get());
         if (llama_vocab_is_eog(vocab, token)) return nullptr;
@@ -180,10 +213,8 @@ extern "C" JNIEXPORT jbyteArray JNICALL JNI_METHOD(next)(JNIEnv * env, jobject, 
         }
         if (size < 0) { fail(env, "Could not decode a generated token"); return nullptr; }
         piece.resize(size);
-        if (--s.remaining > 0 && !s.cancelled && llama_decode(s.context.get(), llama_batch_get_one(&token, 1)) != 0 && !s.cancelled) {
-            fail(env, "Model token evaluation failed");
-            return nullptr;
-        }
+        --s.remaining;
+        s.pending_token = token;
         return output(env, piece);
     } catch (...) { fail(env, "Token generation failed"); return nullptr; }
 }
