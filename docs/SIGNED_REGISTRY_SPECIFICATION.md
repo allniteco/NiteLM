@@ -1,0 +1,7 @@
+# Signed registry specification
+
+Schema 1 accepts one canonical UTF-8 JSON object with schema, sequence, key_id and models. Canonical bytes use lexicographically sorted keys, compact separators and unescaped Unicode. Reject duplicate keys, unknown fields, untrusted keys, malformed URLs and versions below the supplied sequence floor. Sign precisely those bytes using a 64-byte detached Ed25519 signature. The trusted public key is an external input.
+
+The executable schema lives in [pipeline.py](../tools/model-pipeline/pipeline.py). Entries use a sha256: digest artifact ID and an immutable /artifacts/{digest}.gguf download path. Runtime, publisher, source revision, license, capabilities, validated hardware, limitations, channel, version, status, revocation and manual approval fields are mandatory. A candidate with no hardware validation stays in a separate acquisition allowlist.
+
+Keep distinct trust bundles and keys for staging and production. A future client must persist the highest accepted sequence and digest atomically. Reject a different digest for the same accepted sequence. Rotate keys by distributing an authenticated trust update before signing with the new key. Recover from a bad release with a newly signed higher sequence referencing the last verified artifacts, never by reducing the sequence floor. Use revoked status to prevent future distribution. Client-side persistence, key rotation and enforcement are open work.

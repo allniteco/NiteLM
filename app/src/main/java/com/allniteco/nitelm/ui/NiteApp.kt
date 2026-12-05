@@ -2,32 +2,52 @@
 package com.allniteco.nitelm.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.SeekableTransitionState
+import androidx.compose.animation.core.rememberTransition
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.zIndex
+import com.allniteco.nitelm.R
+import kotlinx.coroutines.CancellationException
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.lazy.*
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.style.TextOverflow
-import dev.chrisbanes.haze.rememberHazeState
-import dev.chrisbanes.haze.hazeSource
-import dev.chrisbanes.haze.hazeEffect
-import dev.chrisbanes.haze.HazeTint
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.material.icons.automirrored.outlined.Send
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -37,287 +57,671 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 import com.allniteco.nitelm.core.*
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalContext
+import android.content.Intent
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 
-@Composable fun NiteApp(s:UiState,vm:NiteViewModel) {
+@Composable
+fun NiteApp(
+    state: UiState,
+    vm: NiteViewModel,
+    legacyLaunch: Boolean = false,
+    launchReleased: Boolean = true,
+) {
     var routeName by rememberSaveable { mutableStateOf(Destination.Chat.name) }
-    var stack by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var backStack by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var modelId by rememberSaveable { mutableStateOf(CandidateCatalog.models.first().id) }
     var modeSheet by rememberSaveable { mutableStateOf(false) }
     var toolsSheet by rememberSaveable { mutableStateOf(false) }
-    var draft by rememberSaveable { mutableStateOf("") }
-    var homeSelection by remember { mutableIntStateOf(0) }
-    var attachment by rememberSaveable { mutableStateOf<String?>(null) }
-    val route=Destination.valueOf(routeName)
-    NiteTheme(s.preferences, focus = route == Destination.Focus) {
-    fun go(d:Destination) { if(d!=route) { stack=ArrayList(stack+routeName); routeName=d.name } }
-    fun back() { if(stack.isNotEmpty()) { routeName=stack.last(); stack=ArrayList(stack.dropLast(1)) } else routeName=Destination.Chat.name }
-    fun chat(id:String?) { if(s.generating && id!=s.activeId) {vm.notice("Stop generation before changing conversations."); return}; vm.open(id); routeName=Destination.Chat.name;stack=arrayListOf();draft="";attachment=null }
-    BackHandler(route!=Destination.Chat || stack.isNotEmpty()) { back() }
-        val haze = rememberHazeState()
-        val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-        fun selectTab(destination: Destination) {
-            val current = vm.state.value
-            if (destination == Destination.Chat && !current.generating) {
-                if (current.activeId != null) {
-                    vm.open(null)
-                    draft = ""
-                    attachment = null
-                }
-                stack = arrayListOf()
-                routeName = Destination.Chat.name
-                homeSelection++
-                return
-            }
-            if (route == destination) return
-            stack = arrayListOf()
+    val draft = rememberTextFieldState()
+    val composerHeight = remember { mutableIntStateOf(0) }
+    var forward by remember { mutableStateOf(true) }
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    fun dismissComposer() {
+        focusManager.clearFocus()
+        keyboard?.hide()
+    }
+    val route = Destination.entries.firstOrNull { it.name == routeName } ?: Destination.Chat
+    val conversation = route == Destination.Chat || route == Destination.Focus
+    val motion = remember { SeekableTransitionState(route) }
+    val transition = rememberTransition(motion, label = "Soft Slide")
+    val ime = WindowInsets.ime
+    val density = LocalDensity.current
+    val imeVisible by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
+    LaunchedEffect(route, state.preferences.reducedMotion) {
+        if (state.preferences.reducedMotion) motion.snapTo(route) else motion.animateTo(route)
+    }
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val drawerWidth = remember { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+    fun closeDrawer() { scope.launch { if (state.preferences.reducedMotion) drawer.snapTo(DrawerValue.Closed) else drawer.close() } }
+    fun go(destination: Destination) {
+        closeDrawer()
+        if (routeName != destination.name) {
+            dismissComposer()
+            forward = true
+            backStack = ArrayList(backStack + routeName)
             routeName = destination.name
         }
-        val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if(uri!=null) { attachment=uri.lastPathSegment?.substringAfterLast('/') ?: "Selected file"; vm.notice("Attachment selected. File analysis is unavailable in this release.") } }
-        val snack=remember { SnackbarHostState() }
-        LaunchedEffect(s.notice) { s.notice?.let { snack.showSnackbar(it);vm.notice(null) } }
-        Box(Modifier.fillMaxSize()) {
-            Scaffold(
-                containerColor = androidx.compose.ui.graphics.Color.Transparent,
-                contentWindowInsets = WindowInsets.safeDrawing,
-                snackbarHost = { SnackbarHost(snack) },
-                topBar = {
-                    val base = MaterialTheme.colorScheme.background
-                    val glass = if (canFrostChrome()) Modifier.hazeEffect(haze) {
-                        blurRadius = 18.dp
-                        tints = listOf(HazeTint(base.copy(alpha = .66f)))
-                        noiseFactor = .03f
-                    } else Modifier.background(base)
-                    Row(
-                        Modifier.fillMaxWidth().clipToBounds().then(glass)
-                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                            .padding(horizontal = 12.dp, vertical = 4.dp).heightIn(min = 48.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (!route.isPrimaryTab() || stack.isNotEmpty()) {
-                            ActionIcon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", ::back)
-                        }
-                        if (route == Destination.Chat) {
-                            Mark(32.dp)
-                            Spacer(Modifier.width(8.dp))
-                        }
-                        Text(
-                            if (route == Destination.Chat) "NiteLM" else route.label,
-                            Modifier.weight(1f),
-                            style = (if (route == Destination.Chat) MaterialTheme.typography.titleLarge
-                                else MaterialTheme.typography.headlineMedium).copy(fontWeight = FontWeight.ExtraBold),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (route == Destination.Chat) {
-                            ActionIcon(Icons.Outlined.History, "Conversation history", { go(Destination.History) })
-                            ActionIcon(Icons.Outlined.Add, "New conversation", { chat(null) }, !s.generating)
-                        } else if (route == Destination.Focus) {
-                            ActionIcon(Icons.Outlined.MoreVert, "Manage conversation", { go(Destination.Branches) })
-                        }
-                    }
+    }
+    fun back() {
+        dismissComposer()
+        forward = false
+        routeName = backStack.lastOrNull() ?: Destination.Chat.name
+        backStack = ArrayList(backStack.dropLast(1))
+    }
+    fun openChat(id: String?) {
+        val current = vm.state.value
+        if (current.generating && current.activeId != id) {
+            vm.notice("Stop generation before changing conversations.")
+            return
+        }
+        if (id != current.activeId || id == null) {
+            draft.clearText()
+        }
+        dismissComposer()
+        vm.open(id)
+        closeDrawer()
+        forward = false
+        routeName = Destination.Chat.name
+        backStack = arrayListOf()
+    }
+    fun manage(id: String) {
+        if (vm.state.value.generating && vm.state.value.activeId != id) {
+            vm.notice("Stop generation before changing conversations.")
+            return
+        }
+        openChat(id)
+        forward = true
+        routeName = Destination.Branches.name
+        backStack = arrayListOf(Destination.Chat.name)
+    }
+    BackHandler(drawer.isOpen && state.preferences.reducedMotion) { closeDrawer() }
+    PredictiveBackHandler(!drawer.isOpen && !imeVisible && (route != Destination.Chat || backStack.isNotEmpty())) { gesture ->
+        val previous = Destination.entries.firstOrNull { it.name == backStack.lastOrNull() } ?: Destination.Chat
+        forward = false
+        try {
+            gesture.collect { event ->
+                if (!state.preferences.reducedMotion) motion.seekTo(event.progress, previous)
+            }
+            back()
+        } catch (cancelled: CancellationException) {
+            if (!state.preferences.reducedMotion) {
+                scope.launch {
+                    if (routeName == route.name) motion.animateTo(route)
+                }
+            }
+            throw cancelled
+        }
+    }
+    val snack = remember { SnackbarHostState() }
+    LaunchedEffect(state.notice) {
+        state.notice?.let { notice ->
+            snack.showSnackbar(notice)
+            if (vm.state.value.notice == notice) vm.notice(null)
+        }
+    }
+
+    NiteTheme(state.preferences) {
+        val colors = MaterialTheme.colorScheme
+        val dark = LocalDarkAppearance.current
+        val showHomeLighting = state.ready && route == Destination.Chat && state.active?.messages.isNullOrEmpty()
+        val haze = remember { HazeState() }
+        val canBlur = rememberBackdropBlur()
+        val drawerBackdrop = remember { HazeState() }
+        val reveal = remember(drawer) {
+            derivedStateOf {
+                val width = drawerWidth.intValue
+                val offset = drawer.currentOffset
+                if (width > 0 && offset.isFinite()) (1f + offset / width).coerceIn(0f, 1f) else 0f
+            }
+        }
+        val drawerVisible by remember(drawer) {
+            derivedStateOf { reveal.value > 0f }
+        }
+        val parallaxDirection = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
+        val headerInsets = WindowInsets.statusBars.union(WindowInsets.displayCutout)
+        val headerHeight = headerInsets.asPaddingValues().calculateTopPadding() + 56.dp
+        Box(Modifier.fillMaxSize().background(colors.background)) {
+            ModalNavigationDrawer(
+                drawerState = drawer,
+                gesturesEnabled = (!imeVisible || drawer.isOpen) &&
+                    (route == Destination.Chat || drawer.isOpen),
+                scrimColor = colors.scrim.copy(alpha = .29f),
+                drawerContent = {
+                    ConversationDrawer(state, drawer, ::openChat, ::go, ::manage, ::closeDrawer,
+                        backdrop = drawerBackdrop.takeIf { canBlur && drawerVisible },
+                    ) { drawerWidth.intValue = it }
                 },
-                bottomBar = {
-                    Column(
-                        Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
-                            .imePadding().padding(horizontal = 16.dp),
+            ) {
+                Box(Modifier.fillMaxSize()
+                    .graphicsLayer {
+                        val progress = if (state.preferences.reducedMotion) 0f else reveal.value
+                        translationX = 22.dp.toPx() * progress * parallaxDirection
+                        scaleX = 1f - .015f * progress
+                        scaleY = scaleX
+                    }
+                    .then(if (canBlur && drawerVisible) Modifier.hazeSource(drawerBackdrop) else Modifier)
+                    .homeLighting(dark, showHomeLighting, state.ready && launchReleased)) {
+                    Box(
+                        Modifier.fillMaxSize()
+                            .then(if (canBlur && !showHomeLighting) Modifier.hazeSource(haze) else Modifier)
+                            .background(if (showHomeLighting) Color.Transparent else colors.background)
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)),
+                        contentAlignment = Alignment.TopCenter,
                     ) {
-                        if (route == Destination.Chat || route == Destination.Focus) {
-                            attachment?.let { name ->
-                                RowItem(name, "Attachment preview only", Icons.Outlined.AttachFile,
-                                    trailing = { ActionIcon(Icons.Outlined.Close, "Remove attachment", { attachment = null }) })
+                        transition.AnimatedContent(
+                            modifier = Modifier.widthIn(max = 760.dp).fillMaxSize().clipToBounds(),
+                            transitionSpec = {
+                                if (state.preferences.reducedMotion) {
+                                    EnterTransition.None togetherWith ExitTransition.None
+                                } else {
+                                    val direction = if (forward) 1 else -1
+                                    val enter = slideInHorizontally(spring(dampingRatio = .94f, stiffness = 560f)) {
+                                        it * direction / 10
+                                    } + fadeIn(tween(180, easing = FastOutSlowInEasing))
+                                    val exit = slideOutHorizontally(spring(dampingRatio = 1f, stiffness = 620f)) {
+                                        -it * direction / 15
+                                    } + fadeOut(tween(140))
+                                    (enter togetherWith exit).apply { targetContentZIndex = if (forward) 1f else -1f }
+                                }
+                            },
+                        ) { screen ->
+                            Box(Modifier.fillMaxSize()) {
+                                CompositionLocalProvider(LocalPageTopPadding provides headerHeight) {
+                                    if (!state.ready) {
+                                        CircularProgressIndicator(Modifier.align(Alignment.Center))
+                                    } else when (screen) {
+                                        Destination.Chat, Destination.Focus ->
+                                            ChatScreen(state, vm, screen == Destination.Focus, composerHeight, { modeSheet = true }, ::go, draft::setTextAndPlaceCursorAtEnd)
+                                        Destination.History, Destination.Projects ->
+                                            HistoryScreen(state, ::openChat, { go(Destination.Projects) },
+                                                screen == Destination.Projects, ::manage)
+                                        Destination.Branches -> ManageScreen(state, vm, ::openChat)
+                                        Destination.Models -> ModelsScreen(state, vm, { modelId = it; go(Destination.Details) }, ::go)
+                                        Destination.Details -> ModelDetails(
+                                            CandidateCatalog.models.firstOrNull { it.id == modelId } ?: CandidateCatalog.models.first(), ::go)
+                                        Destination.Intelligence -> IntelligenceScreen(state, vm, ::go)
+                                        Destination.Installed, Destination.Downloads, Destination.Recommend, Destination.Hardware,
+                                        Destination.Configuration, Destination.Benchmarks, Destination.Import ->
+                                            ModelUtility(screen, state, vm, ::go)
+                                        Destination.Settings, Destination.Personalization, Destination.Appearance, Destination.Accessibility, Destination.Privacy,
+                                        Destination.Storage, Destination.About -> SettingsScreen(screen, state, vm, ::go)
+                                    }
+                                }
                             }
-                            Composer(
-                                draft, { draft = it }, s.generating, { toolsSheet = true },
-                                { if (s.generating) vm.stop() else if (vm.send(draft)) draft = "" },
-                                s.ready && !s.storageError && s.model != null && !s.modelBusy,
-                                compact = route == Destination.Focus,
-                            )
-                            if (route == Destination.Focus || keyboardVisible) Spacer(Modifier.height(8.dp))
                         }
-                        if (route.isPrimaryTab() && !keyboardVisible) GlassDock(route, haze) { destination -> selectTab(destination) }
                     }
-                },
-            ) { inset ->
-                Box(Modifier.fillMaxSize().hazeSource(haze)) {
-                    AuroraBackground(Modifier.fillMaxSize())
-                    val dockOverlaysPage = route != Destination.Chat && route.isPrimaryTab() && !keyboardVisible
-                    val direction = LocalLayoutDirection.current
-                    val pageInsets = PaddingValues(
-                        start = inset.calculateStartPadding(direction),
-                        end = inset.calculateEndPadding(direction),
-                        bottom = if (dockOverlaysPage) 0.dp else inset.calculateBottomPadding(),
+                    val activeChat = state.active
+                    val canManage = conversation && activeChat != null
+                    Box(
+                        Modifier.fillMaxWidth().align(Alignment.TopCenter)
+                            .then(if (showHomeLighting) Modifier else Modifier.frostedTop(haze, colors.background, canBlur)),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .windowInsetsPadding(headerInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                                .padding(horizontal = 14.dp).heightIn(min = 56.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            val actionWidth = if (route == Destination.Chat && canManage) 96.dp else 48.dp
+                            Box(Modifier.width(actionWidth)) {
+                                if (route == Destination.Chat) {
+                                    ChromeAction(NiteIcons.Menu, "Open navigation", {
+                                        scope.launch {
+                                            if (state.preferences.reducedMotion) drawer.snapTo(DrawerValue.Open) else drawer.open()
+                                        }
+                                    })
+                                } else {
+                                    ChromeAction(NiteIcons.ArrowBack, "Back", ::back)
+                                }
+                            }
+                            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                Surface(
+                                    shape = MaterialTheme.shapes.small,
+                                    color = colors.surfaceContainerLow.copy(alpha = .96f),
+                                ) {
+                                    Row(
+                                        Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+
+                                        Text(
+                                            if (route == Destination.Chat) activeChat?.title ?: "NiteLM" else route.label,
+                                            Modifier.semantics { heading() },
+                                            style = MaterialTheme.typography.titleMedium,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                            Row(Modifier.width(actionWidth)) {
+                                if (route == Destination.Chat) {
+                                    ChromeAction(NiteIcons.Edit, "New conversation", { openChat(null) }, !state.generating)
+                                }
+                                if (canManage) {
+                                    ChromeAction(NiteIcons.MoreVert, "Manage conversation", { go(Destination.Branches) })
+                                }
+                            }
+                        }
+                    }
+                    if (conversation) {
+                        val margins = rememberComposerPadding(collapsed = 20.dp, expanded = 12.dp)
+                        Box(
+                            Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                                .padding(margins),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(Modifier.widthIn(max = 720.dp).fillMaxWidth()
+                                .onSizeChanged { composerHeight.intValue = it.height }) {
+                                if (state.saveFailed) RowItem("Changes are unsaved", "Free storage and retry.", NiteIcons.Storage,
+                                    trailing = { TextButton(vm::retrySave) { Text("Retry save") } })
+                                if (state.storageError) RowItem("Saved data is unreadable", "The original file was preserved.", NiteIcons.Storage,
+                                    trailing = { TextButton(vm::retryRead) { Text("Reload") } })
+                                Composer(
+                                    draft, state.generating, {
+                                        dismissComposer()
+                                        toolsSheet = true
+                                    },
+                                    {
+                                        if (state.generating) vm.stop()
+                                        else if (vm.send(draft.text.toString())) { draft.clearText() }
+                                    },
+                                    state.ready && !state.storageError && state.model != null && !state.modelBusy,
+                                    haze.takeIf { canBlur && !showHomeLighting },
+                                )
+                            }
+                        }
+                    }
+                    SnackbarHost(
+                        snack,
+                        Modifier.align(Alignment.BottomCenter)
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                            .offset { IntOffset(0, -(if (conversation) composerHeight.intValue else 0) - 8.dp.roundToPx()) },
                     )
-                    val dockClearance = if (dockOverlaysPage) inset.calculateBottomPadding() else 0.dp
-                    CompositionLocalProvider(
-                        LocalDockClearance provides dockClearance,
-                        LocalHeaderClearance provides inset.calculateTopPadding(),
-                    ) {
-                        Box(Modifier.fillMaxSize().padding(pageInsets).consumeWindowInsets(inset)) {
-                            if(!s.ready) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){CircularProgressIndicator()}
-                            else when(route) {
-                                Destination.Chat,Destination.Focus -> ChatScreen(s,vm,route==Destination.Focus,homeSelection,{modeSheet=true},{go(it)},{draft=it})
-                                Destination.History,Destination.Projects -> HistoryScreen(s,{chat(it)}, {go(Destination.Projects)},route==Destination.Projects,{id->if(s.generating && s.activeId!=id) vm.notice("Stop generation before managing another conversation.") else {vm.open(id);go(Destination.Branches)}})
-                                Destination.Branches -> ManageScreen(s,vm,{chat(it)})
-                                Destination.Models -> ModelsScreen({modelId=it;go(Destination.Details)},{go(it)})
-                                Destination.Details -> ModelDetails(CandidateCatalog.models.firstOrNull {it.id==modelId} ?: CandidateCatalog.models.first(),{go(it)})
-                                Destination.Intelligence -> IntelligenceScreen(s,vm,{go(it)})
-                                Destination.Installed,Destination.Downloads,Destination.Recommend,Destination.Hardware,Destination.Configuration,Destination.Benchmarks,Destination.Import -> ModelUtility(route,s,vm,{go(it)})
-                                Destination.Settings,Destination.Appearance,Destination.Accessibility,Destination.Privacy,Destination.Storage,Destination.About -> SettingsScreen(route,s,vm,{go(it)})
-                                else -> Workspace(route,{go(it)},{picker.launch(arrayOf("*/*"))})
-                            }
-                        }
+                }
+            }
+            if (legacyLaunch) {
+                AnimatedVisibility(
+                    visible = !state.ready,
+                    modifier = Modifier.zIndex(1f),
+                    enter = EnterTransition.None,
+                    exit = if (state.preferences.reducedMotion) ExitTransition.None else fadeOut(tween(300)),
+                ) {
+                    Box(Modifier.fillMaxSize().background(colors.background), contentAlignment = Alignment.Center) {
+                        Image(
+                            painterResource(if (dark) R.drawable.launch_mark_dark else R.drawable.launch_mark),
+                            contentDescription = null,
+                            modifier = Modifier.size(88.dp),
+                        )
                     }
                 }
             }
-            if(modeSheet) ModalBottomSheet(onDismissRequest={modeSheet=false}, shape=ContinuousRoundedShape(28.dp), containerColor=MaterialTheme.colorScheme.surface) { Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) { Heading("Intelligence Mode","The local CPU runtime uses Inference Configuration. Mode preferences are saved for future runtimes."); Mode.entries.forEach { m-> RowItem(m.name,m.description,modeIcon(m),trailing={RadioButton(s.preferences.mode==m,onClick={vm.preferences{it.copy(mode=m)};modeSheet=false})},onClick={vm.preferences{it.copy(mode=m)};modeSheet=false}) }; RowItem("Model Store","Browse candidate models",Icons.Outlined.Storefront,onClick={modeSheet=false;go(Destination.Models)});Spacer(Modifier.height(16.dp)) } }
-            if(toolsSheet) ModalBottomSheet(onDismissRequest={toolsSheet=false}, shape=ContinuousRoundedShape(28.dp), containerColor=MaterialTheme.colorScheme.surface) { Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) { Heading("Attachments & tools","Available actions and future capabilities"); val items=listOf("Attach file" to Icons.Outlined.AttachFile,"Knowledge" to Icons.Outlined.Description,"Voice" to Icons.Outlined.Mic,"Vision" to Icons.Outlined.CameraAlt,"Research" to Icons.Outlined.Science,"Model Store" to Icons.Outlined.Storefront,"Intelligence" to Icons.Outlined.Tune,"Settings" to Icons.Outlined.Settings); items.forEach { (name,icon)->RowItem(name,icon=icon,onClick={toolsSheet=false;when(name){"Attach file"->picker.launch(arrayOf("*/*"));"Knowledge"->go(Destination.Knowledge);"Voice"->go(Destination.Voice);"Vision"->go(Destination.Vision);"Research"->go(Destination.Research);"Model Store"->go(Destination.Models);"Intelligence"->go(Destination.Intelligence);else->go(Destination.Settings)}}) };Spacer(Modifier.height(20.dp)) } }
+        }
+        if (modeSheet) ModalBottomSheet(
+            onDismissRequest = { modeSheet = false }, containerColor = colors.surface, tonalElevation = 0.dp,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        ) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+                Heading("Intelligence mode", "Local inference uses the settings under Inference Configuration.")
+                Spacer(Modifier.height(12.dp))
+                Panel(tiles = true) {
+                    Mode.entries.forEachIndexed { index, mode ->
+                        if (index > 0) HorizontalDivider()
+                        RowItem(mode.name, mode.description, modeIcon(mode),
+                            trailing = { RadioButton(state.preferences.mode == mode, onClick = null) },
+                            onClick = { vm.preferences { it.copy(mode = mode) }; modeSheet = false })
+                    }
+                    HorizontalDivider()
+                    RowItem("Installed models", icon = NiteIcons.Memory,
+                        onClick = { modeSheet = false; go(Destination.Installed) })
+                }
+            }
+        }
+        if (toolsSheet) ModalBottomSheet(
+            onDismissRequest = { toolsSheet = false }, containerColor = colors.surface, tonalElevation = 0.dp,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        ) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Heading("Chat tools")
+                RowItem("Import a GGUF model", "Install a model from local storage", NiteIcons.AttachFile,
+                    onClick = { toolsSheet = false; go(Destination.Import) })
+                RowItem("Choose an intelligence mode", icon = NiteIcons.Tune,
+                    onClick = { toolsSheet = false; modeSheet = true })
+                RowItem("Manage local models", icon = NiteIcons.Memory,
+                    onClick = { toolsSheet = false; go(Destination.Installed) })
+            }
         }
     }
 }
-fun modeIcon(m:Mode):ImageVector=when(m){Mode.Adaptive->Icons.Outlined.Tune;Mode.Lite->Icons.Outlined.Bolt;Mode.Standard->Icons.Outlined.Layers;Mode.Advanced->Icons.Outlined.AutoAwesome;Mode.Expert->Icons.Outlined.Build;Mode.Ultra->Icons.Outlined.Memory}
+
+fun modeIcon(mode: Mode): ImageVector = if (mode == Mode.Lite) NiteIcons.Bolt else NiteIcons.Tune
+// Padding is read during measurement, so IME frames don't recompose the composer.
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun rememberComposerPadding(
+    collapsed: Dp,
+    expanded: Dp,
+    expandedBottom: Dp = 0.dp,
+): PaddingValues {
+    val ime = WindowInsets.ime
+    val source = WindowInsets.imeAnimationSource
+    val target = WindowInsets.imeAnimationTarget
+    val density = LocalDensity.current
+    val reducedMotion = LocalReducedMotion.current
+    return remember(ime, source, target, density, reducedMotion, collapsed, expanded, expandedBottom) {
+        object : PaddingValues {
+            private fun progress(): Float {
+                val current = ime.getBottom(density)
+                if (reducedMotion) return if (current > 0) 1f else 0f
+                if (current == 0) return 0f
+                return current.toFloat() / maxOf(current, source.getBottom(density), target.getBottom(density))
+            }
+
+            private fun horizontal() = collapsed + (expanded - collapsed) * progress()
+            override fun calculateLeftPadding(layoutDirection: LayoutDirection) = horizontal()
+            override fun calculateRightPadding(layoutDirection: LayoutDirection) = horizontal()
+            override fun calculateTopPadding() = 0.dp
+            override fun calculateBottomPadding() = if (expandedBottom == 0.dp) 0.dp else expandedBottom * progress()
+        }
+    }
+}
+
 @Composable
 private fun Composer(
-    draft: String,
-    onDraft: (String) -> Unit,
+    draft: TextFieldState,
     generating: Boolean,
     onTools: () -> Unit,
     onSend: () -> Unit,
     ready: Boolean,
-    compact: Boolean,
+    backdrop: HazeState?,
 ) {
     val colors = MaterialTheme.colorScheme
+    val contentColor = colors.onSurface
+    val inputPadding = rememberComposerPadding(collapsed = 56.dp, expanded = 14.dp, expandedBottom = 48.dp)
+    val empty by remember(draft) { derivedStateOf { draft.text.isEmpty() } }
+    val canSend by remember(draft) { derivedStateOf { draft.text.isNotBlank() } }
+    val dark = LocalDarkAppearance.current
+    val shape = ContinuousRoundedShape(25.dp)
     Surface(
-        shape = if (compact) RoundedCornerShape(12.dp) else ContinuousRoundedShape(24.dp),
-        color = colors.surface,
-        border = BorderStroke(.6.dp, colors.outlineVariant),
+        modifier = Modifier.testTag("floating-composer")
+            .composerGlow(dark, shape)
+            .clip(shape)
+            .then(if (backdrop == null) Modifier else Modifier.frostedComposer(backdrop, colors.surface, colors.background)),
+        shape = shape,
+        color = if (backdrop == null) colors.surface else Color.Transparent,
     ) {
-        Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            ActionIcon(Icons.Outlined.GridView, "Attachments and tools", onTools)
-            TextField(
-                value = draft,
-                onValueChange = onDraft,
-                modifier = Modifier.weight(1f),
-                placeholder = { Text("Ask NiteLM") },
-                maxLines = 4,
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = Color.Transparent,
-                    unfocusedContainerColor = Color.Transparent,
-                    focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent,
-                ),
+        Box(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp)) {
+            BasicTextField(
+                state = draft,
+                modifier = Modifier.fillMaxWidth().padding(inputPadding),
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = contentColor),
+                cursorBrush = SolidColor(colors.primary),
+                lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 6),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
+                decorator = { field ->
+                    Box(
+                        Modifier.heightIn(min = 48.dp).padding(vertical = 9.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (empty) Text("Ask NiteLM", color = colors.onSurfaceVariant)
+                        field()
+                    }
+                },
+            )
+            ActionIcon(
+                NiteIcons.Add, "Chat tools", onTools,
+                modifier = Modifier.align(Alignment.BottomStart),
             )
             FilledIconButton(
                 onClick = onSend,
-                enabled = generating || (ready && draft.isNotBlank()),
-                modifier = Modifier.size(48.dp),
+                enabled = generating || (ready && canSend),
+                modifier = Modifier.align(Alignment.BottomEnd).size(48.dp),
             ) {
                 Icon(
-                    if (generating) Icons.Outlined.Stop else Icons.AutoMirrored.Outlined.Send,
+                    if (generating) NiteIcons.Stop else NiteIcons.Send,
                     if (generating) "Stop generation" else "Send",
                 )
             }
         }
     }
 }
-@Composable fun ChatScreen(s:UiState,vm:NiteViewModel,focus:Boolean,homeSelection:Int,onMode:()->Unit,go:(Destination)->Unit,setDraft:(String)->Unit) {
-    val active=s.active;val list=rememberLazyListState();val clip=LocalClipboardManager.current
-    val homeScroll = rememberScrollState()
-    LaunchedEffect(homeSelection) { if (homeSelection > 0) homeScroll.scrollTo(0) }
-    var followTail by remember(active?.id) { mutableStateOf(true) }
-    LaunchedEffect(list, active?.id) {
+@Composable
+private fun ChatScreen(
+    state: UiState,
+    vm: NiteViewModel,
+    focus: Boolean,
+    composerHeight: IntState,
+    onMode: () -> Unit,
+    go: (Destination) -> Unit,
+    setDraft: (String) -> Unit,
+) {
+    val topPadding = LocalPageTopPadding.current
+    val density = LocalDensity.current
+    val messagePadding = remember(topPadding, density, composerHeight) {
+        object : PaddingValues {
+            override fun calculateLeftPadding(layoutDirection: LayoutDirection) = 20.dp
+            override fun calculateRightPadding(layoutDirection: LayoutDirection) = 20.dp
+            override fun calculateTopPadding() = topPadding + 8.dp
+            override fun calculateBottomPadding() = with(density) {
+                composerHeight.intValue.toDp().coerceAtLeast(56.dp) + 12.dp
+            }
+        }
+    }
+    val conversation = state.active
+    val visibleMessages = remember(conversation?.messages, state.streamingId) {
+        conversation?.messages.orEmpty().filterNot { it.id == state.streamingId }
+    }
+    val colors = MaterialTheme.colorScheme
+    val list = key(conversation?.id) { rememberLazyListState() }
+    val scope = rememberCoroutineScope()
+    var followTail by remember(conversation?.id) { mutableStateOf(true) }
+    val lastIndex by remember(list) { derivedStateOf { (list.layoutInfo.totalItemsCount - 1).coerceAtLeast(0) } }
+    val canJump by remember(list) { derivedStateOf { !followTail && list.canScrollForward } }
+    LaunchedEffect(list) {
         list.interactionSource.interactions.collect { if (it is DragInteraction.Start) followTail = false }
     }
-    LaunchedEffect(list, active?.id) {
+    LaunchedEffect(list) {
         snapshotFlow { !list.canScrollForward && !list.isScrollInProgress }.collect {
             if (it) followTail = true
         }
     }
-    LaunchedEffect(s.streaming.length, active?.messages?.size, followTail) {
-        if (followTail && !list.isScrollInProgress && list.layoutInfo.totalItemsCount > 0) {
-            list.scrollToItem(list.layoutInfo.totalItemsCount - 1)
+    LaunchedEffect(list, visibleMessages.size, state.generating) {
+        if (conversation != null && followTail && !list.isScrollInProgress) {
+            val tail = visibleMessages.size + (if (focus) 0 else 2) +
+                (if (state.model == null) 1 else 0) + (if (state.generating) 1 else 0) - 1
+            list.requestScrollToItem(tail.coerceAtLeast(0))
+        }
+        if (state.generating) vm.streamingPreview.collect {
+            if (followTail && !list.isScrollInProgress && list.layoutInfo.totalItemsCount > 0) {
+                list.requestScrollToItem(lastIndex)
+            }
         }
     }
-    Column(Modifier.fillMaxSize().padding(horizontal=16.dp)) {
-        val headerSpace = LocalHeaderClearance.current + 12.dp
-        val modeTile: @Composable () -> Unit = {
-            Panel(selected = true, tiles = true) {
-                RowItem(
-                    "${s.preferences.mode.name} · Local first",
-                    s.model?.let { "${it.name} · ${s.runtime.label}" } ?: s.runtime.label,
-                    modeIcon(s.preferences.mode),
-                    trailing = { Icon(Icons.Outlined.ExpandMore, "Choose mode") },
-                    onClick = onMode,
+    val modeControl: @Composable () -> Unit = {
+        TextButton(onClick = onMode) {
+            Icon(NiteIcons.Tune, null, Modifier.size(16.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(state.model?.name ?: state.preferences.mode.name)
+            Icon(NiteIcons.ExpandMore, "Choose mode", Modifier.size(18.dp))
+        }
+    }
+    val modelAction: @Composable () -> Unit = {
+        val hasModels = state.models.isNotEmpty()
+        TextButton(onClick = { go(if (hasModels) Destination.Installed else Destination.Models) }) {
+            Text(if (hasModels) "Activate model" else "Get a model")
+        }
+    }
+
+    if (conversation == null || conversation.messages.isEmpty()) {
+        val ime = WindowInsets.ime
+        // Keep one home layout while the IME moves. Scroll starts at the suggestions on short windows.
+        Column(
+            Modifier.fillMaxSize().padding(messagePadding)
+                .verticalScroll(rememberScrollState(), reverseScrolling = true)
+                .padding(top = 12.dp, bottom = 4.dp),
+            verticalArrangement = Arrangement.Bottom,
+            horizontalAlignment = Alignment.Start,
+        ) {
+            Text(
+                "What would you like to explore?",
+                Modifier.padding(bottom = 4.dp)
+                    .drawWithContent { if (ime.getBottom(this) == 0) drawContent() }
+                    .semantics { heading() },
+                style = MaterialTheme.typography.titleLarge,
+            )
+            if (!focus) modeControl()
+            if (state.model == null) modelAction()
+            Spacer(Modifier.height(8.dp))
+            Panel(tiles = true) {
+                RowItem("Plan something", icon = NiteIcons.Checklist, onClick = { setDraft("Help me plan ") })
+                HorizontalDivider()
+                RowItem("Explain a topic", icon = NiteIcons.Lightbulb, onClick = { setDraft("Explain ") })
+                HorizontalDivider()
+                RowItem("Draft an idea", icon = NiteIcons.Edit, onClick = { setDraft("Help me write ") })
+            }
+        }
+        return
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            Modifier.fillMaxSize(), state = list,
+            contentPadding = messagePadding,
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            if (!focus) item("mode") { modeControl() }
+            if (state.model == null) item("model") { modelAction() }
+            items(visibleMessages, key = { it.id }, contentType = { it.user }) { message ->
+                val canRetry = !state.generating && !state.modelBusy && !state.storageError &&
+                    state.model != null && conversation.messages.lastOrNull()?.id == message.id
+                MessageView(
+                    message,
+                    canRegenerate = canRetry,
+                    canContinue = canRetry && !message.user && !message.demo && message.incomplete,
+                    continueResponse = vm::continueResponse,
+                    branch = if (state.generating) null else ({ setDraft(""); vm.branch(conversation.id, message.id) }),
+                    bookmarked = conversation.bookmarked,
+                    regenerate = vm::regenerate,
+                    toggleBookmark = { vm.modify(conversation.id) { it.copy(bookmarked = !it.bookmarked) } },
+                    manage = { go(Destination.Branches) },
                 )
             }
+            if (state.generating) item("stream") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(state.runtime.label, color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
+                    val preview by vm.streamingPreview.collectAsStateWithLifecycle()
+                    RichText(preview)
+                }
+            }
+            if (!focus) item("focus") { TextButton(onClick = { go(Destination.Focus) }) { Text("Focus") } }
         }
-        if(active==null || active.messages.isEmpty()) {
-            Column(
-                Modifier.weight(1f).fillMaxWidth().verticalScroll(homeScroll).padding(top = headerSpace, bottom = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+        if (canJump) {
+            OutlinedIconButton(
+                onClick = { scope.launch {
+                    if (state.preferences.reducedMotion) list.scrollToItem(lastIndex)
+                    else list.animateScrollToItem(lastIndex)
+                    followTail = true
+                } },
+                modifier = Modifier.align(Alignment.BottomCenter).offset { IntOffset(0, -composerHeight.intValue - 8.dp.roundToPx()) },
+                colors = IconButtonDefaults.outlinedIconButtonColors(containerColor = colors.background),
             ) {
-                if (!focus) {
-                    modeTile()
-                    ChatHomeCard(s, go)
-                }
-                QuickStarts(go, setDraft)
+                Icon(NiteIcons.ArrowDownward, "Scroll to latest")
             }
-        } else LazyColumn(Modifier.weight(1f),state=list,contentPadding=PaddingValues(top=headerSpace,bottom=12.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
-            if (!focus) item("mode") { modeTile() }
-            if (s.model == null) item("model") {
-                TextButton(onClick = { go(if (s.models.isEmpty()) Destination.Import else Destination.Installed) }) {
-                    Text(if (s.models.isEmpty()) "Import model" else "Activate model")
-                }
-            }
-            items(active.messages,key={it.id}) { m-> MessageView(m); if(!m.user) Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){ActionIcon(Icons.Outlined.ContentCopy,"Copy response",{clip.setText(AnnotatedString(m.text))});ActionIcon(Icons.Outlined.Refresh,"Regenerate",{vm.regenerate()},!s.generating && !s.modelBusy && s.model != null && active.messages.lastOrNull()?.id==m.id);ActionIcon(Icons.Outlined.BookmarkBorder,"Bookmark conversation",{vm.modify(active.id){it.copy(bookmarked=!it.bookmarked)}});ActionIcon(Icons.Outlined.MoreVert,"Conversation options",{go(Destination.Branches)})} }
-            if(s.generating) item("stream") { Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){Mark(32.dp);Text(s.runtime.label,style=MaterialTheme.typography.titleSmall);Spacer(Modifier.weight(1f));TextButton(onClick={vm.stop()}){Text("Stop")}};if(!s.preferences.reducedMotion) LinearProgressIndicator(Modifier.fillMaxWidth());RichText(s.streaming) }
-            item("actions"){Row{TextButton(onClick={go(Destination.Branches)}){Text("Manage conversation")};if(!focus)TextButton(onClick={go(Destination.Focus)}){Text("Focus")}}}
-        }
-    }
-}
-@Composable
-private fun ChatHomeCard(state: UiState, go: (Destination) -> Unit) {
-    val shape = ContinuousRoundedShape(28.dp)
-    Column(
-        Modifier.fillMaxWidth().clip(shape)
-            .background(Brush.linearGradient(listOf(Color(0xFF101E38), Color(0xFF214978), Color(0xFF263657))))
-            .border(.6.dp, Color.White.copy(alpha = .32f), shape)
-            .padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Mark(32.dp)
-            Text(state.model?.name ?: "On-device intelligence", color = Color(0xFFD1E4FF),
-                style = MaterialTheme.typography.titleSmall)
-        }
-        Text("What would you like to explore?", Modifier.semantics { heading() },
-            color = Color.White, style = MaterialTheme.typography.headlineMedium)
-        val modelMissing = state.model == null
-        if (modelMissing) {
-            val importNeeded = state.models.isEmpty()
-            FilledTonalButton(onClick = { go(if (importNeeded) Destination.Import else Destination.Installed) },
-                colors = ButtonDefaults.filledTonalButtonColors(containerColor = Color(0xFFD1E4FF), contentColor = Color(0xFF002A61))) {
-                Text(if (importNeeded) "Import model" else "Activate model")
-            }
-        } else {
-            Text(state.runtime.label, color = Color(0xFFD1E4FF), style = MaterialTheme.typography.labelMedium)
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun QuickStarts(go: (Destination) -> Unit, setDraft: (String) -> Unit) {
-    Panel(tiles = true) {
-        RowItem("Plan", "Organize tasks or ideas", Icons.Outlined.AutoAwesome,
-            onClick = { setDraft("Help me plan ") })
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        RowItem("Understand", "Explain or summarize", Icons.Outlined.Description,
-            onClick = { setDraft("Explain ") })
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        RowItem("Create", "Write, code, or design", Icons.Outlined.Code,
-            onClick = { setDraft("Help me create ") })
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        RowItem("Tune intelligence", icon = Icons.Outlined.Tune, onClick = { go(Destination.Intelligence) })
+private fun MessageView(
+    message: Message,
+    canRegenerate: Boolean,
+    canContinue: Boolean,
+    continueResponse: () -> Unit,
+    branch: (() -> Unit)?,
+    bookmarked: Boolean,
+    regenerate: () -> Unit,
+    toggleBookmark: () -> Unit,
+    manage: () -> Unit,
+) {
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    var menu by remember(message.id) { mutableStateOf(false) }
+    var reporting by rememberSaveable(message.id) { mutableStateOf(false) }
+    fun copy() { clipboard.setText(AnnotatedString(message.text)) }
+    val label = when {
+        message.user -> "You"
+        message.demo -> "NiteLM · scripted preview"
+        else -> "NiteLM · AI-generated"
     }
+    Column(
+        Modifier.fillMaxWidth().padding(start = if (message.user) 28.dp else 0.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(label, Modifier.weight(1f).combinedClickable(
+                onClick = { menu = true },
+                onLongClickLabel = "Message actions",
+                onLongClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); menu = true },
+            ).padding(vertical = 12.dp), style = MaterialTheme.typography.labelLarge)
+            Box {
+                ActionIcon(NiteIcons.MoreVert, "Message actions", { menu = true })
+                DropdownMenu(
+                    expanded = menu, onDismissRequest = { menu = false },
+                    containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp, shadowElevation = 2.dp,
+                ) {
+                    DropdownMenuItem(text = { Text("Copy") }, onClick = { menu = false; copy() })
+                    if (!message.user && !message.demo) {
+                        DropdownMenuItem(text = { Text("Report AI response") }, onClick = {
+                            menu = false
+                            reporting = true
+                        })
+                    }
+                    DropdownMenuItem(text = { Text("Share") }, onClick = {
+                        menu = false
+                        context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, message.text)
+                        }, "Share message"))
+                    })
+                    if (canRegenerate) DropdownMenuItem(text = { Text(if (message.user) "Retry response" else "Regenerate") },
+                        onClick = { menu = false; regenerate() })
+                    if (canContinue) DropdownMenuItem(text = { Text("Continue response") },
+                        onClick = { menu = false; continueResponse() })
+                    if (branch != null) DropdownMenuItem(text = { Text("Branch from here") },
+                        onClick = { menu = false; branch() })
+                    DropdownMenuItem(text = { Text(if (bookmarked) "Remove bookmark" else "Bookmark conversation") },
+                        onClick = { menu = false; toggleBookmark() })
+                    DropdownMenuItem(text = { Text("Manage conversation") }, onClick = { menu = false; manage() })
+                }
+            }
+        }
+        SelectionContainer {
+            if (message.user) Text(message.text, style = MaterialTheme.typography.bodyLarge)
+            else RichText(message.text)
+        }
+        if (message.incomplete && !message.user) Text("Incomplete response", style = MaterialTheme.typography.labelMedium)
+        if (!message.user || canRegenerate) Row {
+            if (!message.user) ActionIcon(NiteIcons.ContentCopy, "Copy response", ::copy)
+            if (canRegenerate) ActionIcon(NiteIcons.Refresh, if (message.user) "Retry response" else "Regenerate", regenerate)
+            if (canContinue) TextButton(continueResponse) { Text("Continue") }
+        }
+    }
+    if (reporting) ReportDialog(message.text) { reporting = false }
 }
-@Composable fun MessageView(m:Message) { Column(verticalArrangement=Arrangement.spacedBy(6.dp)) { Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){if(m.user) Icon(Icons.Outlined.Person,null,tint=MaterialTheme.colorScheme.primary) else Mark(28.dp);Text(if(m.user)"You" else if(m.demo)"NiteLM · scripted preview" else "NiteLM",style=MaterialTheme.typography.titleMedium)};if(m.user)Panel(selected=true){Text(m.text,style=MaterialTheme.typography.bodyLarge)}else RichText(m.text) } }
-@Composable fun RichText(text:String) { var code=false;Column(verticalArrangement=Arrangement.spacedBy(6.dp)){text.lines().forEach { line->when{line.startsWith("```")->code=!code;code->Text(line,fontFamily=FontFamily.Monospace,modifier=Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant).horizontalScroll(rememberScrollState()).padding(horizontal=8.dp));line.startsWith("#")->Text(line.trimStart('#',' '),style=MaterialTheme.typography.titleLarge);line.startsWith("- ")->Text("•  "+line.drop(2));line.isNotBlank()->Text(line.replace("**",""),style=MaterialTheme.typography.bodyLarge)}}} }

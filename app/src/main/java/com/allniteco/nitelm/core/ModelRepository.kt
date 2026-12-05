@@ -3,6 +3,15 @@ package com.allniteco.nitelm.core
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.allniteco.nitelm.BuildConfig
+import com.allniteco.nitelm.distribution.DownloadRejected
+import com.allniteco.nitelm.distribution.HuggingFaceTransfer
+import com.allniteco.nitelm.distribution.ModelArtifact
+import com.allniteco.nitelm.distribution.ModelCatalog
+import com.allniteco.nitelm.distribution.REFERENCE_SHA256
+import com.allniteco.nitelm.distribution.STORAGE_RESERVE
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.DataInput
@@ -13,11 +22,17 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.security.MessageDigest
 
+internal fun requireAdmittedModel(hash: String, bytes: Long, production: Boolean = BuildConfig.PRODUCTION_MODEL_GATE) {
+    if (production && ModelCatalog.artifacts.none { it.enabled && it.bytes == bytes && it.sha256 == hash }) {
+        throw IOException("This build can use only approved model files")
+    }
+}
+
 data class ModelSelection(val uri: Uri, val name: String, val size: Long?,
     val architecture: String? = null, val modelName: String? = null, val preflightError: String? = null)
 data class LocalModel(val sha256: String, val name: String, val architecture: String, val size: Long) {
     val referenceArtifact get() = sha256 == ModelRepository.REFERENCE_SHA
-    val label get() = if (referenceArtifact) "Qwen · 0.8B · Q4_K_M" else "$architecture · user import"
+    val label get() = ModelRepository.knownLabel(sha256) ?: "$architecture · user import"
 }
 
 class ModelRepository(private val context: Context) {
@@ -35,6 +50,7 @@ class ModelRepository(private val context: Context) {
             } ?: ModelSelection(uri, "Selected GGUF", null)
 
         return try {
+            if ((selected.size ?: 0) > MAX_IMPORT_BYTES) throw IOException("GGUF exceeds the import limit")
             val source = context.contentResolver.openInputStream(uri) ?: throw IOException("Could not open the selected file")
             val metadata = DataInputStream(source.buffered()).use { input ->
                 GgufHeader(input) { length ->
@@ -57,8 +73,9 @@ class ModelRepository(private val context: Context) {
             selected.copy(preflightError = "The GGUF metadata is invalid")
         }
     }
+    fun clearInterruptedImport() { partial.delete() }
+
     fun installed(): List<LocalModel> {
-        partial.delete()
         return directory.listFiles().orEmpty().mapNotNull { file ->
             val hash = file.nameWithoutExtension
             if (file.extension != "gguf" || !SHA256.matches(hash)) null
@@ -71,9 +88,15 @@ class ModelRepository(private val context: Context) {
         return File(directory, "${model.sha256}.gguf")
     }
 
-    suspend fun import(selection: ModelSelection, progress: (Long) -> Unit, validate: suspend (File) -> Unit): LocalModel {
+    suspend fun import(selection: ModelSelection, progress: (Long) -> Unit, authorize: (String) -> Unit = {}, validate: suspend (File) -> Unit): LocalModel {
         if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Could not open private model storage")
-        val budget = directory.usableSpace - 64L * 1024 * 1024
+        val maxImport = if (BuildConfig.PRODUCTION_MODEL_GATE) {
+            ModelCatalog.artifacts.filter { it.enabled }.maxOf { it.bytes }
+        } else MAX_IMPORT_BYTES
+        if (BuildConfig.PRODUCTION_MODEL_GATE && (selection.size ?: 0L) > maxImport) {
+            throw IOException("The model is not approved for this build")
+        }
+        val budget = minOf(directory.usableSpace - STORAGE_RESERVE, maxImport)
         if (budget <= 0 || (selection.size ?: 0) > budget) throw IOException("Insufficient storage to import this model")
         val digest = MessageDigest.getInstance("SHA-256")
         var copied: Long
@@ -92,7 +115,8 @@ class ModelRepository(private val context: Context) {
                         val count = source.read(buffer)
                         if (count < 0) break
                         copied += count
-                        if (copied > budget) throw IOException("Insufficient storage to finish the import")
+                        if (count == 0) throw IOException("The file provider returned no data")
+                        if (copied > budget) throw IOException("The GGUF exceeds the import or storage limit")
                         target.write(buffer, 0, count)
                         digest.update(buffer, 0, count)
                         progress(copied)
@@ -102,7 +126,10 @@ class ModelRepository(private val context: Context) {
             }
             if (selection.size != null && copied != selection.size) throw IOException("The selected file was incomplete or changed during import")
             val hash = digest.digest().joinToString("") { "%02x".format(it) }
-            if (selection.name == REFERENCE_NAME && hash != REFERENCE_SHA) throw IOException("Checksum mismatch for the reference model")
+            requireAdmittedModel(hash, copied)
+            val expected = knownArtifacts[selection.name]?.first
+            if (expected != null && hash != expected) throw IOException("Checksum mismatch for the named model artifact")
+            authorize(hash)
             val model = inspect(partial, hash)
             if (file(model).exists()) throw IOException("This model is already installed")
             validate(partial)
@@ -112,6 +139,43 @@ class ModelRepository(private val context: Context) {
         } finally {
             partial.delete()
         }
+    }
+
+    internal fun hasVerifiedArtifact(artifact: ModelArtifact, check: () -> Unit): Boolean {
+        val target = File(directory, "${artifact.sha256}.gguf")
+        if (!target.isFile) return false
+        return try {
+            HuggingFaceTransfer.verify(target, artifact.bytes, artifact.sha256, check)
+            inspect(target, artifact.sha256)
+            true
+        } catch (_: IOException) {
+            false
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+    }
+
+    internal fun installVerified(source: File, artifact: ModelArtifact, check: () -> Unit) {
+        if (!artifact.enabled) throw DownloadRejected("This model is not enabled for download")
+        if (!directory.isDirectory && !directory.mkdirs()) throw DownloadRejected("Could not create model storage")
+        HuggingFaceTransfer.verify(source, artifact.bytes, artifact.sha256, check)
+        val model = try {
+            inspect(source, artifact.sha256)
+        } catch (_: IOException) {
+            throw DownloadRejected("Unsupported or damaged GGUF model")
+        } catch (_: IllegalArgumentException) {
+            throw DownloadRejected("Unsupported or damaged GGUF model")
+        }
+        check()
+        Files.move(source.toPath(), file(model).toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+    }
+
+    suspend fun verifiedFile(model: LocalModel): File {
+        requireAdmittedModel(model.sha256, model.size)
+        val source = file(model)
+        val job = currentCoroutineContext()
+        HuggingFaceTransfer.verify(source, model.size, model.sha256) { job.ensureActive() }
+        return source
     }
 
     fun remove(model: LocalModel) {
@@ -126,33 +190,55 @@ class ModelRepository(private val context: Context) {
         val metadata = header.read()
         val architecture = metadata["general.architecture"]
         if (architecture != ARCHITECTURE) throw IOException("Unsupported GGUF architecture: ${architecture ?: "unknown"}")
-        val name = if (hash == REFERENCE_SHA) "Qwen3.5-0.8B" else metadata["general.name"]?.take(100) ?: "Imported model"
+        val name = knownArtifacts.entries.firstOrNull { it.value.first == hash }?.key?.removeSuffix("-Q4_K_M.gguf")
+            ?: metadata["general.name"]?.take(100) ?: "Imported model"
         LocalModel(hash, name, architecture, file.length())
     }
 
     companion object {
         private val SHA256 = Regex("[0-9a-f]{64}")
         private const val ARCHITECTURE = "qwen35"
+        private const val MAX_IMPORT_BYTES = 6L * 1024 * 1024 * 1024
         const val REFERENCE_NAME = "Qwen3.5-0.8B-Q4_K_M.gguf"
-        const val REFERENCE_SHA = "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517"
+        const val REFERENCE_SHA = REFERENCE_SHA256
+        private val knownArtifacts = ModelCatalog.artifacts.associate {
+            it.filename to (it.sha256 to "Qwen · ${it.parameters} · Q4_K_M")
+        }
+
+        internal fun knownLabel(sha256: String): String? =
+            knownArtifacts.values.firstOrNull { it.first == sha256 }?.second
     }
 }
 
-private class GgufHeader(private val file: DataInput, private val skipBytes: (Long) -> Unit) {
-    private var skippedBytes = 0L
-    private fun u32(): Int = Integer.reverseBytes(file.readInt())
-    private fun u64(): Long = java.lang.Long.reverseBytes(file.readLong()).also {
+internal class GgufHeader(private val file: DataInput, private val skipBytes: (Long) -> Unit) {
+    private var remaining = 64L * 1024 * 1024
+    private fun consume(bytes: Long) {
+        if (bytes > remaining) throw IOException("GGUF metadata is too large")
+        remaining -= bytes
+    }
+    private fun u32(): Int {
+        consume(4)
+        return Integer.reverseBytes(file.readInt())
+    }
+    private fun u64(): Long {
+        consume(8)
+        return java.lang.Long.reverseBytes(file.readLong()).also {
         if (it < 0) throw IOException("Invalid GGUF field length")
+        }
     }
     private fun skip(bytes: Long) {
-        if (bytes > 64L * 1024 * 1024 - skippedBytes) throw IOException("GGUF metadata is too large")
-        skippedBytes += bytes
+        consume(bytes)
         skipBytes(bytes)
     }
     private fun string(limit: Int): String {
         val length = u64()
         if (length > limit) throw IOException("GGUF metadata field is too large")
-        return ByteArray(length.toInt()).also { file.readFully(it) }.decodeToString(throwOnInvalidSequence = true)
+        consume(length)
+        return try {
+            ByteArray(length.toInt()).also { file.readFully(it) }.decodeToString(throwOnInvalidSequence = true)
+        } catch (e: java.nio.charset.CharacterCodingException) {
+            throw IOException("Invalid GGUF metadata encoding", e)
+        }
     }
     private fun width(type: Int): Int = when (type) {
         0, 1, 7 -> 1
@@ -181,12 +267,13 @@ private class GgufHeader(private val file: DataInput, private val skipBytes: (Lo
         val count = u64()
         if (tensors !in 1..100_000 || count !in 1..4096) throw IOException("Invalid GGUF header counts")
         val metadata = mutableMapOf<String, String>()
+        val keys = mutableSetOf<String>()
         repeat(count.toInt()) {
             val key = string(1024)
+            if (!keys.add(key)) throw IOException("Duplicate GGUF metadata key")
             val type = u32()
             if (key in setOf("general.architecture", "general.name") && type == 8) metadata[key] = string(4096)
             else skipValue(type)
-            if (metadata.size == 2) return metadata
         }
         return metadata
     }

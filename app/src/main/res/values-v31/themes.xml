@@ -1,0 +1,9 @@
+<resources>
+    <style name="Theme.NiteLM" parent="Base.Theme.NiteLM">
+        <item name="android:windowBackground">#FFFFFF</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowSplashScreenBackground">#FFFFFF</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/native_launch_mark</item>
+    </style>
+</resources>

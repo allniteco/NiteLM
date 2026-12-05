@@ -1,0 +1,6 @@
+<resources>
+    <style name="Theme.NiteLM" parent="Base.Theme.NiteLM">
+        <item name="android:windowBackground">@drawable/legacy_launch_dark</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

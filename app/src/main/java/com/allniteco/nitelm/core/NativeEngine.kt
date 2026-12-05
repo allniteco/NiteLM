@@ -28,9 +28,11 @@ internal object NativeBridge {
     external fun resetCancellation(handle: Long)
     external fun load(handle: Long, path: ByteArray): Boolean
     external fun prepare(handle: Long, messages: Array<ByteArray>, context: Int, limit: Int, threads: Int,
-        temperature: Float, topP: Float, presencePenalty: Float, topK: Int, seed: Int): Int
+        temperature: Float, topP: Float, presencePenalty: Float, topK: Int, seed: Int, continuing: Boolean): Int
+    external fun outputLimit(handle: Long): Int
     external fun next(handle: Long): ByteArray?
-    external fun end(handle: Long)
+    external fun end(handle: Long, keepContext: Boolean)
+    external fun setThreads(handle: Long, threads: Int)
 }
 
 class NativeEngine(context: Context) : IntelligenceEngine {
@@ -43,17 +45,22 @@ class NativeEngine(context: Context) : IntelligenceEngine {
     private var closed = false
     override val isDemo = false
 
-    private fun memoryCheck(bytes: Long, context: Int) {
+    private fun hardware(thermal: Int): InferenceHardware {
         val info = ActivityManager.MemoryInfo()
         activity.getMemoryInfo(info)
-        val reserve = 256L * 1024 * 1024 + context * 128L * 1024
-        if (info.lowMemory || info.availMem - reserve < bytes) throw InferenceRestricted(RuntimeState.ResourceLimited)
+        return InferenceHardware(info.availMem, info.totalMem, Runtime.getRuntime().availableProcessors(),
+            info.lowMemory, activity.isLowRamDevice, power.isPowerSaveMode, thermal >= PowerManager.THERMAL_STATUS_MODERATE)
     }
 
-    fun heatCheck() {
-        if (Build.VERSION.SDK_INT >= 29 && power.currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE)
+    private fun thermalStatus(): Int =
+        if (Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else PowerManager.THERMAL_STATUS_NONE
+
+    private fun checkHeat(status: Int) {
+        if (status >= PowerManager.THERMAL_STATUS_SEVERE)
             throw InferenceRestricted(RuntimeState.ThermalRestricted)
     }
+
+    fun heatCheck() = checkHeat(thermalStatus())
 
     fun arm() = synchronized(ownership) {
         check(!closed)
@@ -84,7 +91,7 @@ class NativeEngine(context: Context) : IntelligenceEngine {
     suspend fun load(file: File, retain: Boolean, contextSize: Int): Boolean = withContext(Dispatchers.IO) {
         operations.withLock {
             heatCheck()
-            memoryCheck(file.length(), contextSize)
+            hardware(thermalStatus()).budget(contextSize, 32, 1, loadingBytes = file.length())
             destroy()
             var loaded = false
             try {
@@ -99,6 +106,13 @@ class NativeEngine(context: Context) : IntelligenceEngine {
 
     suspend fun unload() = withContext(Dispatchers.IO) { operations.withLock { destroy() } }
 
+    suspend fun releaseContext() = withContext(Dispatchers.IO) {
+        operations.withLock {
+            val id = synchronized(ownership) { handle }
+            if (id != 0L) NativeBridge.end(id, false)
+        }
+    }
+
     suspend fun shutdown() = withContext(Dispatchers.IO) {
         operations.withLock {
             synchronized(ownership) { closed = true }
@@ -110,27 +124,36 @@ class NativeEngine(context: Context) : IntelligenceEngine {
         operations.withLock {
             val id = synchronized(ownership) { handle }
             if (id == 0L) throw IOException("Activate a model before sending a message")
-            val p = request.configuration
+            val p = request.mode.limits(request.configuration)
             require(p.context in 512..8192 && p.outputTokens in 32 until p.context &&
                 p.temperature in 0f..2f && p.topP in 0.1f..1f && p.presencePenalty in 0f..2f && p.threads in 1..8 && p.topK in 1..100) {
                 "Choose inference settings with a smaller output limit than the context length"
             }
-            heatCheck()
-            memoryCheck(0, p.context)
+            val initialHeat = thermalStatus()
+            checkHeat(initialHeat)
+            val budget = hardware(initialHeat).budget(p.context, p.outputTokens, p.threads)
             if (cancelled()) return@withLock
             val start = SystemClock.elapsedRealtime()
             emit(GenerationEvent.Phase(RuntimeState.Preparing))
-            val messages = request.conversation.filterNot { it.demo }.takeLast(128).dropWhile { !it.user }
-                .map { message ->
+            val relevant = inferenceHistory(request.conversation, p.useChatContext, budget.context)
+            val inputUser = relevant.indexOfLast { it.user }
+            val messages = relevant
+                .mapIndexed { index, message ->
                     val role = if (message.user) "u" else "a"
-                    (role + message.text).encodeToByteArray()
+                    val content = if (message.user && index == inputUser && (p.customInstructions.isNotBlank() || p.localName.isNotBlank())) {
+                        buildString {
+                        if (p.localName.isNotBlank()) append("Preferred name: ").appendLine(p.localName)
+                        if (p.customInstructions.isNotBlank()) append("Response preferences: ").appendLine(p.customInstructions)
+                        append("\nCurrent request:\n").append(message.text)
+                    }
+                    } else message.text
+                    (role + content).encodeToByteArray()
                 }.toTypedArray()
-            val cpuCount = Runtime.getRuntime().availableProcessors()
-            val threads = p.threads.coerceAtMost(if (power.isPowerSaveMode) minOf(cpuCount, 2) else cpuCount)
+            var keepContext = false
             try {
                 emit(GenerationEvent.Phase(RuntimeState.Evaluating))
-                val promptTokens = NativeBridge.prepare(id, messages, p.context, p.outputTokens, threads,
-                    p.temperature, p.topP, p.presencePenalty, p.topK, p.seed)
+                val promptTokens = NativeBridge.prepare(id, messages, budget.context, budget.output, budget.threads,
+                    p.temperature, p.topP, p.presencePenalty, p.topK, p.seed, request.continuing)
                 val evaluated = SystemClock.elapsedRealtime()
                 if (cancelled()) return@withLock
                 emit(GenerationEvent.Phase(RuntimeState.Generating))
@@ -139,11 +162,32 @@ class NativeEngine(context: Context) : IntelligenceEngine {
                 var tokens = 0
                 var first: Long? = null
                 var flushed = evaluated
+                var nextResourceCheck = evaluated
+                var nextMemoryCheck = evaluated + 2_000
+                val memory = ActivityManager.MemoryInfo()
+                var threads = budget.threads
                 var restriction: InferenceRestricted? = null
                 while (!cancelled()) {
-                    try { heatCheck() } catch (error: InferenceRestricted) {
-                        restriction = error
-                        break
+                    val checkTime = SystemClock.elapsedRealtime()
+                    if (checkTime >= nextResourceCheck) {
+                        val thermal = thermalStatus()
+                        try { checkHeat(thermal) } catch (error: InferenceRestricted) {
+                            restriction = error
+                            break
+                        }
+                        if (threads > 2 && (thermal >= PowerManager.THERMAL_STATUS_MODERATE || power.isPowerSaveMode)) {
+                            threads = 2
+                            NativeBridge.setThreads(id, threads)
+                        }
+                        nextResourceCheck = checkTime + 500
+                    }
+                    if (checkTime >= nextMemoryCheck) {
+                        activity.getMemoryInfo(memory)
+                        if (memory.lowMemory || memory.availMem < (128L shl 20)) {
+                            restriction = InferenceRestricted(RuntimeState.ResourceLimited)
+                            break
+                        }
+                        nextMemoryCheck = checkTime + 2_000
                     }
                     val piece = NativeBridge.next(id) ?: break
                     val now = SystemClock.elapsedRealtime()
@@ -161,9 +205,14 @@ class NativeEngine(context: Context) : IntelligenceEngine {
                 emit(GenerationEvent.Metrics(InferenceMetrics(promptTokens, tokens, evaluated - start, first,
                     SystemClock.elapsedRealtime() - start)))
                 restriction?.let { throw it }
-                if (!cancelled()) emit(GenerationEvent.Completed)
+                if (!cancelled()) {
+                    keepContext = budget.keepContext && thermalStatus() < PowerManager.THERMAL_STATUS_MODERATE &&
+                        !power.isPowerSaveMode
+                    if (tokens >= NativeBridge.outputLimit(id)) emit(GenerationEvent.OutputLimit)
+                    emit(GenerationEvent.Completed)
+                }
             } finally {
-                NativeBridge.end(id)
+                NativeBridge.end(id, keepContext && !cancelled())
             }
         }
     }.flowOn(Dispatchers.Default)
@@ -173,14 +222,21 @@ internal class Utf8Stream {
     private val decoder = Charsets.UTF_8.newDecoder()
         .onMalformedInput(CodingErrorAction.REPLACE)
         .onUnmappableCharacter(CodingErrorAction.REPLACE)
-    private var tail = ByteArray(0)
+    private var source = ByteBuffer.allocate(128)
+    private var chars = CharBuffer.allocate(132)
 
     fun append(bytes: ByteArray, end: Boolean = false): String {
-        val source = ByteBuffer.wrap(tail + bytes)
-        val chars = CharBuffer.allocate(source.remaining() + 4)
+        val required = source.position() + bytes.size
+        if (required > source.capacity()) {
+            source.flip()
+            source = ByteBuffer.allocate(required).put(source)
+            chars = CharBuffer.allocate(required + 4)
+        }
+        source.put(bytes).flip()
+        chars.clear()
         decoder.decode(source, chars, end)
         if (end) decoder.flush(chars)
-        tail = ByteArray(source.remaining()).also { source.get(it) }
+        source.compact()
         return chars.flip().toString()
     }
 }
