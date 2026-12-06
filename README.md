@@ -16,12 +16,17 @@ NiteLM is a local-first AI assistant for Android, designed around on-device infe
 - **Execution:** On-device ARM64 CPU inference.
 - **Privacy:** Local inference without requiring cloud processing.
 
-## Development checklist
+## Project overview
 
-- Verify model integrity before importing GGUF files.
-- Run unit tests and lint checks before merging changes.
-- Validate offline inference on physical Android devices.
-- Document performance results and known limitations.
+NiteLM is a local-first AI assistant for Android, designed around on-device inference, privacy, and resource efficiency.
+
+### Technical architecture
+
+- **Interface:** Kotlin and Jetpack Compose.
+- **Inference:** Native C++ runtime powered by llama.cpp.
+- **Model format:** Quantized GGUF language models.
+- **Execution:** On-device ARM64 CPU inference.
+- **Privacy:** Local inference without requiring cloud processing.
 
 ## Build and install
 
