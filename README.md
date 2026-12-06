@@ -4,6 +4,18 @@ AllNite Co. · Android application `com.allniteco.nitelm`
 
 NiteLM combines a Jetpack Compose chat interface with a local ARM64 CPU inference runtime. Phase 2 adds GGUF import, model activation and unloading, native generation, cancellation, and local timing metrics. The app requires a separate model file. The reference model is Qwen3.5-0.8B Q4_K_M, quantized by Unsloth.
 
+## Reporting issues
+
+When reporting an issue, include:
+
+- Android version and device model.
+- Application version.
+- Model name and quantization format.
+- Steps to reproduce the issue.
+- Expected and observed behavior.
+
+Remove personal information from diagnostic logs before sharing.
+
 ## Project overview
 
 NiteLM is a local-first AI assistant for Android, designed around on-device inference, privacy, and resource efficiency.
