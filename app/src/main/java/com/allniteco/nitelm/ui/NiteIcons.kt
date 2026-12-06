@@ -25,6 +25,8 @@ internal object NiteIcons {
     val ArrowBack by lazy { line("ArrowBack", "M20 12H4 M11 5L4 12L11 19", mirror = true) }
     val Send by lazy { line("Send", "M12 20V4 M5 11L12 4L19 11") }
     val Edit by lazy { line("Edit", "M4 16V20H8L20 8L16 4Z M13 7L17 11") }
+    val Home by lazy { line("Home", "M3 11L12 4L21 11 M5 10V20H10V15H14V20H19V10") }
+    val MoreHorizontal by lazy { line("MoreHorizontal", "M5 12H5.1 M12 12H12.1 M19 12H19.1") }
     val MoreVert by lazy { line("MoreVert", "M12 5H12.1 M12 12H12.1 M12 19H12.1") }
     val Add by lazy { line("Add", "M5 12H19 M12 5V19") }
     val Close by lazy { line("Close", "M6 6L18 18 M18 6L6 18") }

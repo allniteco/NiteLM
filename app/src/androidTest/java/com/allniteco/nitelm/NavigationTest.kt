@@ -123,7 +123,7 @@ class NavigationTest {
         compose.onNodeWithText("What would you like to explore?").assertIsDisplayed()
     }
 
-    @Test fun composerWidensAboveTheKeyboardAndKeepsItsDraft() {
+    @Test fun homeComposerClearsTheKeyboardWithoutResizingAndKeepsItsDraft() {
         org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R)
         compose.waitUntil(10_000) {
             compose.onAllNodesWithContentDescription("Choose mode").fetchSemanticsNodes().isNotEmpty()
@@ -139,14 +139,40 @@ class NavigationTest {
         }
         compose.waitUntil(15_000) {
             val bounds = bar.fetchSemanticsNode().boundsInRoot
-            bounds.bottom < idleBounds.bottom - 40f && bounds.height > idleBounds.height
+            bounds.bottom < idleBounds.bottom - 40f
         }
         compose.waitForIdle()
         val openBounds = bar.fetchSemanticsNode().boundsInRoot
-        check(openBounds.width > idleBounds.width)
-        check(openBounds.height > idleBounds.height)
+        check(kotlin.math.abs(openBounds.width - idleBounds.width) < 2f)
+        check(kotlin.math.abs(openBounds.height - idleBounds.height) < 2f)
+        compose.onNodeWithTag("home-dock").assertDoesNotExist()
         val draft = "Keyboard geometry fixture"
         compose.onNode(hasSetTextAction()).performTextInput(draft)
+        compose.onNode(hasSetTextAction() and hasText(draft)).assertIsDisplayed()
+        val multiline = "$draft\nSecond line\nThird line"
+        compose.onNode(hasSetTextAction()).performTextReplacement(multiline)
+        compose.onNode(hasSetTextAction() and hasText(multiline)).assertIsDisplayed()
+        check(bar.fetchSemanticsNode().boundsInRoot.height > openBounds.height)
+    }
+
+    @Test fun floatingDestinationsRetainTheDraftAndHomeBackStack() {
+        waitForText("What would you like to explore?")
+        compose.onNodeWithContentDescription("Chat tools").performClick()
+        waitForText("Plan something")
+        compose.onNodeWithText("Plan something").performClick()
+        val draft = "Help me plan "
+        compose.onNode(hasSetTextAction() and hasText(draft)).assertIsDisplayed()
+
+        fun tab(label: String) = compose.onNode(hasText(label) and hasAnyAncestor(hasTestTag("home-dock")))
+        tab("Home").assertIsSelected()
+        tab("Models").performClick()
+        waitForText("AI Model Store")
+        tab("Models").assertIsSelected()
+        tab("More").performClick()
+        waitForText("Search settings")
+        tab("More").assertIsSelected()
+        compose.onNodeWithContentDescription("Back").performClick()
+        tab("Home").assertIsSelected()
         compose.onNode(hasSetTextAction() and hasText(draft)).assertIsDisplayed()
     }
 

@@ -1,1 +1,13 @@
-<resources><string name="app_name">NiteLM</string><color name="launcher_black">#000000</color></resources>
+<resources>
+    <string name="app_name">NiteLM</string>
+    <color name="launcher_black">#000000</color>
+    <string name="home_welcome">Welcome to NiteLM</string>
+    <string name="home_greeting_name">Hey, %1$s</string>
+    <string name="home_prompt">What would you like to explore?</string>
+    <string name="home_get_model">Get a model</string>
+    <string name="home_activate_model">Activate model</string>
+    <string name="home_tab">Home</string>
+    <string name="home_models_tab">Models</string>
+    <string name="home_more_tab">More</string>
+    <string name="home_prompt_starters">Prompt starters</string>
+</resources>

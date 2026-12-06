@@ -1,0 +1,134 @@
+{
+  "app": {
+    "frame_timeline": [
+      {
+        "classification": "Buffer Stuffing",
+        "slices": 67
+      },
+      {
+        "classification": "App Deadline Missed, Buffer Stuffing",
+        "slices": 56
+      },
+      {
+        "classification": "None",
+        "slices": 17
+      },
+      {
+        "classification": "App Deadline Missed",
+        "slices": 15
+      },
+      {
+        "classification": "Buffer Stuffing, Unknown Jank",
+        "slices": 1
+      },
+      {
+        "classification": "App Deadline Missed, Unknown Jank",
+        "slices": 1
+      }
+    ],
+    "main_thread_slices": [
+      {
+        "name": "Choreographer#doFrame",
+        "count": 263,
+        "median_ms": 12.334,
+        "p95_ms": 30.753,
+        "max_ms": 39.689
+      },
+      {
+        "name": "layout",
+        "count": 8,
+        "median_ms": 0.031,
+        "p95_ms": 0.051,
+        "max_ms": 0.051
+      },
+      {
+        "name": "measure",
+        "count": 16,
+        "median_ms": 0.053,
+        "p95_ms": 0.293,
+        "max_ms": 0.293
+      }
+    ]
+  },
+  "IME window": {
+    "frame_timeline": [
+      {
+        "classification": "App Deadline Missed",
+        "slices": 7
+      }
+    ],
+    "main_thread_slices": [
+      {
+        "name": "Choreographer#doFrame",
+        "count": 18,
+        "median_ms": 22.597,
+        "p95_ms": 27.852,
+        "max_ms": 27.852
+      },
+      {
+        "name": "layout",
+        "count": 14,
+        "median_ms": 0.204,
+        "p95_ms": 0.514,
+        "max_ms": 0.514
+      },
+      {
+        "name": "measure",
+        "count": 15,
+        "median_ms": 0.194,
+        "p95_ms": 2.276,
+        "max_ms": 2.276
+      }
+    ]
+  },
+  "IME animation leash": {
+    "frame_timeline": [
+      {
+        "classification": "Buffer Stuffing",
+        "slices": 80
+      },
+      {
+        "classification": "App Deadline Missed, Buffer Stuffing",
+        "slices": 43
+      },
+      {
+        "classification": "None",
+        "slices": 8
+      },
+      {
+        "classification": "App Deadline Missed",
+        "slices": 5
+      },
+      {
+        "classification": "Buffer Stuffing, Unknown Jank",
+        "slices": 2
+      }
+    ],
+    "main_thread_slices": []
+  },
+  "SurfaceFlinger": {
+    "frame_timeline": [
+      {
+        "classification": "None",
+        "slices": 202
+      },
+      {
+        "classification": "Unknown Jank",
+        "slices": 21
+      },
+      {
+        "classification": "Dropped Frame",
+        "slices": 9
+      },
+      {
+        "classification": "Display HAL",
+        "slices": 3
+      },
+      {
+        "classification": "SurfaceFlinger CPU Deadline Missed",
+        "slices": 1
+      }
+    ],
+    "main_thread_slices": []
+  }
+}

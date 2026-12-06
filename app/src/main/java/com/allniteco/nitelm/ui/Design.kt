@@ -9,11 +9,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.*
@@ -201,13 +199,4 @@ internal fun ChromeAction(icon: ImageVector, label: String, onClick: () -> Unit,
             disabledContentColor = colors.onSurfaceVariant.copy(alpha = NiteChrome.disabledContentAlpha),
         ),
     ) { Icon(icon, label, Modifier.size(NiteChrome.actionIcon)) }
-}
-
-internal fun Modifier.emptyHomeSurface(tint: Color): Modifier = drawWithCache {
-    val shade = Brush.verticalGradient(
-        colors = listOf(Color.Transparent, tint),
-        startY = size.height * .86f,
-        endY = size.height,
-    )
-    onDrawBehind { drawRect(shade) }
 }
