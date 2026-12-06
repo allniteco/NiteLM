@@ -85,7 +85,7 @@ class NavigationTest {
             advanceEventTime(100)
             up()
         }
-        compose.onNodeWithText("All conversations").assertIsNotDisplayed()
+        compose.onNodeWithText("All conversations").assertDoesNotExist()
 
         root.performTouchInput {
             val y = height * .38f
@@ -96,7 +96,7 @@ class NavigationTest {
             val y = height * .38f
             swipe(Offset(width * .72f, y), Offset(width * .13f, y), durationMillis = 180)
         }
-        compose.onNodeWithText("All conversations").assertIsNotDisplayed()
+        compose.onNodeWithText("All conversations").assertDoesNotExist()
     }
 
     @Test fun draftSurvivesBackgroundAndActivityRecreation() {
@@ -163,7 +163,7 @@ class NavigationTest {
         val draft = "Help me plan "
         compose.onNode(hasSetTextAction() and hasText(draft)).assertIsDisplayed()
 
-        fun tab(label: String) = compose.onNode(hasText(label) and hasAnyAncestor(hasTestTag("home-dock")))
+        fun tab(label: String) = compose.onNode(hasContentDescription(label) and hasAnyAncestor(hasTestTag("home-dock")))
         tab("Home").assertIsSelected()
         tab("Models").performClick()
         waitForText("AI Model Store")

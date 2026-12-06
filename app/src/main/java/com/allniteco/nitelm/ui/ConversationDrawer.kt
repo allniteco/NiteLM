@@ -1,7 +1,6 @@
 package com.allniteco.nitelm.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,38 +22,41 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.dismiss
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.allniteco.nitelm.core.*
-import dev.chrisbanes.haze.HazeState
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ConversationDrawer(
     state: UiState,
-    drawer: DrawerState,
+    open: Boolean,
+    progress: () -> Float,
+    canBlur: Boolean,
     openChat: (String?) -> Unit,
     go: (Destination) -> Unit,
     manage: (String) -> Unit,
     close: () -> Unit,
-    backdrop: HazeState?,
-    onWidthChanged: (Int) -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var searching by rememberSaveable { mutableStateOf(false) }
     var bookmarkedOnly by rememberSaveable { mutableStateOf(false) }
     val searchFocus = remember { FocusRequester() }
-    LaunchedEffect(searching, drawer.isOpen) {
-        if (searching && drawer.isOpen) searchFocus.requestFocus()
-    }
-    LaunchedEffect(drawer.currentValue, drawer.targetValue) {
-        if (drawer.currentValue == DrawerValue.Closed && drawer.targetValue == DrawerValue.Closed) {
-            searching = false
-            query = ""
-        }
+    LaunchedEffect(searching, open) {
+        if (searching && open) searchFocus.requestFocus()
     }
     val haptics = LocalHapticFeedback.current
     val matches = remember(state.conversations, query, bookmarkedOnly) {
@@ -63,31 +65,41 @@ internal fun ConversationDrawer(
                 (item.title.contains(query, true) || item.messages.any { it.text.contains(query, true) })
         }.sortedWith(compareByDescending<Conversation> { it.pinned }.thenByDescending { it.updatedAt })
     }
-    val drawerColor = MaterialTheme.colorScheme.surfaceContainerLow
-    val shape = RoundedCornerShape(topEnd = 20.dp, bottomEnd = 20.dp)
-    val sheetModifier = Modifier.widthIn(max = NiteChrome.drawerMaxWidth).fillMaxWidth()
-        .onSizeChanged { onWidthChanged(it.width) }
-        .clip(shape)
-        .then(if (backdrop == null) Modifier else Modifier.frostedDrawer(backdrop, drawerColor, MaterialTheme.colorScheme.background))
-        .semantics { if (drawer.isClosed) hideFromAccessibility() }
-    val container = if (backdrop == null) drawerColor else Color.Transparent
-    val content: @Composable ColumnScope.() -> Unit = {
-        Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 24.dp)) {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 56.dp),
-                horizontalArrangement = Arrangement.spacedBy(9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("NiteLM", Modifier.weight(1f), color = MaterialTheme.colorScheme.primary,
-                    style = MaterialTheme.typography.titleMedium)
-                ActionIcon(NiteIcons.Close, "Close navigation", close)
+    val fade = MaterialTheme.colorScheme.background
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    var sheetWidth by remember { mutableIntStateOf(0) }
+    // No sheet: the reference draws the drawer straight over the blurred app and fades it in from a soft blur.
+    Box(
+        Modifier.fillMaxSize()
+            .pointerInput(rtl) {
+                detectTapGestures { if (if (rtl) it.x < size.width - sheetWidth else it.x > sheetWidth) close() }
             }
+            .semantics {
+                paneTitle = "Navigation"
+                dismiss { close(); true }
+            },
+    ) {
+        Column(
+            Modifier.widthIn(max = NiteChrome.drawerMaxWidth).fillMaxSize()
+                .onSizeChanged { sheetWidth = it.width }
+                .graphicsLayer {
+                    // Reference: the content trails the finger by ~15% and fades in after the backdrop has blurred.
+                    val progress = progress()
+                    val p = ((progress - .25f) / .65f).coerceIn(0f, 1f)
+                    alpha = p
+                    translationX = -DrawerTravel.toPx() * .85f * (1f - progress) * (if (rtl) -1 else 1)
+                    val blur = 6.dp.toPx() * (1f - p)
+                    renderEffect = if (canBlur && blur > .5f) BlurEffect(blur, blur, TileMode.Decal) else null
+                }
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(horizontal = 16.dp),
+        ) {
+            // Clears the floating header buttons, which stay under the drawer as in the reference.
+            Spacer(Modifier.height(56.dp))
             if (searching) OutlinedTextField(
                 query, { query = it }, Modifier.fillMaxWidth().padding(vertical = 8.dp).focusRequester(searchFocus),
                 placeholder = { Text("Find a conversation") }, singleLine = true,
-                leadingIcon = { Icon(NiteIcons.Search, null) },
-                shape = RoundedCornerShape(24.dp),
-            )
+                leadingIcon = { Icon(NiteIcons.Search, null) }, shape = NiteChrome.fieldShape, colors = niteFieldColors())
             Box(Modifier.weight(1f)) {
             Box(Modifier.fillMaxSize()) {
             LazyColumn(Modifier.fillMaxSize(),
@@ -95,7 +107,7 @@ internal fun ConversationDrawer(
                 if (!searching) {
                     item("links") {
                         Column {
-                            DrawerLink("All conversations", NiteIcons.History, emphasized = true) { go(Destination.History) }
+                            DrawerLink("All conversations", NiteIcons.Chats, emphasized = true) { go(Destination.History) }
                             DrawerLink("Projects", NiteIcons.Folder, emphasized = true) { go(Destination.Projects) }
                             DrawerLink("Model Store", NiteIcons.Memory, emphasized = true) { go(Destination.Models) }
                             DrawerLink("Intelligence", NiteIcons.Tune) { go(Destination.Intelligence) }
@@ -104,7 +116,8 @@ internal fun ConversationDrawer(
                     }
                 }
                 item("filters") {
-                    FilterChip(bookmarkedOnly, { bookmarkedOnly = !bookmarkedOnly }, { Text("Bookmarked") })
+                    FilterChip(bookmarkedOnly, { bookmarkedOnly = !bookmarkedOnly }, { Text("Bookmarked") },
+                        Modifier.padding(start = 12.dp, top = 8.dp), shape = NiteChrome.capsule)
                 }
                 if (matches.isEmpty()) item("empty") {
                     Text("No conversations found", Modifier.padding(vertical = 12.dp),
@@ -112,13 +125,15 @@ internal fun ConversationDrawer(
                 }
                 itemsIndexed(matches, key = { _, chat -> chat.id }) { index, chat ->
                     if (index == 0 || (query.isBlank() && !chat.pinned && matches[index - 1].pinned)) {
-                        Section(if (query.isNotBlank()) "Search results" else if (chat.pinned) "Pinned" else "Chats")
+                        Text(if (query.isNotBlank()) "Search results" else if (chat.pinned) "Pinned" else "Chats",
+                            Modifier.padding(start = 12.dp, top = 20.dp, bottom = 4.dp).semantics { heading() },
+                            style = MaterialTheme.typography.titleMedium)
                     }
                     val active = state.activeId == chat.id
                     Row(
                         Modifier.fillMaxWidth().heightIn(min = NiteChrome.actionTarget)
                             .clip(NiteChrome.selectedRowShape)
-                            .background(if (active) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                            .background(if (active) selectedChrome() else Color.Transparent)
                             .combinedClickable(
                                 onClick = { openChat(chat.id) },
                                 onLongClickLabel = "Manage conversation",
@@ -126,24 +141,24 @@ internal fun ConversationDrawer(
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     manage(chat.id)
                                 },
-                            ).padding(start = 8.dp),
+                            ).padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (chat.pinned) Icon(NiteIcons.PushPin, "Pinned", Modifier.size(18.dp))
-                        Text(chat.title, Modifier.weight(1f).padding(horizontal = 6.dp),
-                            style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            color = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface)
-                        ActionIcon(NiteIcons.MoreVert, "Manage ${chat.title}", { manage(chat.id) })
+                        // Long press manages the chat, as in the reference list; no per-row overflow icon.
+                        Text(chat.title, Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
             }
-            Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(Color.Transparent, drawerColor.copy(alpha = .72f)))), verticalAlignment = Alignment.CenterVertically,
+            Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = 16.dp)
+                .background(Brush.verticalGradient(listOf(Color.Transparent, fade.copy(alpha = .72f)))), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
                 Button(
                     onClick = { openChat(null) },
                     enabled = !state.generating,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 22.dp),
                     shape = NiteChrome.capsule,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.onSurface,
@@ -177,13 +192,6 @@ internal fun ConversationDrawer(
         }
     }
     }
-    if (state.preferences.reducedMotion) {
-        ModalDrawerSheet(modifier = sheetModifier, drawerShape = shape,
-            drawerContainerColor = container, drawerTonalElevation = 0.dp, content = content)
-    } else {
-        ModalDrawerSheet(drawerState = drawer, modifier = sheetModifier, drawerShape = shape,
-            drawerContainerColor = container, drawerTonalElevation = 0.dp, content = content)
-    }
 }
 
 @Composable
@@ -195,11 +203,12 @@ private fun DrawerLink(
 ) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = if (emphasized) 56.dp else 48.dp)
-            .clickable(onClick = onClick).padding(horizontal = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
+            .clip(NiteChrome.selectedRowShape).clickable(onClick = onClick).padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(20.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, null, Modifier.size(NiteChrome.actionIcon), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(title, style = if (emphasized) MaterialTheme.typography.titleLarge else MaterialTheme.typography.bodyLarge)
+        Icon(icon, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurface)
+        Text(title, style = if (emphasized) MaterialTheme.typography.headlineMedium.copy(fontSize = 26.sp, lineHeight = 32.sp)
+            else MaterialTheme.typography.bodyLarge)
     }
 }

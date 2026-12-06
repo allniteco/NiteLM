@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -100,13 +102,13 @@ private fun inlineText(text: String) = buildAnnotatedString {
 @Composable
 internal fun RichText(text: String) {
     val blocks = remember(text) { markdownBlocks(text) }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         blocks.forEach { block ->
             when (block.kind) {
                 MarkdownKind.Code -> Text(block.text, fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant)
-                        .horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 4.dp),
-                    softWrap = false)
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(selectedChrome())
+                        .horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+                    style = MaterialTheme.typography.bodyMedium, softWrap = false)
                 MarkdownKind.Heading -> Text(remember(block.text) { inlineText(block.text) }, style = MaterialTheme.typography.titleLarge)
                 MarkdownKind.Quote -> Text(remember(block.text) { inlineText(block.text) }, Modifier.padding(start = 12.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant, fontStyle = FontStyle.Italic)

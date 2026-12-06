@@ -4,12 +4,16 @@ package com.allniteco.nitelm.ui
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.SeekableTransitionState
 import androidx.compose.animation.core.rememberTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
@@ -32,8 +36,16 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeSource
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import kotlin.math.abs
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.interaction.DragInteraction
@@ -41,16 +53,17 @@ import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -72,6 +85,12 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
+
+/** Backdrop blur behind the open drawer; the reference reduces the app to soft shapes. */
+private val DrawerBackdropBlur = 32.dp
+
+/** Finger travel from closed to open, measured on the reference (~170 dp). */
+internal val DrawerTravel = 170.dp
 
 @Composable
 fun NiteApp(
@@ -104,10 +123,21 @@ fun NiteApp(
     LaunchedEffect(route, state.preferences.reducedMotion) {
         if (state.preferences.reducedMotion) motion.snapTo(route) else motion.animateTo(route)
     }
-    val drawer = rememberDrawerState(DrawerValue.Closed)
-    val drawerWidth = remember { mutableIntStateOf(0) }
+    var drawerOpen by rememberSaveable { mutableStateOf(false) }
+    // 0 = closed, 1 = open. Follows the finger during a drag, as in the reference, then settles.
+    val drawerProgress = remember { Animatable(if (drawerOpen) 1f else 0f) }
     val scope = rememberCoroutineScope()
-    fun closeDrawer() { scope.launch { if (state.preferences.reducedMotion) drawer.snapTo(DrawerValue.Closed) else drawer.close() } }
+    fun settleDrawer(open: Boolean) {
+        drawerOpen = open
+        val target = if (open) 1f else 0f
+        scope.launch {
+            if (state.preferences.reducedMotion) drawerProgress.snapTo(target)
+            else drawerProgress.animateTo(target, tween(if (open) 350 else 220, easing = FastOutSlowInEasing))
+        }
+    }
+    fun closeDrawer() = settleDrawer(false)
+    // The dock belongs to pages reached from the dock; Settings opened from the drawer has none, as in the reference.
+    var dockTab by rememberSaveable { mutableStateOf(false) }
     fun go(destination: Destination) {
         closeDrawer()
         if (routeName != destination.name) {
@@ -126,7 +156,7 @@ fun NiteApp(
     fun switchHomeDestination(destination: Destination) {
         if (destination == route) return
         when {
-            route == Destination.Chat -> go(destination)
+            route == Destination.Chat -> { go(destination); dockTab = true }
             destination == Destination.Chat -> back()
             else -> {
                 dismissComposer()
@@ -161,8 +191,8 @@ fun NiteApp(
         routeName = Destination.Branches.name
         backStack = arrayListOf(Destination.Chat.name)
     }
-    BackHandler(drawer.isOpen && state.preferences.reducedMotion) { closeDrawer() }
-    PredictiveBackHandler(!drawer.isOpen && !imeVisible && (route != Destination.Chat || backStack.isNotEmpty())) { gesture ->
+    BackHandler(drawerOpen) { closeDrawer() }
+    PredictiveBackHandler(!drawerOpen &&!imeVisible && (route != Destination.Chat || backStack.isNotEmpty())) { gesture ->
         val previous = Destination.entries.firstOrNull { it.name == backStack.lastOrNull() } ?: Destination.Chat
         forward = false
         try {
@@ -191,7 +221,7 @@ fun NiteApp(
         val colors = MaterialTheme.colorScheme
         val emptyChat = state.ready && state.active?.messages.isNullOrEmpty()
         val showEmptyHome = emptyChat && route == Destination.Chat
-        val showDock = showEmptyHome || (emptyChat &&
+        val showDock = showEmptyHome || (emptyChat && dockTab &&
             (route == Destination.Models || route == Destination.Settings) &&
             backStack.singleOrNull() == Destination.Chat.name)
         val dockBottom = WindowInsets.navigationBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Bottom)
@@ -200,66 +230,65 @@ fun NiteApp(
         val composerBottom = if (showEmptyHome) {
             safeBottom.union(dockBottom.add(WindowInsets(bottom = HomeDockClearance)))
         } else safeBottom
-        val haze = remember { HazeState() }
         val canBlur = rememberBackdropBlur()
-        val canBlurDrawer = canBlur && LocalConfiguration.current.screenWidthDp.dp > NiteChrome.drawerMaxWidth
-        val drawerBackdrop = remember { HazeState() }
-        val reveal = remember(drawer) {
-            derivedStateOf {
-                val width = drawerWidth.intValue
-                val offset = drawer.currentOffset
-                if (width > 0 && offset.isFinite()) (1f + offset / width).coerceIn(0f, 1f) else 0f
+        val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+        val dark = LocalDarkAppearance.current
+        // Reference: the app behind is fully blurred after the first ~30 dp of drag; the drawer content follows later.
+        val reduced = state.preferences.reducedMotion
+        // One transition for every page change, as in the reference (shared axis, fade through): the old page
+        // fades out drifting 20 dp, the new one fades in from 40 dp, mirrored on back. Header and page share it.
+        val pageTransition: AnimatedContentTransitionScope<Destination>.() -> ContentTransform = {
+            if (reduced) EnterTransition.None togetherWith ExitTransition.None else {
+                val direction = if (forward) 1 else -1
+                val slide = tween<IntOffset>(300, easing = FastOutSlowInEasing)
+                slideInHorizontally(slide) { direction * with(density) { 40.dp.roundToPx() } } +
+                    fadeIn(tween(210, delayMillis = 90, easing = LinearOutSlowInEasing)) togetherWith
+                    slideOutHorizontally(slide) { -direction * with(density) { 20.dp.roundToPx() } } +
+                    fadeOut(tween(90, easing = FastOutLinearInEasing))
             }
         }
-        val drawerVisible by remember(drawer) {
-            derivedStateOf { reveal.value > 0f }
-        }
-        val parallaxDirection = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
+        // Composer and dock fade with the same timing when a page change shows or hides them.
+        val chromeEnter = if (reduced) EnterTransition.None else fadeIn(tween(210, delayMillis = 90, easing = LinearOutSlowInEasing))
+        val chromeExit = if (reduced) ExitTransition.None else fadeOut(tween(90, easing = FastOutLinearInEasing))
+        val drawerShown by remember { derivedStateOf { drawerProgress.value > 0f } }
+        fun backdropProgress() = (drawerProgress.value / .2f).coerceIn(0f, 1f)
+        val drawerGestures = (route == Destination.Chat || drawerOpen) && (!imeVisible || drawerOpen)
         val headerInsets = WindowInsets.statusBars.union(WindowInsets.displayCutout)
         val headerHeight = headerInsets.asPaddingValues().calculateTopPadding() + NiteChrome.headerHeight
-        Box(Modifier.fillMaxSize().background(colors.background)) {
-            ModalNavigationDrawer(
-                drawerState = drawer,
-                gesturesEnabled = (!imeVisible || drawer.isOpen) &&
-                    (route == Destination.Chat || drawer.isOpen),
-                scrimColor = colors.scrim.copy(alpha = .29f),
-                drawerContent = {
-                    ConversationDrawer(state, drawer, ::openChat, ::go, ::manage, ::closeDrawer,
-                        backdrop = drawerBackdrop.takeIf { canBlurDrawer && drawerVisible },
-                    ) { drawerWidth.intValue = it }
-                },
-            ) {
+        Box(Modifier.fillMaxSize().background(colors.background)
+            .then(if (!drawerGestures) Modifier else Modifier.pointerInput(rtl) {
+                val travel = DrawerTravel.toPx()
+                val fling = 400.dp.toPx()
+                val tracker = VelocityTracker()
+                var progress = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { tracker.resetTracking(); progress = drawerProgress.value },
+                    onDragEnd = {
+                        val velocity = tracker.calculateVelocity().x * (if (rtl) -1 else 1)
+                        settleDrawer(if (abs(velocity) > fling) velocity > 0 else progress > .5f)
+                    },
+                    onDragCancel = { settleDrawer(progress > .5f) },
+                ) { change, amount ->
+                    tracker.addPosition(change.uptimeMillis, change.position)
+                    progress = (progress + (if (rtl) -amount else amount) / travel).coerceIn(0f, 1f)
+                    scope.launch { drawerProgress.snapTo(progress) }
+                }
+            })) {
                 Box(Modifier.fillMaxSize()
                     .graphicsLayer {
-                        val progress = if (state.preferences.reducedMotion) 0f else reveal.value
-                        translationX = 22.dp.toPx() * progress * parallaxDirection
-                        scaleX = 1f - .015f * progress
-                        scaleY = scaleX
+                        val radius = DrawerBackdropBlur.toPx() * backdropProgress()
+                        renderEffect = if (canBlur && radius > .5f) BlurEffect(radius, radius, TileMode.Clamp) else null
                     }
-                    .then(if (canBlurDrawer && drawerVisible) Modifier.hazeSource(drawerBackdrop) else Modifier)) {
+                    .then(if (drawerOpen) Modifier.clearAndSetSemantics { } else Modifier)) {
                     Box(
                         Modifier.fillMaxSize()
-                            .then(if (canBlur && !showEmptyHome) Modifier.hazeSource(haze) else Modifier)
                             .windowInsetsPadding(if (showEmptyHome) safeSides else safeSides.union(safeBottom))
                             .padding(bottom = if (showDock && !showEmptyHome && !imeVisible) HomeDockClearance else 0.dp),
                         contentAlignment = Alignment.TopCenter,
                     ) {
                         transition.AnimatedContent(
                             modifier = Modifier.widthIn(max = 760.dp).fillMaxSize().clipToBounds(),
-                            transitionSpec = {
-                                if (state.preferences.reducedMotion) {
-                                    EnterTransition.None togetherWith ExitTransition.None
-                                } else {
-                                    val direction = if (forward) 1 else -1
-                                    val enter = slideInHorizontally(spring(dampingRatio = .94f, stiffness = 560f)) {
-                                        it * direction / 10
-                                    } + fadeIn(tween(180, easing = FastOutSlowInEasing))
-                                    val exit = slideOutHorizontally(spring(dampingRatio = 1f, stiffness = 620f)) {
-                                        -it * direction / 15
-                                    } + fadeOut(tween(140))
-                                    (enter togetherWith exit).apply { targetContentZIndex = if (forward) 1f else -1f }
-                                }
-                            },
+                            transitionSpec = pageTransition,
                         ) { screen ->
                             Box(Modifier.fillMaxSize()) {
                                 CompositionLocalProvider(LocalPageTopPadding provides headerHeight) {
@@ -303,10 +332,14 @@ fun NiteApp(
                     }
                     val activeChat = state.active
                     val canManage = conversation && activeChat != null && !showEmptyHome
-                    Box(
-                        Modifier.fillMaxWidth().align(Alignment.TopCenter)
-                            .then(if (showEmptyHome) Modifier else Modifier.frostedTop(haze, colors.background, canBlur)),
-                    ) {
+                    // Reference: content scrolls under the floating header and fades linearly into the background
+                    // from the top of the screen to the header's bottom edge (no frosted glass).
+                    if (!showEmptyHome) Box(
+                        Modifier.align(Alignment.TopCenter).fillMaxWidth().height(headerHeight + 24.dp)
+                            .background(Brush.verticalGradient(listOf(colors.background, Color.Transparent))),
+                    )
+                    // The header belongs to the page in the reference, so it moves with the same transition.
+                    transition.AnimatedContent(Modifier.fillMaxWidth().align(Alignment.TopCenter), transitionSpec = pageTransition) { route ->
                         Row(
                             Modifier.fillMaxWidth()
                                 .windowInsetsPadding(headerInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
@@ -314,54 +347,45 @@ fun NiteApp(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            val actionWidth = NiteChrome.actionTarget * (if (route == Destination.Chat && canManage) 2 else 1)
+                            val actionWidth = if (route == Destination.Chat && canManage) NiteChrome.chromeVisual * 2 else NiteChrome.actionTarget
                             Box(Modifier.width(actionWidth)) {
                                 if (route == Destination.Chat) {
                                     ChromeAction(NiteIcons.Menu, "Open navigation", {
-                                        scope.launch {
-                                            if (state.preferences.reducedMotion) drawer.snapTo(DrawerValue.Open) else drawer.open()
-                                        }
+                                        dismissComposer()
+                                        settleDrawer(true)
                                     })
                                 } else {
                                     ChromeAction(NiteIcons.ArrowBack, "Back", ::back)
                                 }
                             }
                             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                                if (!showEmptyHome) Surface(
-                                    shape = NiteChrome.capsule,
-                                    color = chromeSurface(),
-                                    border = colors.chromeBorder(),
-                                ) {
-                                    Row(
-                                        Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-
-                                        Text(
-                                            if (route == Destination.Chat) activeChat?.title ?: "NiteLM" else route.label,
-                                            Modifier.semantics { heading() },
-                                            style = MaterialTheme.typography.titleMedium,
-                                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
+                                // Chat shows no title, like the reference; the drawer lists the conversation.
+                                if (route != Destination.Chat) Text(
+                                    route.label,
+                                    Modifier.semantics { heading() }.padding(horizontal = 4.dp),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
                             }
-                            Row(Modifier.width(actionWidth)) {
-                                if (route == Destination.Chat) {
-                                    ChromeAction(NiteIcons.Edit, "New conversation", { openChat(null) }, !state.generating)
-                                }
-                                if (canManage) {
-                                    ChromeAction(NiteIcons.MoreVert, "Manage conversation", { go(Destination.Branches) })
+                            Row(Modifier.width(actionWidth), horizontalArrangement = Arrangement.End) {
+                                if (route == Destination.Chat) ChromeGroup {
+                                    ChromeGroupAction(NiteIcons.Edit, "New conversation", { openChat(null) }, !state.generating)
+                                    if (canManage) {
+                                        ChromeGroupAction(NiteIcons.MoreVert, "Manage conversation", { go(Destination.Branches) })
+                                    }
                                 }
                             }
                         }
                     }
-                    if (conversation) {
+                    AnimatedVisibility(conversation, Modifier.align(Alignment.BottomCenter), chromeEnter, chromeExit) {
                         val margins = if (showEmptyHome) PaddingValues(horizontal = NiteChrome.composerMargin)
                         else rememberComposerPadding(collapsed = NiteChrome.composerMargin, expanded = NiteChrome.composerFocusedMargin)
                         Box(
-                            Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                            Modifier.fillMaxWidth()
+                                // Reference: messages fade into the background over 40 dp from the composer's top edge.
+                                .then(if (showEmptyHome) Modifier else Modifier.drawBehind {
+                                    drawRect(Brush.verticalGradient(listOf(Color.Transparent, colors.background), endY = 40.dp.toPx()))
+                                })
                                 .windowInsetsPadding(composerBottom.union(safeSides))
                                 .padding(margins),
                             contentAlignment = Alignment.Center,
@@ -382,17 +406,13 @@ fun NiteApp(
                                         else if (vm.send(draft.text.toString())) { draft.clearText() }
                                     },
                                     state.ready && !state.storageError && state.model != null && !state.modelBusy,
-                                    haze.takeIf { canBlur && !showEmptyHome },
                                     stableGeometry = showEmptyHome,
                                 )
                             }
                         }
                     }
-                    if (showDock && !imeVisible) {
-                        HomeDock(
-                            route, ::switchHomeDestination,
-                            Modifier.align(Alignment.BottomCenter).windowInsetsPadding(dockBottom.union(safeSides)),
-                        )
+                    AnimatedVisibility(showDock && !imeVisible, Modifier.align(Alignment.BottomCenter), chromeEnter, chromeExit) {
+                        HomeDock(route, ::switchHomeDestination, Modifier.windowInsetsPadding(dockBottom.union(safeSides)))
                     }
                     SnackbarHost(
                         snack,
@@ -401,6 +421,17 @@ fun NiteApp(
                             .offset { IntOffset(0, -(if (conversation) composerHeight.intValue else 0) - 8.dp.roundToPx()) },
                     )
                 }
+            if (drawerShown || drawerOpen) {
+                Box(Modifier.fillMaxSize().drawBehind {
+                    val p = backdropProgress()
+                    if (!canBlur) drawRect(colors.background.copy(alpha = .94f * p))
+                    // Measured on the reference: a light wash on the drawer side, fading across the screen.
+                    val wash = if (dark) Color.White else Color.Black
+                    val stops = (if (dark) listOf(.15f, .08f, .05f) else listOf(.10f, .04f, 0f)).map { wash.copy(alpha = it * p) }
+                    drawRect(Brush.horizontalGradient(if (rtl) stops.reversed() else stops))
+                })
+                ConversationDrawer(state, drawerOpen, { drawerProgress.value }, canBlur, ::openChat,
+                    { dockTab = false; go(it) }, ::manage, ::closeDrawer)
             }
             if (legacyLaunch) {
                 AnimatedVisibility(
@@ -496,6 +527,7 @@ private fun rememberComposerPadding(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Composer(
     draft: TextFieldState,
@@ -503,7 +535,6 @@ private fun Composer(
     onTools: () -> Unit,
     onSend: () -> Unit,
     ready: Boolean,
-    backdrop: HazeState?,
     stableGeometry: Boolean,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -513,32 +544,30 @@ private fun Composer(
     else rememberComposerPadding(collapsed = 56.dp, expanded = 14.dp, expandedBottom = 48.dp)
     val empty by remember(draft) { derivedStateOf { draft.text.isEmpty() } }
     val canSend by remember(draft) { derivedStateOf { draft.text.isNotBlank() } }
-    var focused by remember { mutableStateOf(false) }
     val shape = NiteChrome.composerShape
     Surface(
-        modifier = Modifier.testTag("floating-composer")
-            .clip(shape)
-            .then(if (backdrop == null) Modifier else Modifier.frostedComposer(backdrop, surface, colors.background)),
+        modifier = Modifier.testTag("floating-composer").clip(shape),
         shape = shape,
-        border = colors.chromeBorder(focused),
-        color = if (backdrop == null) surface else Color.Transparent,
+        border = colors.chromeBorder(),
+        color = surface,
     ) {
         Box(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = if (stableGeometry) 1.dp else 4.dp)) {
             BasicTextField(
                 state = draft,
-                modifier = Modifier.fillMaxWidth().padding(inputPadding)
-                    .onFocusChanged { focused = it.hasFocus },
+                modifier = Modifier.fillMaxWidth().padding(inputPadding),
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = contentColor),
                 cursorBrush = SolidColor(colors.primary),
                 lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 6),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
                 decorator = { field ->
                     Box(
-                        Modifier.heightIn(min = 48.dp).padding(vertical = 9.dp),
+                        Modifier.heightIn(min = 46.dp).padding(vertical = 10.dp),
                         contentAlignment = Alignment.CenterStart,
                     ) {
-                        if (empty) Text("Ask NiteLM", color = colors.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodyLarge)
+                        // The reference composer centres its hint while the keyboard is down.
+                        if (empty) Text("Ask NiteLM", Modifier.fillMaxWidth(), color = colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodyLarge,
+                            textAlign = if (WindowInsets.isImeVisible) TextAlign.Start else TextAlign.Center)
                         field()
                     }
                 },
@@ -547,14 +576,18 @@ private fun Composer(
                 NiteIcons.Add, "Chat tools", onTools,
                 modifier = Modifier.align(Alignment.BottomStart),
             )
-            FilledIconButton(
+            if (generating || canSend) FilledIconButton(
                 onClick = onSend,
-                enabled = generating || (ready && canSend),
-                modifier = Modifier.align(Alignment.BottomEnd).size(NiteChrome.actionTarget),
+                enabled = generating || ready,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).size(36.dp),
+                colors = IconButtonDefaults.filledIconButtonColors(
+                    containerColor = colors.primary, contentColor = colors.onPrimary,
+                ),
             ) {
                 Icon(
                     if (generating) NiteIcons.Stop else NiteIcons.Send,
                     if (generating) "Stop generation" else "Send",
+                    Modifier.size(22.dp),
                 )
             }
         }
@@ -585,8 +618,8 @@ private fun ChatScreen(
     val density = LocalDensity.current
     val messagePadding = remember(topPadding, density, composerHeight) {
         object : PaddingValues {
-            override fun calculateLeftPadding(layoutDirection: LayoutDirection) = 20.dp
-            override fun calculateRightPadding(layoutDirection: LayoutDirection) = 20.dp
+            override fun calculateLeftPadding(layoutDirection: LayoutDirection) = 16.dp
+            override fun calculateRightPadding(layoutDirection: LayoutDirection) = 16.dp
             override fun calculateTopPadding() = topPadding + 8.dp
             override fun calculateBottomPadding() = with(density) {
                 composerHeight.intValue.toDp().coerceAtLeast(56.dp) + 12.dp
@@ -667,7 +700,7 @@ private fun ChatScreen(
         LazyColumn(
             Modifier.fillMaxSize(), state = list,
             contentPadding = messagePadding,
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+            verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
             if (!focus) item("mode") { modeControl() }
             if (state.model == null) item("model") { modelAction() }
@@ -702,8 +735,10 @@ private fun ChatScreen(
                     else list.animateScrollToItem(lastIndex)
                     followTail = true
                 } },
-                modifier = Modifier.align(Alignment.BottomCenter).offset { IntOffset(0, -composerHeight.intValue - 8.dp.roundToPx()) },
-                colors = IconButtonDefaults.outlinedIconButtonColors(containerColor = colors.background),
+                modifier = Modifier.align(Alignment.BottomCenter).size(NiteChrome.chromeVisual)
+                    .offset { IntOffset(0, -composerHeight.intValue - 12.dp.roundToPx()) },
+                border = colors.chromeBorder(),
+                colors = IconButtonDefaults.outlinedIconButtonColors(containerColor = chromeSurface()),
             ) {
                 Icon(NiteIcons.ArrowDownward, "Scroll to latest")
             }
@@ -730,63 +765,85 @@ private fun MessageView(
     var menu by remember(message.id) { mutableStateOf(false) }
     var reporting by rememberSaveable(message.id) { mutableStateOf(false) }
     fun copy() { clipboard.setText(AnnotatedString(message.text)) }
+    fun share() {
+        context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, message.text)
+        }, "Share message"))
+    }
     val label = when {
         message.user -> "You"
         message.demo -> "NiteLM · scripted preview"
         else -> "NiteLM · AI-generated"
     }
-    Column(
-        Modifier.fillMaxWidth().padding(start = if (message.user) 28.dp else 0.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(label, Modifier.weight(1f).combinedClickable(
-                onClick = { menu = true },
-                onLongClickLabel = "Message actions",
-                onLongClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); menu = true },
-            ).padding(vertical = 12.dp), style = MaterialTheme.typography.labelLarge)
-            Box {
-                ActionIcon(NiteIcons.MoreVert, "Message actions", { menu = true })
-                DropdownMenu(
-                    expanded = menu, onDismissRequest = { menu = false },
-                    containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp, shadowElevation = 2.dp,
-                ) {
-                    DropdownMenuItem(text = { Text("Copy") }, onClick = { menu = false; copy() })
-                    if (!message.user && !message.demo) {
-                        DropdownMenuItem(text = { Text("Report AI response") }, onClick = {
-                            menu = false
-                            reporting = true
-                        })
-                    }
-                    DropdownMenuItem(text = { Text("Share") }, onClick = {
-                        menu = false
-                        context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, message.text)
-                        }, "Share message"))
-                    })
-                    if (canRegenerate) DropdownMenuItem(text = { Text(if (message.user) "Retry response" else "Regenerate") },
-                        onClick = { menu = false; regenerate() })
-                    if (canContinue) DropdownMenuItem(text = { Text("Continue response") },
-                        onClick = { menu = false; continueResponse() })
-                    if (branch != null) DropdownMenuItem(text = { Text("Branch from here") },
-                        onClick = { menu = false; branch() })
-                    DropdownMenuItem(text = { Text(if (bookmarked) "Remove bookmark" else "Bookmark conversation") },
-                        onClick = { menu = false; toggleBookmark() })
-                    DropdownMenuItem(text = { Text("Manage conversation") }, onClick = { menu = false; manage() })
-                }
+    val menuContent: @Composable () -> Unit = {
+        DropdownMenu(
+            expanded = menu, onDismissRequest = { menu = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 0.dp, shadowElevation = 2.dp,
+            shape = RoundedCornerShape(20.dp),
+            border = MaterialTheme.colorScheme.chromeBorder(),
+        ) {
+            DropdownMenuItem(text = { Text("Copy") }, onClick = { menu = false; copy() })
+            if (!message.user && !message.demo) {
+                DropdownMenuItem(text = { Text("Report AI response") }, onClick = {
+                    menu = false
+                    reporting = true
+                })
             }
+            DropdownMenuItem(text = { Text("Share") }, onClick = { menu = false; share() })
+            if (canRegenerate) DropdownMenuItem(text = { Text(if (message.user) "Retry response" else "Regenerate") },
+                onClick = { menu = false; regenerate() })
+            if (canContinue) DropdownMenuItem(text = { Text("Continue response") },
+                onClick = { menu = false; continueResponse() })
+            if (branch != null) DropdownMenuItem(text = { Text("Branch from here") },
+                onClick = { menu = false; branch() })
+            DropdownMenuItem(text = { Text(if (bookmarked) "Remove bookmark" else "Bookmark conversation") },
+                onClick = { menu = false; toggleBookmark() })
+            DropdownMenuItem(text = { Text("Manage conversation") }, onClick = { menu = false; manage() })
         }
-        SelectionContainer {
-            if (message.user) Text(message.text, style = MaterialTheme.typography.bodyLarge)
-            else RichText(message.text)
+    }
+    if (message.user) {
+        // Right-aligned bubble; long press opens the message actions.
+        Column(Modifier.fillMaxWidth().padding(start = 72.dp), horizontalAlignment = Alignment.End) {
+            Box {
+                Text(
+                    message.text,
+                    Modifier.semantics { contentDescription = "$label: ${message.text}" }
+                        .clip(UserBubbleShape).background(userBubble())
+                        .combinedClickable(
+                            onClick = {},
+                            onLongClickLabel = "Message actions",
+                            onLongClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); menu = true },
+                        ).padding(horizontal = 16.dp, vertical = 10.dp),
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                menuContent()
+            }
+            if (canRegenerate) ActionIcon(NiteIcons.Refresh, "Retry response", regenerate, modifier = Modifier.size(40.dp, 48.dp))
         }
-        if (message.incomplete && !message.user) Text("Incomplete response", style = MaterialTheme.typography.labelMedium)
-        if (!message.user || canRegenerate) Row {
-            if (!message.user) ActionIcon(NiteIcons.ContentCopy, "Copy response", ::copy)
-            if (canRegenerate) ActionIcon(NiteIcons.Refresh, if (message.user) "Retry response" else "Regenerate", regenerate)
+    } else Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        SelectionContainer { RichText(message.text) }
+        if (message.incomplete) Text("Incomplete response", color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.labelMedium)
+        Row(Modifier.offset(x = (-10).dp), verticalAlignment = Alignment.CenterVertically) {
+            val action = Modifier.size(40.dp, 48.dp)
+            ActionIcon(NiteIcons.ContentCopy, "Copy response", ::copy, modifier = action)
+            ActionIcon(NiteIcons.Share, "Share response", ::share, modifier = action)
+            if (canRegenerate) ActionIcon(NiteIcons.Refresh, "Regenerate", regenerate, modifier = action)
+            Box {
+                ActionIcon(NiteIcons.MoreVert, "Message actions", { menu = true }, modifier = action)
+                menuContent()
+            }
             if (canContinue) TextButton(continueResponse) { Text("Continue") }
+            // Disclosure stays visible on every model reply.
+            Text(label, Modifier.padding(start = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
     if (reporting) ReportDialog(message.text) { reporting = false }
 }
+
+private val UserBubbleShape = RoundedCornerShape(24.dp)
+
+@Composable
+private fun userBubble(): Color = if (LocalDarkAppearance.current) NiteChrome.chromeDarkSurface else Color(0xFFF4F4F4)
