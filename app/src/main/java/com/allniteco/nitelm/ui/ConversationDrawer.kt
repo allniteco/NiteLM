@@ -4,6 +4,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -64,7 +65,7 @@ internal fun ConversationDrawer(
     }
     val drawerColor = MaterialTheme.colorScheme.surfaceContainerLow
     val shape = RoundedCornerShape(topEnd = 20.dp, bottomEnd = 20.dp)
-    val sheetModifier = Modifier.widthIn(max = 420.dp).fillMaxWidth()
+    val sheetModifier = Modifier.widthIn(max = NiteChrome.drawerMaxWidth).fillMaxWidth()
         .onSizeChanged { onWidthChanged(it.width) }
         .clip(shape)
         .then(if (backdrop == null) Modifier else Modifier.frostedDrawer(backdrop, drawerColor, MaterialTheme.colorScheme.background))
@@ -113,18 +114,25 @@ internal fun ConversationDrawer(
                     if (index == 0 || (query.isBlank() && !chat.pinned && matches[index - 1].pinned)) {
                         Section(if (query.isNotBlank()) "Search results" else if (chat.pinned) "Pinned" else "Chats")
                     }
+                    val active = state.activeId == chat.id
                     Row(
-                        Modifier.fillMaxWidth().heightIn(min = 48.dp).combinedClickable(
-                            onClick = { openChat(chat.id) },
-                            onLongClickLabel = "Manage conversation",
-                            onLongClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); manage(chat.id) },
-                        ).padding(start = 8.dp),
+                        Modifier.fillMaxWidth().heightIn(min = NiteChrome.actionTarget)
+                            .clip(NiteChrome.selectedRowShape)
+                            .background(if (active) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                            .combinedClickable(
+                                onClick = { openChat(chat.id) },
+                                onLongClickLabel = "Manage conversation",
+                                onLongClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    manage(chat.id)
+                                },
+                            ).padding(start = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (chat.pinned) Icon(NiteIcons.PushPin, "Pinned", Modifier.size(18.dp))
                         Text(chat.title, Modifier.weight(1f).padding(horizontal = 6.dp),
                             style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            color = if (state.activeId == chat.id) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                            color = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface)
                         ActionIcon(NiteIcons.MoreVert, "Manage ${chat.title}", { manage(chat.id) })
                     }
                 }
@@ -133,20 +141,32 @@ internal fun ConversationDrawer(
             Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                 .background(Brush.verticalGradient(listOf(Color.Transparent, drawerColor.copy(alpha = .72f)))), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
-                Button(onClick = { openChat(null) }, enabled = !state.generating) {
+                Button(
+                    onClick = { openChat(null) },
+                    enabled = !state.generating,
+                    shape = NiteChrome.capsule,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.onSurface,
+                        contentColor = MaterialTheme.colorScheme.surface,
+                    ),
+                ) {
                     Icon(NiteIcons.Edit, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("New chat")
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    FilledTonalIconButton(onClick = {
+                Row(
+                    modifier = Modifier.clip(NiteChrome.capsule).background(chromeSurface())
+                        .border(MaterialTheme.colorScheme.chromeBorder(), NiteChrome.capsule),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    IconButton(onClick = {
                         searching = !searching
                         if (!searching) query = ""
                     }) {
                         Icon(if (searching) NiteIcons.Close else NiteIcons.Search,
                             if (searching) "Close search" else "Search drawer")
                     }
-                    FilledTonalIconButton(onClick = { go(Destination.Settings) },
+                    IconButton(onClick = { go(Destination.Settings) },
                         modifier = Modifier.semantics { contentDescription = "Settings" }) {
                         val name = state.preferences.localName.trim()
                         if (name.isEmpty()) Icon(NiteIcons.PersonOutline, null)
@@ -179,7 +199,7 @@ private fun DrawerLink(
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
+        Icon(icon, null, Modifier.size(NiteChrome.actionIcon), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(title, style = if (emphasized) MaterialTheme.typography.titleLarge else MaterialTheme.typography.bodyLarge)
     }
 }

@@ -47,6 +47,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -174,10 +176,10 @@ fun NiteApp(
 
     NiteTheme(state.preferences) {
         val colors = MaterialTheme.colorScheme
-        val dark = LocalDarkAppearance.current
-        val showHomeLighting = state.ready && route == Destination.Chat && state.active?.messages.isNullOrEmpty()
+        val showEmptyHome = state.ready && route == Destination.Chat && state.active?.messages.isNullOrEmpty()
         val haze = remember { HazeState() }
         val canBlur = rememberBackdropBlur()
+        val canBlurDrawer = canBlur && LocalConfiguration.current.screenWidthDp.dp > NiteChrome.drawerMaxWidth
         val drawerBackdrop = remember { HazeState() }
         val reveal = remember(drawer) {
             derivedStateOf {
@@ -191,7 +193,7 @@ fun NiteApp(
         }
         val parallaxDirection = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
         val headerInsets = WindowInsets.statusBars.union(WindowInsets.displayCutout)
-        val headerHeight = headerInsets.asPaddingValues().calculateTopPadding() + 56.dp
+        val headerHeight = headerInsets.asPaddingValues().calculateTopPadding() + NiteChrome.headerHeight
         Box(Modifier.fillMaxSize().background(colors.background)) {
             ModalNavigationDrawer(
                 drawerState = drawer,
@@ -200,7 +202,7 @@ fun NiteApp(
                 scrimColor = colors.scrim.copy(alpha = .29f),
                 drawerContent = {
                     ConversationDrawer(state, drawer, ::openChat, ::go, ::manage, ::closeDrawer,
-                        backdrop = drawerBackdrop.takeIf { canBlur && drawerVisible },
+                        backdrop = drawerBackdrop.takeIf { canBlurDrawer && drawerVisible },
                     ) { drawerWidth.intValue = it }
                 },
             ) {
@@ -211,12 +213,11 @@ fun NiteApp(
                         scaleX = 1f - .015f * progress
                         scaleY = scaleX
                     }
-                    .then(if (canBlur && drawerVisible) Modifier.hazeSource(drawerBackdrop) else Modifier)
-                    .homeLighting(dark, showHomeLighting, state.ready && launchReleased)) {
+                    .then(if (canBlurDrawer && drawerVisible) Modifier.hazeSource(drawerBackdrop) else Modifier)
+                    .then(if (showEmptyHome && launchReleased) Modifier.emptyHomeSurface(colors.surfaceContainerLowest) else Modifier)) {
                     Box(
                         Modifier.fillMaxSize()
-                            .then(if (canBlur && !showHomeLighting) Modifier.hazeSource(haze) else Modifier)
-                            .background(if (showHomeLighting) Color.Transparent else colors.background)
+                            .then(if (canBlur && !showEmptyHome) Modifier.hazeSource(haze) else Modifier)
                             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)),
                         contentAlignment = Alignment.TopCenter,
                     ) {
@@ -266,16 +267,16 @@ fun NiteApp(
                     val canManage = conversation && activeChat != null
                     Box(
                         Modifier.fillMaxWidth().align(Alignment.TopCenter)
-                            .then(if (showHomeLighting) Modifier else Modifier.frostedTop(haze, colors.background, canBlur)),
+                            .then(if (showEmptyHome) Modifier else Modifier.frostedTop(haze, colors.background, canBlur)),
                     ) {
                         Row(
                             Modifier.fillMaxWidth()
                                 .windowInsetsPadding(headerInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                                .padding(horizontal = 14.dp).heightIn(min = 56.dp),
+                                .padding(horizontal = NiteChrome.headerGutter).heightIn(min = NiteChrome.headerHeight),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            val actionWidth = if (route == Destination.Chat && canManage) 96.dp else 48.dp
+                            val actionWidth = NiteChrome.actionTarget * (if (route == Destination.Chat && canManage) 2 else 1)
                             Box(Modifier.width(actionWidth)) {
                                 if (route == Destination.Chat) {
                                     ChromeAction(NiteIcons.Menu, "Open navigation", {
@@ -289,8 +290,9 @@ fun NiteApp(
                             }
                             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                                 Surface(
-                                    shape = MaterialTheme.shapes.small,
-                                    color = colors.surfaceContainerLow.copy(alpha = .96f),
+                                    shape = NiteChrome.capsule,
+                                    color = chromeSurface(),
+                                    border = colors.chromeBorder(),
                                 ) {
                                     Row(
                                         Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -318,14 +320,14 @@ fun NiteApp(
                         }
                     }
                     if (conversation) {
-                        val margins = rememberComposerPadding(collapsed = 20.dp, expanded = 12.dp)
+                        val margins = rememberComposerPadding(collapsed = NiteChrome.composerMargin, expanded = NiteChrome.composerFocusedMargin)
                         Box(
                             Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
                                 .padding(margins),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Column(Modifier.widthIn(max = 720.dp).fillMaxWidth()
+                            Column(Modifier.widthIn(max = NiteChrome.composerMaxWidth).fillMaxWidth()
                                 .onSizeChanged { composerHeight.intValue = it.height }) {
                                 if (state.saveFailed) RowItem("Changes are unsaved", "Free storage and retry.", NiteIcons.Storage,
                                     trailing = { TextButton(vm::retrySave) { Text("Retry save") } })
@@ -341,7 +343,7 @@ fun NiteApp(
                                         else if (vm.send(draft.text.toString())) { draft.clearText() }
                                     },
                                     state.ready && !state.storageError && state.model != null && !state.modelBusy,
-                                    haze.takeIf { canBlur && !showHomeLighting },
+                                    haze.takeIf { canBlur && !showEmptyHome },
                                 )
                             }
                         }
@@ -363,7 +365,7 @@ fun NiteApp(
                 ) {
                     Box(Modifier.fillMaxSize().background(colors.background), contentAlignment = Alignment.Center) {
                         Image(
-                            painterResource(if (dark) R.drawable.launch_mark_dark else R.drawable.launch_mark),
+                            painterResource(if (LocalDarkAppearance.current) R.drawable.launch_mark_dark else R.drawable.launch_mark),
                             contentDescription = null,
                             modifier = Modifier.size(88.dp),
                         )
@@ -452,23 +454,25 @@ private fun Composer(
 ) {
     val colors = MaterialTheme.colorScheme
     val contentColor = colors.onSurface
+    val surface = chromeSurface()
     val inputPadding = rememberComposerPadding(collapsed = 56.dp, expanded = 14.dp, expandedBottom = 48.dp)
     val empty by remember(draft) { derivedStateOf { draft.text.isEmpty() } }
     val canSend by remember(draft) { derivedStateOf { draft.text.isNotBlank() } }
-    val dark = LocalDarkAppearance.current
-    val shape = ContinuousRoundedShape(25.dp)
+    var focused by remember { mutableStateOf(false) }
+    val shape = NiteChrome.composerShape
     Surface(
         modifier = Modifier.testTag("floating-composer")
-            .composerGlow(dark, shape)
             .clip(shape)
-            .then(if (backdrop == null) Modifier else Modifier.frostedComposer(backdrop, colors.surface, colors.background)),
+            .then(if (backdrop == null) Modifier else Modifier.frostedComposer(backdrop, surface, colors.background)),
         shape = shape,
-        color = if (backdrop == null) colors.surface else Color.Transparent,
+        border = colors.chromeBorder(focused),
+        color = if (backdrop == null) surface else Color.Transparent,
     ) {
         Box(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp)) {
             BasicTextField(
                 state = draft,
-                modifier = Modifier.fillMaxWidth().padding(inputPadding),
+                modifier = Modifier.fillMaxWidth().padding(inputPadding)
+                    .onFocusChanged { focused = it.hasFocus },
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = contentColor),
                 cursorBrush = SolidColor(colors.primary),
                 lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 6),
@@ -478,7 +482,8 @@ private fun Composer(
                         Modifier.heightIn(min = 48.dp).padding(vertical = 9.dp),
                         contentAlignment = Alignment.CenterStart,
                     ) {
-                        if (empty) Text("Ask NiteLM", color = colors.onSurfaceVariant)
+                        if (empty) Text("Ask NiteLM", color = colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodyLarge)
                         field()
                     }
                 },
@@ -490,7 +495,7 @@ private fun Composer(
             FilledIconButton(
                 onClick = onSend,
                 enabled = generating || (ready && canSend),
-                modifier = Modifier.align(Alignment.BottomEnd).size(48.dp),
+                modifier = Modifier.align(Alignment.BottomEnd).size(NiteChrome.actionTarget),
             ) {
                 Icon(
                     if (generating) NiteIcons.Stop else NiteIcons.Send,

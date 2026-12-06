@@ -1,0 +1,29 @@
+Home
+Java Heap:    17704                          35888
+Native Heap:    28916                          30976
+Graphics:    21780                          21780
+TOTAL PSS:   134753            TOTAL RSS:   283652       TOTAL SWAP PSS:     1906
+
+Sidebar
+Java Heap:    16812                          42584
+Native Heap:    32028                          34108
+Graphics:    21836                          21836
+TOTAL PSS:   141111            TOTAL RSS:   286620       TOTAL SWAP PSS:    11892
+
+Keyboard
+Java Heap:    19236                          45052
+Native Heap:    33868                          35944
+Graphics:    13352                          13352
+TOTAL PSS:   141901            TOTAL RSS:   284584       TOTAL SWAP PSS:    17022
+
+History
+Java Heap:    20504                          46304
+Native Heap:    30852                          32944
+Graphics:    35792                          35792
+TOTAL PSS:   170785            TOTAL RSS:   305432       TOTAL SWAP PSS:    25542
+
+History after scroll
+Java Heap:    16692                          42492
+Native Heap:    31412                          33508
+Graphics:    15164                          15164
+TOTAL PSS:   149754            TOTAL RSS:   280216       TOTAL SWAP PSS:    30182

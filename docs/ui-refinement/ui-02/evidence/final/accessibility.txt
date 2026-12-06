@@ -1,0 +1,5 @@
+200% system font: foreground home and drawer captured, All conversations found; app reduced motion enabled.
+Font restored to 1.0
+Arabic per-app locale and mirrored menu verified: (966, 204)
+Landscape home and drawer verified on 2392 x 1080 capture.
+User rotation restored to lock 0
