@@ -1,9 +1,0 @@
-200% system font: home, dock and drawer accessible.
-Arabic app locale: menu mirrored to (966, 204).
-Landscape: home dock and drawer reachable.
-Three-button interaction mode: 0
-Three-button mode: home dock and focused composer captured.
-System navigation overlay restored to gestural.
-Restored font 1.0
-Restored rotation lock 0
-Restored locale []
