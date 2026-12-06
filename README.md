@@ -4,6 +4,15 @@ AllNite Co. · Android application `com.allniteco.nitelm`
 
 NiteLM combines a Jetpack Compose chat interface with a local ARM64 CPU inference runtime. Phase 2 adds GGUF import, model activation and unloading, native generation, cancellation, and local timing metrics. The app requires a separate model file. The reference model is Qwen3.5-0.8B Q4_K_M, quantized by Unsloth.
 
+
+
+## Development checklist
+
+- Verify model integrity before importing GGUF files.
+- Run unit tests and lint checks before merging changes.
+- Validate offline inference on physical Android devices.
+- Document performance results and known limitations.
+
 ## Build and install
 
 Open this directory in Android Studio. Use JDK 21, Android SDK Platform 37, Android NDK `29.0.14206865`, and CMake `3.31.6` with Ninja. If CMake is installed outside the SDK, set `cmake.dir` in the untracked `local.properties` to its installation directory.
