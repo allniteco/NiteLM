@@ -1,0 +1,27 @@
+Home with synthetic history seeded
+TOTAL   127545    48744    14576    50040   218016    70736    45798    24937
+Java Heap:    10344                          34084
+Native Heap:    15624                          18864
+Graphics:    12312                          12312
+TOTAL PSS:   127545            TOTAL RSS:   218016       TOTAL SWAP PSS:    50040
+
+Open sidebar with 40 synthetic conversations
+TOTAL   191844   111276    17584    48810   283976    72880    56358    16521
+Java Heap:    12296                          36004
+Native Heap:    21856                          25400
+Graphics:    64092                          64092
+TOTAL PSS:   191844            TOTAL RSS:   283976       TOTAL SWAP PSS:    48810
+
+History with 40 synthetic conversations
+TOTAL   254948   171284    19728    50509   342824    79848    65935    13912
+Java Heap:    14324                          38036
+Native Heap:    26892                          30352
+Graphics:   116632                         116632
+TOTAL PSS:   254948            TOTAL RSS:   342824       TOTAL SWAP PSS:    50509
+
+Focused composer with keyboard
+TOTAL   317013   233632    21628    47188   409280   109232    84404    24827
+Java Heap:    17484                          41216
+Native Heap:    48344                          51544
+Graphics:   154284                         154284
+TOTAL PSS:   317013            TOTAL RSS:   409280       TOTAL SWAP PSS:    47188

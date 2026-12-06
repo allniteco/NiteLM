@@ -1,0 +1,2 @@
+drawer-keyboard: 11 frames at mean 1.66 frames/s; median capture interval 0.613s.
+navigation-history: 11 frames at mean 1.64 frames/s; median capture interval 0.617s.
