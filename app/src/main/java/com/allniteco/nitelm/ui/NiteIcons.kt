@@ -15,7 +15,7 @@ internal object NiteIcons {
             addPath(
                 pathData = PathParser().parsePathString(path).toNodes(),
                 stroke = SolidColor(Color.Black),
-                strokeLineWidth = 1.65f,
+                strokeLineWidth = 1.8f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round,
             )

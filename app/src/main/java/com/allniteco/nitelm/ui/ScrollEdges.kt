@@ -93,18 +93,18 @@ private fun Modifier.edgeGlass(state: HazeState, tint: Color, edgeMask: Brush = 
 @OptIn(ExperimentalHazeApi::class)
 internal fun Modifier.frostedComposer(state: HazeState, tint: Color, backdropColor: Color): Modifier = hazeEffect(state) {
     backgroundColor = backdropColor
-    blurRadius = 16.dp
+    blurRadius = 12.dp
     inputScale = HazeInputScale.Auto
-    tints = listOf(HazeTint(tint.copy(alpha = .84f)))
+    tints = listOf(HazeTint(tint.copy(alpha = .92f)))
     noiseFactor = 0f
 }
 
 @OptIn(ExperimentalHazeApi::class)
 internal fun Modifier.frostedDrawer(state: HazeState, tint: Color, backdropColor: Color): Modifier = hazeEffect(state) {
     backgroundColor = backdropColor
-    blurRadius = 32.dp
+    blurRadius = 18.dp
     inputScale = HazeInputScale.Fixed(.5f)
-    tints = listOf(HazeTint(tint.copy(alpha = .57f)))
+    tints = listOf(HazeTint(tint.copy(alpha = .84f)))
     noiseFactor = 0f
 }
 
@@ -113,8 +113,8 @@ internal fun Modifier.frostedTop(state: HazeState, background: Color, canBlur: B
     if (!canBlur) return edgeFade(background, fromTop = true)
     return hazeEffect(state) {
         inputScale = HazeInputScale.Fixed(.5f)
-        blurRadius = 12.dp
-        tints = listOf(HazeTint(background.copy(alpha = .55f)))
+        blurRadius = 8.dp
+        tints = listOf(HazeTint(background.copy(alpha = .72f)))
         noiseFactor = 0f
         progressive = HazeProgressive.verticalGradient(
             startIntensity = 1f,
