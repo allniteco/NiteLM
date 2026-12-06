@@ -24,6 +24,7 @@ private fun niteTextStyle(
 )
 
 /**
+ * Body 17/26 and titles 17 SemiBold match the reference app's measured text on a 480 dpi device.
  * Complete Material 3 type scale (all 15 roles) so no component falls back to library
  * defaults. Display and headline roles use modest tracking. Body roles retain system font fallback
  * and neutral tracking for English and Bangla.
@@ -35,13 +36,13 @@ val NiteTypography = Typography(
     headlineLarge = niteTextStyle(FontWeight.Medium, 28, 34, -0.25f),
     headlineMedium = niteTextStyle(FontWeight.Medium, 24, 30, -0.2f),
     headlineSmall = niteTextStyle(FontWeight.Medium, 24, 30, -0.15f),
-    titleLarge = niteTextStyle(FontWeight.Medium, 20, 26, -0.1f),
-    titleMedium = niteTextStyle(FontWeight.Medium, 16, 22),
-    titleSmall = niteTextStyle(FontWeight.Medium, 14, 20, 0.1f),
-    bodyLarge = niteTextStyle(FontWeight.Normal, 16, 24),
-    bodyMedium = niteTextStyle(FontWeight.Normal, 14, 20),
-    bodySmall = niteTextStyle(FontWeight.Normal, 12, 16, 0.2f),
-    labelLarge = niteTextStyle(FontWeight.SemiBold, 14, 20),
-    labelMedium = niteTextStyle(FontWeight.Medium, 12, 16),
+    titleLarge = niteTextStyle(FontWeight.Medium, 20, 28, -0.1f),
+    titleMedium = niteTextStyle(FontWeight.SemiBold, 17, 24),
+    titleSmall = niteTextStyle(FontWeight.Medium, 15, 20),
+    bodyLarge = niteTextStyle(FontWeight.Normal, 17, 26),
+    bodyMedium = niteTextStyle(FontWeight.Normal, 15, 22),
+    bodySmall = niteTextStyle(FontWeight.Normal, 13, 18),
+    labelLarge = niteTextStyle(FontWeight.Medium, 15, 20),
+    labelMedium = niteTextStyle(FontWeight.Medium, 13, 18),
     labelSmall = niteTextStyle(FontWeight.Medium, 11, 16, 0.3f),
 )

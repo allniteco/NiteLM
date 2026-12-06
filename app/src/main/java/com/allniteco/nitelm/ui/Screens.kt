@@ -18,6 +18,13 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.*
@@ -36,8 +43,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 
-@Composable private fun Page(content:@Composable ColumnScope.()->Unit) { Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = LocalPageTopPadding.current).padding(horizontal = 16.dp, vertical = 16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) { content() } }
-@Composable private fun LinkRow(title:String,desc:String,icon:ImageVector,onClick:()->Unit) { RowItem(title,desc,icon,trailing={Icon(NiteIcons.ChevronRight,null)},onClick=onClick) }
+@Composable private fun Page(bottom: Dp = 0.dp, content:@Composable ColumnScope.()->Unit) { Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = LocalPageTopPadding.current, bottom = bottom).padding(horizontal = 16.dp, vertical = 16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) { content() } }
+@Composable private fun LinkRow(title:String,desc:String,icon:ImageVector,onClick:()->Unit) { RowItem(title,desc,icon,onClick=onClick) }
 @Composable private fun Empty(title:String,desc:String,icon:ImageVector,action:String?=null,onAction:()->Unit={}) { Panel { Icon(icon,null,tint=MaterialTheme.colorScheme.primary,modifier=Modifier.size(32.dp));Text(title,style=MaterialTheme.typography.titleLarge);Text(desc,style=MaterialTheme.typography.bodyMedium);if(action!=null)TextButton(onClick=onAction){Text(action)} } }
 @Composable fun HistoryScreen(s:UiState,open:(String)->Unit,projects:()->Unit,projectOnly:Boolean,manage:(String)->Unit) {
     var query by rememberSaveable { mutableStateOf("") }
@@ -64,8 +71,7 @@ import java.io.IOException
                 trailingIcon = if (query.isEmpty()) null else {
                     { ActionIcon(NiteIcons.Close, "Clear conversation search", { query = "" }) }
                 },
-                placeholder = { Text("Search conversations") },
-            )
+                placeholder = { Text("Search conversations") }, colors = niteFieldColors())
         }
         if (projectCounts.isNotEmpty()) item {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -149,7 +155,7 @@ import java.io.IOException
         LinkRow("Duplicate","Create an independent copy",NiteIcons.ContentCopy){vm.duplicate(c.id)}
         LinkRow("Delete","Remove this conversation from local history",NiteIcons.DeleteOutline){if(!s.generating)deletion=true else vm.notice("Stop generation first.")}
     }
-    if((rename||project)&&c!=null) AlertDialog(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp, onDismissRequest={rename=false;project=false},title={Text(if(rename)"Rename conversation" else "Move to project")},text={OutlinedTextField(text,{text=it},singleLine=true)},confirmButton={TextButton(onClick={vm.modify(c.id){if(rename)it.copy(title=text.trim().take(100))else it.copy(project=text.trim().take(50))};rename=false;project=false},enabled=text.isNotBlank()){Text("Save")}},dismissButton={TextButton(onClick={rename=false;project=false}){Text("Cancel")}})
+    if((rename||project)&&c!=null) AlertDialog(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp, onDismissRequest={rename=false;project=false},title={Text(if(rename)"Rename conversation" else "Move to project")},text={OutlinedTextField(text,{text=it},singleLine=true, shape = NiteChrome.fieldShape, colors = niteFieldColors())},confirmButton={TextButton(onClick={vm.modify(c.id){if(rename)it.copy(title=text.trim().take(100))else it.copy(project=text.trim().take(50))};rename=false;project=false},enabled=text.isNotBlank()){Text("Save")}},dismissButton={TextButton(onClick={rename=false;project=false}){Text("Cancel")}})
     if(deletion&&c!=null)AlertDialog(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp, onDismissRequest={deletion=false},title={Text("Delete conversation?")},text={Text("This removes the saved conversation from NiteLM.")},confirmButton={TextButton(onClick={vm.delete(c.id);deletion=false;open(null)}){Text("Delete")}},dismissButton={TextButton(onClick={deletion=false}){Text("Cancel")}})
 }
 @Composable fun ModelsScreen(s:UiState,vm:NiteViewModel,details:(String)->Unit,go:(Destination)->Unit) {
@@ -168,8 +174,7 @@ import java.io.IOException
                     { ActionIcon(NiteIcons.Close, "Clear model search", { query = "" }) }
                 },
                 singleLine = true,
-                placeholder = { Text("Search models") },
-            )
+                placeholder = { Text("Search models") }, colors = niteFieldColors())
         }
         item {
             LinkRow("Import model", "Select a local GGUF file", NiteIcons.FileOpen) { go(Destination.Import) }
@@ -184,7 +189,7 @@ import java.io.IOException
         items(models, key = { it.id }) { model ->
             Panel(tiles = true) {
                 RowItem(model.name, "${model.publisher} · ${model.parameters} parameters",
-                    NiteIcons.Memory, trailing = { Icon(NiteIcons.ChevronRight, null) },
+                    NiteIcons.Memory,
                     onClick = { details(model.id) })
             }
         }
@@ -401,8 +406,7 @@ private fun InferenceSettings(p: Preferences, vm: NiteViewModel) {
         OutlinedTextField(
             if (p.seed == -1) "" else p.seed.toString(),
             { value -> if (value.isBlank() || value.toIntOrNull() != null) vm.preferences { it.copy(seed = value.toIntOrNull() ?: -1) } },
-            label = { Text("Seed (blank for random)") }, singleLine = true,
-        )
+            label = { Text("Seed (blank for random)") }, singleLine = true, shape = NiteChrome.fieldShape, colors = niteFieldColors())
     } else Note("Temperature 0 selects the highest-scoring token. Sampling controls are inactive.")
     OutlinedButton({
         vm.preferences { it.copy(context = 2048, temperature = 1f, topP = 1f, threads = defaultInferenceThreads(),
@@ -440,51 +444,79 @@ private fun SettingsIndex(s: UiState, vm: NiteViewModel, go: (Destination) -> Un
             ),
         )
     }
-    OutlinedTextField(
-        value = query,
-        onValueChange = { query = it },
-        modifier = Modifier.fillMaxWidth(),
-        singleLine = true,
-        shape = ContinuousRoundedShape(20.dp),
-        leadingIcon = { Icon(NiteIcons.Search, null) },
-        trailingIcon = if (query.isEmpty()) null else {
-            { ActionIcon(NiteIcons.Close, "Clear settings search", { query = "" }) }
-        },
-        placeholder = { Text("Search settings") },
-    )
     val search = query.trim()
     val results = remember(groups, search) {
         groups.map { (title, links) ->
             title to links.filter { title.contains(search, true) || it.title.contains(search, true) || it.description.contains(search, true) }
         }.filter { it.second.isNotEmpty() }
     }
-    if (search.isEmpty() && s.ready) LegacyRecoveryPanel(vm::notice)
-    if (results.isEmpty()) Note("No matching settings")
-    results.forEach { (title, links) ->
-        Section(title)
-        Panel(tiles = true) {
-            links.forEachIndexed { index, link ->
-                if (index != 0) HorizontalDivider()
-                LinkRow(link.title, link.description, link.icon) { go(link.destination) }
+    // Reference: settings search floats at the bottom over the list, which fades out behind it.
+    Box(Modifier.fillMaxSize()) {
+        Page(bottom = 80.dp) {
+            if (search.isEmpty() && s.ready) LegacyRecoveryPanel(vm::notice)
+            if (results.isEmpty()) Note("No matching settings")
+            results.forEach { (title, links) ->
+                Section(title)
+                Panel(tiles = true) {
+                    links.forEachIndexed { index, link ->
+                        if (index != 0) HorizontalDivider()
+                        LinkRow(link.title, link.description, link.icon) { go(link.destination) }
+                    }
+                }
             }
+        }
+        SettingsSearchBar(query, { query = it }, Modifier.align(Alignment.BottomCenter))
+    }
+}
+
+@Composable
+private fun SettingsSearchBar(query: String, onQuery: (String) -> Unit, modifier: Modifier) {
+    val background = MaterialTheme.colorScheme.background
+    val colors = niteFieldColors()
+    val interaction = remember { MutableInteractionSource() }
+    Box(
+        modifier.fillMaxWidth()
+            .drawBehind { drawRect(Brush.verticalGradient(listOf(Color.Transparent, background), endY = 40.dp.toPx())) }
+            .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 16.dp),
+    ) {
+        BasicTextField(
+            query, onQuery, Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+            interactionSource = interaction,
+        ) { field ->
+            OutlinedTextFieldDefaults.DecorationBox(
+                value = query, innerTextField = field, enabled = true, singleLine = true,
+                visualTransformation = VisualTransformation.None, interactionSource = interaction,
+                placeholder = { Text("Search settings") },
+                leadingIcon = { Icon(NiteIcons.Search, null) },
+                trailingIcon = if (query.isEmpty()) null else {
+                    { ActionIcon(NiteIcons.Close, "Clear settings search", { onQuery("") }) }
+                },
+                colors = colors,
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 11.dp),
+                container = { OutlinedTextFieldDefaults.Container(true, false, interaction, colors = colors, shape = NiteChrome.capsule) },
+            )
         }
     }
 }
 
 @Composable fun SettingsScreen(route:Destination,s:UiState,vm:NiteViewModel,go:(Destination)->Unit) {
+    if (route == Destination.Settings) { SettingsIndex(s, vm, go); return }
     val ctx=LocalContext.current;var clear by remember{mutableStateOf(false)}
     Page { when(route){
-        Destination.Settings -> SettingsIndex(s, vm, go)
+        Destination.Settings -> Unit
         Destination.Personalization -> {
             var name by rememberSaveable { mutableStateOf(s.preferences.localName) }
             var instructions by rememberSaveable { mutableStateOf(s.preferences.customInstructions) }
             Section("Local profile")
             OutlinedTextField(name, { name = it.take(48) }, Modifier.fillMaxWidth(),
-                label = { Text("Display name") }, singleLine = true)
+                label = { Text("Display name") }, singleLine = true, shape = NiteChrome.fieldShape, colors = niteFieldColors())
             Section("Response preferences")
             OutlinedTextField(instructions, { instructions = it.take(600) }, Modifier.fillMaxWidth(),
                 label = { Text("Custom instructions") }, minLines = 3, maxLines = 6,
-                supportingText = { Text("Included in new local requests. ${instructions.length}/600") })
+                supportingText = { Text("Included in new local requests. ${instructions.length}/600") }, shape = NiteChrome.fieldShape, colors = niteFieldColors())
             Button(onClick = { vm.preferences { it.copy(localName = name.trim(), customInstructions = instructions.trim()) } },
                 enabled = name.trim() != s.preferences.localName || instructions.trim() != s.preferences.customInstructions) {
                 Text("Save personalization")

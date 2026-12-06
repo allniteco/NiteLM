@@ -6,6 +6,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -19,6 +20,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -30,7 +32,7 @@ import com.allniteco.nitelm.core.Destination
 import com.allniteco.nitelm.core.UiState
 
 private val HomeDockHeight = 54.dp
-private val HomeDockBottomGap = 8.dp
+private val HomeDockBottomGap = 0.dp
 internal val HomeDockClearance = HomeDockHeight + HomeDockBottomGap + 10.dp
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -53,12 +55,11 @@ internal fun EmptyHome(
                 if (name.isEmpty()) stringResource(R.string.home_welcome)
                 else stringResource(R.string.home_greeting_name, name),
                 Modifier.semantics { heading() }.testTag("home-greeting"),
-                style = MaterialTheme.typography.headlineSmall.copy(
+                style = MaterialTheme.typography.titleLarge.copy(
                     fontWeight = FontWeight.Normal, textDirection = TextDirection.Content,
                 ),
                 textAlign = TextAlign.Center,
             )
-            Spacer(Modifier.height(4.dp))
             Text(
                 stringResource(R.string.home_prompt),
                 Modifier.testTag("home-prompt"),
@@ -73,7 +74,8 @@ internal fun EmptyHome(
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                 verticalArrangement = Arrangement.Center,
             ) {
-                TextButton(onClick = onMode, modifier = Modifier.heightIn(min = NiteChrome.actionTarget)) {
+                TextButton(onClick = onMode, modifier = Modifier.heightIn(min = NiteChrome.actionTarget),
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)) {
                     Icon(NiteIcons.Tune, "Choose mode", Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(state.model?.name ?: state.preferences.mode.name, textAlign = TextAlign.Center)
@@ -83,6 +85,7 @@ internal fun EmptyHome(
                     TextButton(
                         onClick = { go(if (installed) Destination.Installed else Destination.Models) },
                         modifier = Modifier.heightIn(min = NiteChrome.actionTarget),
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
                     ) {
                         Text(stringResource(if (installed) R.string.home_activate_model else R.string.home_get_model))
                     }
@@ -106,7 +109,7 @@ internal fun HomeDock(
     ) {
         HomeDockItem(Destination.Chat, current, R.string.home_tab, NiteIcons.Home, onDestination, Modifier.weight(1f))
         HomeDockItem(Destination.Models, current, R.string.home_models_tab, NiteIcons.Memory, onDestination, Modifier.weight(1f))
-        HomeDockItem(Destination.Settings, current, R.string.home_more_tab, NiteIcons.MoreHorizontal, onDestination, Modifier.weight(1f))
+        HomeDockItem(Destination.Settings, current, R.string.home_more_tab, NiteIcons.Apps, onDestination, Modifier.weight(1f))
     }
 }
 
@@ -121,21 +124,20 @@ private fun HomeDockItem(
 ) {
     val selected = current == destination
     val colors = MaterialTheme.colorScheme
-    val ink = if (selected) colors.onSurface else colors.onSurfaceVariant
+    val name = stringResource(label)
+    // Icon-only tab with a 70x46 dp pill behind the selected icon, as measured on the reference device.
     Box(
         modifier.heightIn(min = HomeDockHeight).clip(NiteChrome.capsule)
-            .selectable(selected = selected, role = Role.Tab, onClick = { onDestination(destination) }),
+            .selectable(selected = selected, role = Role.Tab, onClick = { onDestination(destination) })
+            .semantics { contentDescription = name },
         contentAlignment = Alignment.Center,
     ) {
-        Column(
-            Modifier.widthIn(min = 72.dp).heightIn(min = HomeDockHeight).clip(NiteChrome.capsule)
-                .background(if (selected) colors.surfaceContainer else Color.Transparent)
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
+        Box(
+            Modifier.size(70.dp, 46.dp).clip(NiteChrome.capsule)
+                .background(if (selected) selectedChrome() else Color.Transparent),
+            contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, null, Modifier.size(NiteChrome.actionIcon), tint = ink)
-            Text(stringResource(label), color = ink, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center)
+            Icon(icon, null, Modifier.size(24.dp), tint = if (selected) colors.onSurface else colors.onSurfaceVariant)
         }
     }
 }

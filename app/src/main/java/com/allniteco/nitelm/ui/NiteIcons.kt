@@ -15,29 +15,31 @@ internal object NiteIcons {
             addPath(
                 pathData = PathParser().parsePathString(path).toNodes(),
                 stroke = SolidColor(Color.Black),
-                strokeLineWidth = 1.8f,
+                strokeLineWidth = 2f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round,
             )
         }.build()
 
-    val Menu by lazy { line("Menu", "M4 7H20 M4 12H16 M4 17H20") }
+    val Menu by lazy { line("Menu", "M4 9H20 M4 15H14") }
     val ArrowBack by lazy { line("ArrowBack", "M20 12H4 M11 5L4 12L11 19", mirror = true) }
     val Send by lazy { line("Send", "M12 20V4 M5 11L12 4L19 11") }
     val Edit by lazy { line("Edit", "M4 16V20H8L20 8L16 4Z M13 7L17 11") }
     val Home by lazy { line("Home", "M3 11L12 4L21 11 M5 10V20H10V15H14V20H19V10") }
+    val Apps by lazy { line("Apps", "M10.5 7.5A3 3 0 1 1 4.5 7.5A3 3 0 1 1 10.5 7.5 M19.5 7.5A3 3 0 1 1 13.5 7.5A3 3 0 1 1 19.5 7.5 M10.5 16.5A3 3 0 1 1 4.5 16.5A3 3 0 1 1 10.5 16.5 M19.5 16.5A3 3 0 1 1 13.5 16.5A3 3 0 1 1 19.5 16.5") }
     val MoreHorizontal by lazy { line("MoreHorizontal", "M5 12H5.1 M12 12H12.1 M19 12H19.1") }
     val MoreVert by lazy { line("MoreVert", "M12 5H12.1 M12 12H12.1 M12 19H12.1") }
     val Add by lazy { line("Add", "M5 12H19 M12 5V19") }
     val Close by lazy { line("Close", "M6 6L18 18 M18 6L6 18") }
     val Stop by lazy { line("Stop", "M6 6H18V18H6Z") }
-    val Search by lazy { line("Search", "M4 6H20 M4 12H16 M4 18H11 M18 18H20") }
+    val Search by lazy { line("Search", "M18 11A7 7 0 1 1 4 11A7 7 0 1 1 18 11 M16 16L21 21") }
     val CheckCircle by lazy { line("CheckCircle", "M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12 M7 12L10.5 15.5L17 9") }
-    val ChevronRight by lazy { line("ChevronRight", "M9 5L16 12L9 19", mirror = true) }
+    val ChevronRight by lazy { line("ChevronRight", "M9 6L15 12L9 18", mirror = true) }
     val ExpandMore by lazy { line("ExpandMore", "M5 9L12 16L19 9") }
     val ArrowDownward by lazy { line("ArrowDownward", "M12 4V20 M5 13L12 20L19 13") }
     val AttachFile by lazy { line("AttachFile", "M8 13L14 7A2 2 0 0 1 17 10L9 18A4 4 0 0 1 3 12L13 2A5 5 0 0 1 20 9L10 19") }
     val ChatBubbleOutline by lazy { line("ChatBubbleOutline", "M7 18L3 21V7Q3 4 6 4H18Q21 4 21 7V15Q21 18 18 18Z") }
+    val Chats by lazy { line("Chats", "M8 14H5L2 17V5Q2 3 4 3H14Q16 3 16 5V7 M10 7H20Q22 7 22 9V21L18.5 18H10Q8 18 8 16V9Q8 7 10 7Z") }
     val AccountTree by lazy { line("AccountTree", "M9 3H15V9H9Z M4 15H9V21H4Z M15 15H20V21H15Z M12 9V12 M6.5 15V12H17.5V15") }
     val BatteryStd by lazy { line("BatteryStd", "M3 7H19V17H3Z M22 10V14 M6 10V14 M9 10V14") }
     val Bolt by lazy { line("Bolt", "M13 2L5 13H11L11 22L19 11H13Z") }
