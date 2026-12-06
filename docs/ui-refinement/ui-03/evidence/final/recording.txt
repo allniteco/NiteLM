@@ -1,0 +1,1 @@
+13 original sequential ADB captures at 1.65 samples/sec. Encoded at the measured cadence and at half cadence. The status area is masked. These clips show interaction states; they do not resolve native high-frame-rate transitions.

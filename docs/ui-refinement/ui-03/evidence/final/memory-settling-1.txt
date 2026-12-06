@@ -1,0 +1,35 @@
+Settled fresh home
+Java Heap:    12672                          30440
+Native Heap:    24316                          26292
+Graphics:    23244                          23244
+TOTAL PSS:   129875            TOTAL RSS:   267424       TOTAL SWAP PSS:     7267
+
+History after transition
+Java Heap:    14544                          40076
+Native Heap:    32352                          34336
+Graphics:    34880                          34880
+TOTAL PSS:   154612            TOTAL RSS:   292352       TOTAL SWAP PSS:    14521
+
+History plus 1s additional wait
+Java Heap:    10708                          36240
+Native Heap:    28200                          30184
+Graphics:    28668                          28668
+TOTAL PSS:   140415            TOTAL RSS:   273056       TOTAL SWAP PSS:    19217
+
+History plus 2s additional wait
+Java Heap:    10656                          36188
+Native Heap:    26944                          28928
+Graphics:    28668                          28668
+TOTAL PSS:   140003            TOTAL RSS:   269244       TOTAL SWAP PSS:    22577
+
+History plus 3s additional wait
+Java Heap:    10652                          36184
+Native Heap:    23844                          25828
+Graphics:    28668                          28668
+TOTAL PSS:   139641            TOTAL RSS:   265796       TOTAL SWAP PSS:    25679
+
+Home after history return and 3s wait
+Java Heap:    12616                          38152
+Native Heap:    19828                          21808
+Graphics:    40080                          40080
+TOTAL PSS:   154142            TOTAL RSS:   276380       TOTAL SWAP PSS:    30228

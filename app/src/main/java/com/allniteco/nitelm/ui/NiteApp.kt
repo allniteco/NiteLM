@@ -49,6 +49,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -122,6 +123,18 @@ fun NiteApp(
         routeName = backStack.lastOrNull() ?: Destination.Chat.name
         backStack = ArrayList(backStack.dropLast(1))
     }
+    fun switchHomeDestination(destination: Destination) {
+        if (destination == route) return
+        when {
+            route == Destination.Chat -> go(destination)
+            destination == Destination.Chat -> back()
+            else -> {
+                dismissComposer()
+                forward = destination == Destination.Settings
+                routeName = destination.name
+            }
+        }
+    }
     fun openChat(id: String?) {
         val current = vm.state.value
         if (current.generating && current.activeId != id) {
@@ -176,7 +189,17 @@ fun NiteApp(
 
     NiteTheme(state.preferences) {
         val colors = MaterialTheme.colorScheme
-        val showEmptyHome = state.ready && route == Destination.Chat && state.active?.messages.isNullOrEmpty()
+        val emptyChat = state.ready && state.active?.messages.isNullOrEmpty()
+        val showEmptyHome = emptyChat && route == Destination.Chat
+        val showDock = showEmptyHome || (emptyChat &&
+            (route == Destination.Models || route == Destination.Settings) &&
+            backStack.singleOrNull() == Destination.Chat.name)
+        val dockBottom = WindowInsets.navigationBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Bottom)
+        val safeBottom = WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)
+        val safeSides = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
+        val composerBottom = if (showEmptyHome) {
+            safeBottom.union(dockBottom.add(WindowInsets(bottom = HomeDockClearance)))
+        } else safeBottom
         val haze = remember { HazeState() }
         val canBlur = rememberBackdropBlur()
         val canBlurDrawer = canBlur && LocalConfiguration.current.screenWidthDp.dp > NiteChrome.drawerMaxWidth
@@ -213,12 +236,12 @@ fun NiteApp(
                         scaleX = 1f - .015f * progress
                         scaleY = scaleX
                     }
-                    .then(if (canBlurDrawer && drawerVisible) Modifier.hazeSource(drawerBackdrop) else Modifier)
-                    .then(if (showEmptyHome && launchReleased) Modifier.emptyHomeSurface(colors.surfaceContainerLowest) else Modifier)) {
+                    .then(if (canBlurDrawer && drawerVisible) Modifier.hazeSource(drawerBackdrop) else Modifier)) {
                     Box(
                         Modifier.fillMaxSize()
                             .then(if (canBlur && !showEmptyHome) Modifier.hazeSource(haze) else Modifier)
-                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)),
+                            .windowInsetsPadding(if (showEmptyHome) safeSides else safeSides.union(safeBottom))
+                            .padding(bottom = if (showDock && !showEmptyHome && !imeVisible) HomeDockClearance else 0.dp),
                         contentAlignment = Alignment.TopCenter,
                     ) {
                         transition.AnimatedContent(
@@ -243,8 +266,23 @@ fun NiteApp(
                                     if (!state.ready) {
                                         CircularProgressIndicator(Modifier.align(Alignment.Center))
                                     } else when (screen) {
-                                        Destination.Chat, Destination.Focus ->
-                                            ChatScreen(state, vm, screen == Destination.Focus, composerHeight, { modeSheet = true }, ::go, draft::setTextAndPlaceCursorAtEnd)
+                                        Destination.Chat -> {
+                                            if (emptyChat) {
+                                                if (launchReleased && !imeVisible) {
+                                                    EmptyHome(
+                                                        state,
+                                                        Modifier.fillMaxSize().windowInsetsPadding(dockBottom)
+                                                            .padding(top = headerHeight, bottom = HomeDockClearance + NiteChrome.actionTarget + 8.dp),
+                                                        onMode = { modeSheet = true },
+                                                        go = ::go,
+                                                    )
+                                                }
+                                            } else {
+                                                ChatScreen(state, vm, false, composerHeight, { modeSheet = true }, ::go, draft::setTextAndPlaceCursorAtEnd)
+                                            }
+                                        }
+                                        Destination.Focus ->
+                                            ChatScreen(state, vm, true, composerHeight, { modeSheet = true }, ::go, draft::setTextAndPlaceCursorAtEnd)
                                         Destination.History, Destination.Projects ->
                                             HistoryScreen(state, ::openChat, { go(Destination.Projects) },
                                                 screen == Destination.Projects, ::manage)
@@ -264,7 +302,7 @@ fun NiteApp(
                         }
                     }
                     val activeChat = state.active
-                    val canManage = conversation && activeChat != null
+                    val canManage = conversation && activeChat != null && !showEmptyHome
                     Box(
                         Modifier.fillMaxWidth().align(Alignment.TopCenter)
                             .then(if (showEmptyHome) Modifier else Modifier.frostedTop(haze, colors.background, canBlur)),
@@ -289,7 +327,7 @@ fun NiteApp(
                                 }
                             }
                             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                                Surface(
+                                if (!showEmptyHome) Surface(
                                     shape = NiteChrome.capsule,
                                     color = chromeSurface(),
                                     border = colors.chromeBorder(),
@@ -320,10 +358,11 @@ fun NiteApp(
                         }
                     }
                     if (conversation) {
-                        val margins = rememberComposerPadding(collapsed = NiteChrome.composerMargin, expanded = NiteChrome.composerFocusedMargin)
+                        val margins = if (showEmptyHome) PaddingValues(horizontal = NiteChrome.composerMargin)
+                        else rememberComposerPadding(collapsed = NiteChrome.composerMargin, expanded = NiteChrome.composerFocusedMargin)
                         Box(
                             Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                                .windowInsetsPadding(composerBottom.union(safeSides))
                                 .padding(margins),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -344,14 +383,21 @@ fun NiteApp(
                                     },
                                     state.ready && !state.storageError && state.model != null && !state.modelBusy,
                                     haze.takeIf { canBlur && !showEmptyHome },
+                                    stableGeometry = showEmptyHome,
                                 )
                             }
                         }
                     }
+                    if (showDock && !imeVisible) {
+                        HomeDock(
+                            route, ::switchHomeDestination,
+                            Modifier.align(Alignment.BottomCenter).windowInsetsPadding(dockBottom.union(safeSides)),
+                        )
+                    }
                     SnackbarHost(
                         snack,
                         Modifier.align(Alignment.BottomCenter)
-                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                            .windowInsetsPadding((if (conversation) composerBottom else safeBottom).union(safeSides))
                             .offset { IntOffset(0, -(if (conversation) composerHeight.intValue else 0) - 8.dp.roundToPx()) },
                     )
                 }
@@ -400,6 +446,13 @@ fun NiteApp(
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Heading("Chat tools")
+                if (showEmptyHome) {
+                    Section(stringResource(R.string.home_prompt_starters))
+                    PromptStarters { prompt ->
+                        toolsSheet = false
+                        draft.setTextAndPlaceCursorAtEnd(prompt)
+                    }
+                }
                 RowItem("Import a GGUF model", "Install a model from local storage", NiteIcons.AttachFile,
                     onClick = { toolsSheet = false; go(Destination.Import) })
                 RowItem("Choose an intelligence mode", icon = NiteIcons.Tune,
@@ -451,11 +504,13 @@ private fun Composer(
     onSend: () -> Unit,
     ready: Boolean,
     backdrop: HazeState?,
+    stableGeometry: Boolean,
 ) {
     val colors = MaterialTheme.colorScheme
     val contentColor = colors.onSurface
     val surface = chromeSurface()
-    val inputPadding = rememberComposerPadding(collapsed = 56.dp, expanded = 14.dp, expandedBottom = 48.dp)
+    val inputPadding = if (stableGeometry) PaddingValues(horizontal = 56.dp)
+    else rememberComposerPadding(collapsed = 56.dp, expanded = 14.dp, expandedBottom = 48.dp)
     val empty by remember(draft) { derivedStateOf { draft.text.isEmpty() } }
     val canSend by remember(draft) { derivedStateOf { draft.text.isNotBlank() } }
     var focused by remember { mutableStateOf(false) }
@@ -468,7 +523,7 @@ private fun Composer(
         border = colors.chromeBorder(focused),
         color = if (backdrop == null) surface else Color.Transparent,
     ) {
-        Box(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp)) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = if (stableGeometry) 1.dp else 4.dp)) {
             BasicTextField(
                 state = draft,
                 modifier = Modifier.fillMaxWidth().padding(inputPadding)
@@ -505,6 +560,17 @@ private fun Composer(
         }
     }
 }
+@Composable
+private fun PromptStarters(setDraft: (String) -> Unit) {
+    Panel(tiles = true) {
+        RowItem("Plan something", icon = NiteIcons.Checklist, onClick = { setDraft("Help me plan ") })
+        HorizontalDivider()
+        RowItem("Explain a topic", icon = NiteIcons.Lightbulb, onClick = { setDraft("Explain ") })
+        HorizontalDivider()
+        RowItem("Draft an idea", icon = NiteIcons.Edit, onClick = { setDraft("Help me write ") })
+    }
+}
+
 @Composable
 private fun ChatScreen(
     state: UiState,
@@ -592,13 +658,7 @@ private fun ChatScreen(
             if (!focus) modeControl()
             if (state.model == null) modelAction()
             Spacer(Modifier.height(8.dp))
-            Panel(tiles = true) {
-                RowItem("Plan something", icon = NiteIcons.Checklist, onClick = { setDraft("Help me plan ") })
-                HorizontalDivider()
-                RowItem("Explain a topic", icon = NiteIcons.Lightbulb, onClick = { setDraft("Explain ") })
-                HorizontalDivider()
-                RowItem("Draft an idea", icon = NiteIcons.Edit, onClick = { setDraft("Help me write ") })
-            }
+            PromptStarters(setDraft)
         }
         return
     }
