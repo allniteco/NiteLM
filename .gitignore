@@ -11,3 +11,5 @@ keystore.properties
 **/.cxx/
 __pycache__/
 *.pyc
+app/release/
+.wrangler/
