@@ -28,7 +28,7 @@ internal object NativeBridge {
     external fun resetCancellation(handle: Long)
     external fun load(handle: Long, path: ByteArray): Boolean
     external fun prepare(handle: Long, messages: Array<ByteArray>, context: Int, limit: Int, threads: Int,
-        temperature: Float, topP: Float, presencePenalty: Float, topK: Int, seed: Int, continuing: Boolean): Int
+        temperature: Float, topP: Float, presencePenalty: Float, topK: Int, seed: Int, continuing: Boolean, thinking: Boolean): Int
     external fun outputLimit(handle: Long): Int
     external fun next(handle: Long): ByteArray?
     external fun end(handle: Long, keepContext: Boolean)
@@ -131,7 +131,11 @@ class NativeEngine(context: Context) : IntelligenceEngine {
             }
             val initialHeat = thermalStatus()
             checkHeat(initialHeat)
-            val budget = hardware(initialHeat).budget(p.context, p.outputTokens, p.threads)
+            // Reasoning is kept short (about half a minute on a phone CPU); if it runs out before it concludes, the
+            // view model asks again without reasoning, and a long answer is carried on as usual.
+            val thinking = request.thinking && !request.continuing && request.mode != Mode.Lite
+            val output = if (thinking) minOf(p.outputTokens, THINKING_TOKENS) else p.outputTokens
+            val budget = hardware(initialHeat).budget(p.context, output, p.threads)
             if (cancelled()) return@withLock
             val start = SystemClock.elapsedRealtime()
             emit(GenerationEvent.Phase(RuntimeState.Preparing))
@@ -156,7 +160,7 @@ class NativeEngine(context: Context) : IntelligenceEngine {
             try {
                 emit(GenerationEvent.Phase(RuntimeState.Evaluating))
                 val promptTokens = NativeBridge.prepare(id, messages, budget.context, budget.output, budget.threads,
-                    p.temperature, p.topP, p.presencePenalty, p.topK, p.seed, request.continuing)
+                    p.temperature, p.topP, p.presencePenalty, p.topK, p.seed, request.continuing, thinking)
                 val evaluated = SystemClock.elapsedRealtime()
                 if (cancelled()) return@withLock
                 emit(GenerationEvent.Phase(RuntimeState.Generating))
@@ -220,6 +224,8 @@ class NativeEngine(context: Context) : IntelligenceEngine {
         }
     }.flowOn(Dispatchers.Default)
 }
+
+private const val THINKING_TOKENS = 384
 
 internal class Utf8Stream {
     private val decoder = Charsets.UTF_8.newDecoder()

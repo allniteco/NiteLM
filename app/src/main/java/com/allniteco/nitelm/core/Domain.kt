@@ -57,7 +57,7 @@ sealed interface GenerationEvent {
     data object OutputLimit : GenerationEvent
     data object Completed : GenerationEvent
 }
-data class GenerationRequest(val prompt: String, val mode: Mode, val conversation: List<Message>, val configuration: Preferences = Preferences(), val continuing: Boolean = false)
+data class GenerationRequest(val prompt: String, val mode: Mode, val conversation: List<Message>, val configuration: Preferences = Preferences(), val continuing: Boolean = false, val thinking: Boolean = false)
 interface IntelligenceEngine {
     val isDemo: Boolean
     fun generate(request: GenerationRequest): Flow<GenerationEvent>

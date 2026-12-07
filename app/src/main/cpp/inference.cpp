@@ -110,12 +110,12 @@ extern "C" JNIEXPORT void JNICALL JNI_METHOD(setThreads)(JNIEnv *, jobject, jlon
 }
 
 extern "C" JNIEXPORT jint JNICALL JNI_METHOD(prepare)(JNIEnv * env, jobject, jlong id, jobjectArray messages,
-    jint context, jint limit, jint threads, jfloat temperature, jfloat topP, jfloat presencePenalty, jint topK, jint seed, jboolean continuing) {
+    jint context, jint limit, jint threads, jfloat temperature, jfloat topP, jfloat presencePenalty, jint topK, jint seed, jboolean continuing, jboolean thinking) {
     auto & s = session(id);
     try {
         common_chat_templates_inputs input;
         input.use_jinja = true;
-        input.enable_thinking = false;
+        input.enable_thinking = thinking && !continuing;
         input.add_generation_prompt = !continuing;
         if (continuing) input.continue_final_message = COMMON_CHAT_CONTINUATION_CONTENT;
         const int count = env->GetArrayLength(messages);

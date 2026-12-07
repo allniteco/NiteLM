@@ -16,10 +16,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.allniteco.nitelm.core.NiteViewModel
 import com.allniteco.nitelm.core.ThemeChoice
+import com.allniteco.nitelm.ui.LaunchArrival
+import com.allniteco.nitelm.ui.LaunchHandoff
+import com.allniteco.nitelm.ui.LocalLaunchHandoff
 import com.allniteco.nitelm.ui.NiteApp
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.geometry.Offset
 
 class MainActivity : ComponentActivity() {
     private val vm: NiteViewModel by viewModels()
+    private val handoff = LaunchHandoff()
+    private var exitStarted = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -27,18 +34,26 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.decorView.isForceDarkAllowed = false
         var launchReleased by mutableStateOf(true)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && savedInstanceState == null) {
+            handoff.awaiting = true
             launchReleased = false
             configureLaunchTransition { launchReleased = true }
         }
         setContent {
             val state by vm.state.collectAsStateWithLifecycle()
             LaunchedEffect(state.ready, state.preferences.theme) { if (state.ready) applyNightMode(state.preferences.theme) }
-            NiteApp(
-                state, vm,
-                legacyLaunch = Build.VERSION.SDK_INT < Build.VERSION_CODES.S && savedInstanceState == null,
-                launchReleased = launchReleased,
-            )
+            CompositionLocalProvider(LocalLaunchHandoff provides handoff) {
+                NiteApp(
+                    state, vm,
+                    legacyLaunch = Build.VERSION.SDK_INT < Build.VERSION_CODES.S && savedInstanceState == null,
+                    launchReleased = launchReleased,
+                )
+            }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        vm.ensureModel()
     }
 
     override fun onStop() {
@@ -64,29 +79,50 @@ class MainActivity : ComponentActivity() {
                 if (!vm.state.value.ready) return false
                 content.viewTreeObserver.removeOnPreDrawListener(this)
                 // Some launches (adb, a few launchers) skip the splash, so its exit callback never runs to show Home.
-                content.postDelayed({ onRelease() }, 2_000)
+                content.postDelayed({
+                    onRelease()
+                    if (!exitStarted) handoff.awaiting = false
+                }, 2_000)
                 return true
             }
         })
         splashScreen.setOnExitAnimationListener { splash ->
+            exitStarted = true
             onRelease()
-            if (vm.state.value.preferences.reducedMotion || !ValueAnimator.areAnimatorsEnabled()) {
+            val icon = splash.iconView
+            if (vm.state.value.preferences.reducedMotion || !ValueAnimator.areAnimatorsEnabled() || icon == null) {
+                handoff.awaiting = false
                 splash.remove()
-            } else {
-                val easing = PathInterpolator(.2f, .65f, .3f, 1f)
-                // Lets the intro finish before fading out, even when the app is ready sooner.
-                val introLeft = (splash.iconAnimationStart?.toEpochMilli() ?: 0L) +
-                    ((splash.iconAnimationDuration?.toMillis() ?: 0L) * (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) ValueAnimator.getDurationScale()
-                    else android.provider.Settings.Global.getFloat(contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f))).toLong() -
-                    System.currentTimeMillis()
-                val wait = introLeft.coerceIn(0L, 3000L)
-                splash.iconView?.animate()?.alpha(0f)?.setStartDelay(wait)
-                    ?.setInterpolator(easing)?.setDuration(165)?.start()
-                splash.animate().alpha(0f).setStartDelay(wait).setDuration(240)
-                    .setInterpolator(easing)
-                    .withEndAction { splash.remove() }
-                    .start()
+                return@setOnExitAnimationListener
             }
+            // Lets the intro finish before handing over, even when the app is ready sooner.
+            val introLeft = (splash.iconAnimationStart?.toEpochMilli() ?: 0L) +
+                ((splash.iconAnimationDuration?.toMillis() ?: 0L) * (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) ValueAnimator.getDurationScale()
+                else android.provider.Settings.Global.getFloat(contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f))).toLong() -
+                System.currentTimeMillis()
+            var gone = false
+            fun fade() {
+                if (gone) return
+                gone = true
+                handoff.awaiting = false
+                handoff.arrival = null
+                val easing = PathInterpolator(.2f, .65f, .3f, 1f)
+                icon.animate().alpha(0f).setInterpolator(easing).setDuration(165).start()
+                splash.animate().alpha(0f).setDuration(240).setInterpolator(easing).withEndAction { splash.remove() }.start()
+            }
+            icon.postDelayed({
+                // The opening bot ends centred in the icon, its body half a viewport unit per PeekBot unit
+                // (tools/splash/gen_splash.py): Home's bot takes over from exactly there.
+                val at = IntArray(2).also(icon::getLocationInWindow)
+                handoff.arrival = LaunchArrival(
+                    Offset(at[0] + icon.width / 2f, at[1] + icon.height / 2f),
+                    icon.width * 96f * 0.5f / 108f,
+                ) {
+                    if (!gone) { gone = true; splash.remove() }
+                }
+                // Home is not on screen (a conversation was open): fade out as before.
+                icon.postDelayed(::fade, 400)
+            }, introLeft.coerceIn(0L, 3000L))
         }
     }
 }

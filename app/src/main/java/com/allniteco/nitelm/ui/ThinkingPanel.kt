@@ -21,90 +21,77 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
-import com.allniteco.nitelm.core.InferenceMetrics
 import com.allniteco.nitelm.core.RuntimeState
+import com.allniteco.nitelm.core.Stage
+import com.allniteco.nitelm.core.Trace
+import com.allniteco.nitelm.core.TraceStep
+import kotlinx.coroutines.delay
 import java.util.Locale
 
-/** One measured stage of producing an answer. Times come from the app's own clock as the engine reports each phase. */
-internal class TraceStep(val state: RuntimeState, val round: Int, val start: Long) {
-    var end by mutableStateOf<Long?>(null)
-}
-
 /**
- * What NiteLM actually did for one answer, in order, with real durations: no invented steps. A long answer that
- * fills its output limit shows each extra round as "Continuing the answer".
- */
-@Stable
-internal class Trace(val messageId: String) {
-    val steps = mutableStateListOf<TraceStep>()
-    val rounds = mutableStateListOf<InferenceMetrics>()
-    val start = SystemClock.elapsedRealtime()
-    var end by mutableStateOf<Long?>(null)
-    var outcome by mutableStateOf<RuntimeState?>(null)
-
-    fun phase(state: RuntimeState) {
-        if (state !in Tracked || steps.lastOrNull()?.state == state) return
-        val now = SystemClock.elapsedRealtime()
-        steps.lastOrNull()?.let { if (it.end == null) it.end = now }
-        val round = steps.count { it.state == RuntimeState.Preparing } + if (state == RuntimeState.Preparing) 1 else 0
-        steps += TraceStep(state, round.coerceAtLeast(1), now)
-        end = null
-        outcome = null
-    }
-
-    fun finish(result: RuntimeState) {
-        val now = SystemClock.elapsedRealtime()
-        steps.lastOrNull()?.let { if (it.end == null) it.end = now }
-        end = now
-        outcome = result
-    }
-
-    private companion object {
-        val Tracked = setOf(RuntimeState.Preparing, RuntimeState.Evaluating, RuntimeState.Generating)
-    }
-}
-
-/**
- * Reference (AnythingLLM's run view), made NiteLM's own: a header with the bot and the live stage in a soft shimmer,
- * over a timeline of the stages so far with their measured times. Once the answer is done it folds into one line that
- * opens again on tap.
+ * Reference (AnythingLLM's run view and ChatGPT's reasoning), made NiteLM's own: the bot beside the live stage and a
+ * running clock; while the model reasons, its actual thoughts stream in a soft window. Once it starts writing the
+ * panel folds away under "Thought for 6.2s" (or "Answered in 2.1s"), and opens on tap to the full timeline with real
+ * durations, token counts and speed. Nothing here is invented: every line comes from the engine.
  */
 @Composable
 internal fun ThinkingPanel(trace: Trace, live: Boolean, reducedMotion: Boolean) {
     val colors = MaterialTheme.colorScheme
-    var open by rememberSaveable(trace.messageId, live) { mutableStateOf(live) }
+    var choice by rememberSaveable(trace.messageId) { mutableStateOf<Boolean?>(null) }
     val active = trace.steps.lastOrNull()
+    // Open on its own while the model reasons; folds once the answer is being written, unless the person chose.
+    val open = choice ?: (live && active?.stage != Stage.Writing)
+    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(live) {
+        while (live) { now = SystemClock.elapsedRealtime(); delay(100) }
+        now = SystemClock.elapsedRealtime()
+    }
+    val thinking = trace.thinkingMs(now)
     val headline = when {
-        live -> active?.let { label(it) } ?: "Getting ready"
+        live -> when (active?.stage) {
+            Stage.Thinking -> "Thinking"
+            Stage.Writing -> "Writing"
+            Stage.Reading -> "Reading your prompt"
+            else -> "Getting ready"
+        } + " · " + seconds(now - trace.start)
         trace.outcome == RuntimeState.Cancelled -> "Stopped after ${duration(trace.start, trace.end)}"
         trace.outcome != null && trace.outcome != RuntimeState.Completed -> "Stopped: ${trace.outcome!!.label}"
+        thinking != null && trace.thought.isNotEmpty() -> "Thought for ${format(thinking)}"
         else -> "Answered in ${duration(trace.start, trace.end)}"
     }
     Column(
@@ -113,7 +100,7 @@ internal fun ThinkingPanel(trace: Trace, live: Boolean, reducedMotion: Boolean) 
         },
     ) {
         Row(
-            Modifier.clickable(role = Role.Button, onClickLabel = if (open) "Hide details" else "Show details") { open = !open }
+            Modifier.clickable(role = Role.Button, onClickLabel = if (open) "Hide details" else "Show details") { choice = !open }
                 .padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -122,7 +109,7 @@ internal fun ThinkingPanel(trace: Trace, live: Boolean, reducedMotion: Boolean) 
                 Modifier.size(22.dp, 20.dp),
                 when {
                     !live -> BotActivity.Idle
-                    active?.state == RuntimeState.Generating -> BotActivity.Generating
+                    active?.stage == Stage.Writing -> BotActivity.Generating
                     else -> BotActivity.Processing
                 },
                 reducedMotion, interactive = false,
@@ -149,10 +136,18 @@ internal fun ThinkingPanel(trace: Trace, live: Boolean, reducedMotion: Boolean) 
                         Column(Modifier.padding(bottom = if (last) 0.dp else 12.dp)) {
                             Text(label(step), style = MaterialTheme.typography.bodyMedium,
                                 color = if (running) colors.onSurface else colors.onSurfaceVariant)
-                            val detail = detail(trace, step)
-                            if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant.copy(alpha = .8f))
+                            if (step.stage == Stage.Thinking && trace.thought.isNotEmpty()) {
+                                Thought(trace.thought, running, colors.onSurfaceVariant)
+                            }
+                            detail(trace, step, now)?.let {
+                                Text(it, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant.copy(alpha = .8f))
+                            }
                         }
                     }
+                }
+                if (!live) summary(trace)?.let {
+                    Text(it, Modifier.padding(start = 24.dp, top = 10.dp), style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant.copy(alpha = .8f))
                 }
             }
         }
@@ -160,31 +155,62 @@ internal fun ThinkingPanel(trace: Trace, live: Boolean, reducedMotion: Boolean) 
     }
 }
 
-private fun label(step: TraceStep) = when (step.state) {
-    RuntimeState.Preparing -> if (step.round > 1) "Continuing the answer" else "Preparing context"
-    RuntimeState.Evaluating -> "Reading your prompt"
-    else -> "Writing the answer"
+/** The model's reasoning. While it runs, the newest lines show in a short window whose top edge fades out. */
+@Composable
+private fun Thought(raw: String, running: Boolean, color: Color) {
+    // The model writes its notes in markdown; shown as plain text, with bullets kept as bullets.
+    val text = remember(raw) {
+        raw.replace("**", "").replace(Regex("""(?m)^\s*[*-]\s+"""), "• ").replace(Regex("""\*(\S[^*\n]*?)\*"""), "$1")
+            .replace(Regex("""(?m)^#+\s*"""), "")
+    }
+    val style = MaterialTheme.typography.bodyMedium.copy(color = color.copy(alpha = .85f))
+    if (!running) {
+        Text(text, Modifier.padding(top = 4.dp, bottom = 4.dp), style = style)
+        return
+    }
+    Box(
+        Modifier.fillMaxWidth().heightIn(max = 132.dp).clipToBounds()
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithContent {
+                drawContent()
+                drawRect(Brush.verticalGradient(0f to Color.Transparent, .35f to Color.Black, endY = size.height),
+                    blendMode = BlendMode.DstIn)
+            },
+        contentAlignment = Alignment.BottomStart,
+    ) {
+        Text(text, Modifier.wrapContentHeight(Alignment.Bottom, unbounded = true).padding(vertical = 4.dp), style = style)
+    }
 }
 
-private fun detail(trace: Trace, step: TraceStep): String? {
-    val end = step.end ?: return null
-    val time = duration(step.start, end)
+private fun label(step: TraceStep) = when (step.stage) {
+    Stage.Preparing -> if (step.round > 1) "Continuing the answer" else "Preparing context"
+    Stage.Reading -> "Reading your prompt"
+    Stage.Thinking -> "Thinking it through"
+    Stage.Writing -> "Writing the answer"
+}
+
+private fun detail(trace: Trace, step: TraceStep, now: Long): String? {
+    val time = duration(step.start, step.end ?: now)
     val metrics = trace.rounds.getOrNull(step.round - 1)
     return when {
-        metrics == null -> time
-        step.state == RuntimeState.Evaluating -> "$time · ${metrics.promptTokens} tokens"
-        step.state == RuntimeState.Generating -> {
-            val writing = (metrics.totalMs - metrics.evaluationMs).coerceAtLeast(1)
-            "$time · ${metrics.generatedTokens} tokens · ${String.format(Locale.getDefault(), "%.1f", metrics.generatedTokens * 1000f / writing)} tokens/s"
-        }
+        step.stage == Stage.Reading && metrics != null -> "$time · ${metrics.promptTokens} tokens"
         else -> time
     }
 }
 
-private fun duration(start: Long, end: Long?): String {
-    val ms = ((end ?: SystemClock.elapsedRealtime()) - start).coerceAtLeast(0)
-    return if (ms < 1000) "${ms}ms" else String.format(Locale.getDefault(), "%.1fs", ms / 1000f)
+/** Totals over every round: what the model produced and how fast, as measured by the engine. */
+private fun summary(trace: Trace): String? {
+    if (trace.rounds.isEmpty()) return null
+    val tokens = trace.rounds.sumOf { it.generatedTokens }
+    val writing = trace.rounds.sumOf { (it.totalMs - it.evaluationMs).coerceAtLeast(0) }.coerceAtLeast(1)
+    return "$tokens tokens · ${String.format(Locale.getDefault(), "%.1f", tokens * 1000f / writing)} tokens/s"
 }
+
+private fun duration(start: Long, end: Long?) = format(((end ?: SystemClock.elapsedRealtime()) - start).coerceAtLeast(0))
+
+private fun format(ms: Long) = if (ms < 1000) "${ms}ms" else String.format(Locale.getDefault(), "%.1fs", ms / 1000f)
+
+private fun seconds(ms: Long) = "${(ms / 1000).coerceAtLeast(0)}s"
 
 /** Text with a soft highlight sweeping across it, for the stage that is still running. */
 @Composable
@@ -195,16 +221,4 @@ private fun Shimmer(text: String, style: TextStyle, color: Color) {
         listOf(color.copy(alpha = .45f), color, color.copy(alpha = .45f)),
         start = Offset(sweep - 150f, 0f), end = Offset(sweep + 150f, 0f),
     )))
-}
-
-/** Keeps [trace] in step with the engine's reported phase and metrics while an answer is being produced. */
-@Composable
-internal fun TrackTrace(trace: Trace?, generating: Boolean, runtime: RuntimeState, metrics: InferenceMetrics?) {
-    LaunchedEffect(trace, generating, runtime) {
-        val t = trace ?: return@LaunchedEffect
-        if (generating) t.phase(runtime) else if (t.end == null && t.steps.isNotEmpty()) t.finish(runtime)
-    }
-    LaunchedEffect(trace, metrics) {
-        if (trace != null && metrics != null && trace.rounds.lastOrNull() !== metrics) trace.rounds += metrics
-    }
 }

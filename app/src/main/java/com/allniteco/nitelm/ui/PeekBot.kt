@@ -31,6 +31,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -46,6 +48,9 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -168,6 +173,13 @@ internal fun PeekBot(
     var asleep by remember { mutableStateOf(false) }
     val lastActive = remember { longArrayOf(System.currentTimeMillis()) }
     var center by remember { mutableStateOf(Offset.Zero) }
+    // Cold start: the opening animation's bot becomes this one (see LaunchHandoff).
+    val handoff = if (interactive && motion) LocalLaunchHandoff.current else null
+    val arriving = remember { handoff?.awaiting == true }
+    val arrive = remember { Animatable(if (arriving) 0f else 1f) }
+    var from by remember { mutableStateOf(Offset.Zero) }
+    var fromScale by remember { mutableFloatStateOf(1f) }
+    var body by remember { mutableStateOf<Pair<Offset, Float>?>(null) }
     val reach = with(LocalDensity.current) { 60.dp.toPx() }
 
     suspend fun blinkOnce(slow: Boolean = false) {
@@ -226,8 +238,25 @@ internal fun PeekBot(
 
     if (motion) {
         LaunchedEffect(Unit) {
+            if (arriving) { appear.snapTo(1f); return@LaunchedEffect }
             appear.animateTo(1f, spring(.7f, 120f))
             if (interactive) react(Happy, 1400, jump = true)
+        }
+        // Runs once: keyed on the layout it restarted on every relayout while Home settled, and never let go of the splash.
+        if (arriving && handoff != null) LaunchedEffect(Unit) {
+            val arrival = snapshotFlow { handoff.arrival }.filterNotNull().first()
+            val (mine, width) = snapshotFlow { body }.filterNotNull().first()
+            // Draw exactly over the opening bot for one frame, let the opening screen go, then glide home.
+            from = arrival.center - mine
+            fromScale = arrival.width / width
+            arrive.snapTo(0f)
+            withFrameNanos { }
+            withFrameNanos { }
+            arrival.shown()
+            handoff.awaiting = false
+            handoff.arrival = null
+            launch { delay(380); react(Happy, 1400, jump = true) }
+            arrive.animateTo(1f, spring(.8f, 160f))
         }
         LaunchedEffect(Unit) {
             while (true) {
@@ -314,8 +343,25 @@ internal fun PeekBot(
 
     Canvas(
         modifier.clearAndSetSemantics { }
-            .graphicsLayer { alpha = appear.value }
-            .onGloballyPositioned { center = it.positionInRoot() + Offset(it.size.width / 2f, it.size.height / 2f) }
+            .graphicsLayer {
+                // Hidden under the opening screen until it hands over; then it starts where the opening bot ended.
+                alpha = if (arriving && handoff?.awaiting == true && handoff.arrival == null) 0f else appear.value
+                val a = arrive.value
+                if (a < 1f) {
+                    val u = min(size.width / 180f, size.height / 160f)
+                    transformOrigin = TransformOrigin((size.width / 2) / size.width, ((size.height - 160f * u) / 2 + 82.25f * u) / size.height)
+                    scaleX = fromScale + (1f - fromScale) * a
+                    scaleY = scaleX
+                    translationX = from.x * (1f - a)
+                    translationY = from.y * (1f - a)
+                }
+            }
+            .onGloballyPositioned {
+                center = it.positionInRoot() + Offset(it.size.width / 2f, it.size.height / 2f)
+                val u = min(it.size.width / 180f, it.size.height / 160f)
+                // The body's bounding-box centre and width, in window pixels: what the opening animation lines up with.
+                body = it.positionInWindow() + Offset(it.size.width / 2f, (it.size.height - 160f * u) / 2 + 82.25f * u) to 96f * u
+            }
             .then(if (!alive) Modifier else Modifier.pointerInput(Unit) {
                 detectTapGestures {
                     wake()

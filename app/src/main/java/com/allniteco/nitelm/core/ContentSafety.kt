@@ -96,6 +96,9 @@ internal class ResponseReview(private val prefix: String = "") {
         pending.append(delta)
     }
 
+    val text: CharSequence get() = pending
+    val isEmpty get() = pending.isBlank()
+
     fun finish(): String {
         if (pending.isEmpty()) return ""
         if (!ContentSafety.allows(prefix + pending)) throw ContentWithheld()
@@ -104,3 +107,14 @@ internal class ResponseReview(private val prefix: String = "") {
 }
 
 internal class ContentWithheld : RuntimeException()
+
+/**
+ * The part of [text] that can be shown while it is still being written: whole words only, and only when everything
+ * so far (after [prefix]) passes review. Null means the text so far fails review and nothing more may be shown.
+ */
+internal fun reviewedSoFar(prefix: String, text: CharSequence): String? {
+    val cut = (text.length - 1 downTo 0).firstOrNull { text[it].isWhitespace() }?.plus(1) ?: 0
+    val head = text.substring(0, cut)
+    if (head.isBlank()) return ""
+    return head.takeIf { ContentSafety.allows(prefix + head) }
+}

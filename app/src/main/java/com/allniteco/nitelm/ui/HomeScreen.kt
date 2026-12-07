@@ -123,7 +123,10 @@ internal fun EmptyHome(
                     Spacer(Modifier.width(6.dp))
                     Text(state.model?.name ?: state.preferences.mode.name, textAlign = TextAlign.Center)
                 }
-                if (state.model == null) {
+                // The remembered model loads by itself; its progress shows here instead of a button.
+                if (state.model == null && state.modelBusy) Text(state.runtime.label,
+                    Modifier.heightIn(min = NiteChrome.actionTarget).wrapContentHeight(), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                else if (state.model == null) {
                     val installed = state.models.isNotEmpty()
                     TextButton(
                         onClick = { go(if (installed) Destination.Installed else Destination.Models) },

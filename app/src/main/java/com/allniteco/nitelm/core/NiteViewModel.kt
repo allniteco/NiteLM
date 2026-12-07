@@ -20,8 +20,14 @@ data class UiState(val ready: Boolean = false, val conversations: List<Conversat
     val selection: ModelSelection? = null, val copiedBytes: Long = 0,
     val runtime: RuntimeState = RuntimeState.NoModel, val modelBusy: Boolean = false,
     val metrics: InferenceMetrics? = null, val loadMs: Long? = null,
-    val streamingId: String? = null, val saveFailed: Boolean = false) {
+    val streamingId: String? = null, val saveFailed: Boolean = false,
+    /** The model last activated by the person; it is loaded again by itself whenever none is loaded. */
+    val rememberedModel: String? = null, val thinking: Boolean = true) {
     val active get() = conversations.firstOrNull { it.id == activeId }
+    /** A message can be sent now: the remembered model is loaded first if it is not already. */
+    val canSend get() = ready && !storageError && !generating &&
+        ((model != null && !modelBusy) || (model == null && models.any { it.sha256 == rememberedModel } &&
+            (!modelBusy || runtime == RuntimeState.Loading)))
 }
 class NiteViewModel(app: Application) : AndroidViewModel(app) {
     private val store = LocalStore(app)
@@ -52,7 +58,15 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
     val streamingPreview = preview.asStateFlow()
     val state = mutable.asStateFlow()
     private val writes = Channel<Snapshot>(Channel.CONFLATED)
+    // Kept apart from the conversation file: a tiny settings file that survives restarts and app updates.
+    private val runtimePrefs = app.getSharedPreferences("nitelm-runtime", android.content.Context.MODE_PRIVATE)
+    /** Each answer's stages and reasoning, kept for this session by message id. */
+    val traces = androidx.compose.runtime.mutableStateMapOf<String, Trace>()
+    /** A message sent while the remembered model was still loading; it runs as soon as the model is ready. */
+    private var pendingGeneration: Pair<Conversation, String>? = null
     init {
+        mutable.update { it.copy(rememberedModel = runtimePrefs.getString(LAST_MODEL, null),
+            thinking = runtimePrefs.getBoolean(THINKING, true)) }
         app.registerComponentCallbacks(memoryListener)
         if (Build.VERSION.SDK_INT >= 29 && thermalListener != null)
             power.addThermalStatusListener(mainExecutor, thermalListener)
@@ -75,6 +89,13 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
                 else state.copy(ready = true, storageError = true, models = installed, runtime = runtime,
                     notice = "Saved data could not be read. Writes are disabled to protect it.")
             }
+            ensureModel()
+        }
+        viewModelScope.launch {
+            // Keeps the process in the foreground while an answer or a model load is under way, so leaving the app
+            // never cuts it off.
+            mutable.map { it.generating || (it.modelBusy && it.runtime == RuntimeState.Loading) }
+                .distinctUntilChanged().collect { GenerationService.keep(app, it) }
         }
         viewModelScope.launch {
             download.filter { it.phase == DownloadPhase.Completed }.collect {
@@ -194,8 +215,22 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
             engine.unload()
             mutable.update { it.copy(runtime = RuntimeState.Cancelled) }
         } else {
-            mutable.update { it.copy(model = model, runtime = RuntimeState.Ready, loadMs = SystemClock.elapsedRealtime() - start) }
+            withContext(Dispatchers.IO) { runtimePrefs.edit().putString(LAST_MODEL, model.sha256).commit() }
+            mutable.update { it.copy(model = model, runtime = RuntimeState.Ready, loadMs = SystemClock.elapsedRealtime() - start,
+                rememberedModel = model.sha256) }
         }
+    }
+
+    /** Loads the model the person last activated whenever none is loaded, so it never has to be activated twice. */
+    fun ensureModel() {
+        val s = mutable.value
+        if (!s.ready || s.model != null || s.modelBusy || s.generating) return
+        s.models.firstOrNull { it.sha256 == s.rememberedModel }?.let(::activate)
+    }
+
+    fun setThinking(on: Boolean) {
+        runtimePrefs.edit().putBoolean(THINKING, on).apply()
+        mutable.update { it.copy(thinking = on) }
     }
 
     fun unload() = modelOperation(RuntimeState.Unloading) {
@@ -205,9 +240,12 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
 
     fun remove(model: LocalModel) = modelOperation(RuntimeState.Unloading) {
         if (mutable.value.model == model) unloadCurrent()
-        withContext(Dispatchers.IO) { models.remove(model) }
+        withContext(Dispatchers.IO) {
+            models.remove(model)
+            if (runtimePrefs.getString(LAST_MODEL, null) == model.sha256) runtimePrefs.edit().remove(LAST_MODEL).commit()
+        }
         mutable.update {
-            val updated = it.copy(models = it.models - model)
+            val updated = it.copy(models = it.models - model, rememberedModel = it.rememberedModel.takeUnless { m -> m == model.sha256 })
             updated.copy(runtime = restingState(updated))
         }
     }
@@ -254,6 +292,11 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
                 importJob = null
                 mutable.update { it.copy(modelBusy = false) }
                 settleResources()
+                if (phase == RuntimeState.Loading) pendingGeneration?.let { (conversation, prompt) ->
+                    pendingGeneration = null
+                    if (mutable.value.model != null) runGeneration(conversation, prompt)
+                    else notice("The model could not be loaded. Your message is saved; send it again once a model is active.")
+                }
             }
         }
     }
@@ -268,8 +311,10 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun onBackgrounded() {
-        stop()
-        cancelModelOperation()
+        val s = mutable.value
+        // An answer or a model load carries on in the background (GenerationService keeps the process up), so
+        // leaving for recents and coming back never cuts it off. Only an idle context is released.
+        if (s.generating || s.modelBusy) return
         viewModelScope.launch { engine.releaseContext() }
     }
 
@@ -309,7 +354,7 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
     fun send(raw: String): Boolean {
         val prompt = raw.trim()
         val s = mutable.value
-        if (prompt.isEmpty() || !s.ready || s.generating || s.modelBusy || s.storageError || s.model == null) return false
+        if (prompt.isEmpty() || !s.canSend || pendingGeneration != null) return false
         if (prompt.length > 64_000) {
             notice("Shorten the message before sending")
             return false
@@ -318,7 +363,10 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         if (!allowsGeneration(c, prompt, s.preferences)) return false
         mutable.update { it.copy(conversations = it.conversations.filterNot { old -> old.id == c.id } + c, activeId = c.id) }
         save()
-        runGeneration(c, prompt)
+        if (s.model == null) {
+            pendingGeneration = c to prompt
+            ensureModel()
+        } else runGeneration(c, prompt)
         return true
     }
 
@@ -351,12 +399,15 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         return true
     }
 
-    private fun runGeneration(c: Conversation, prompt: String, replace: Boolean = false, continuing: Boolean = false, round: Int = 0) {
+    private fun runGeneration(c: Conversation, prompt: String, replace: Boolean = false, continuing: Boolean = false,
+        round: Int = 0, think: Boolean = mutable.value.thinking && !continuing && mutable.value.preferences.mode != Mode.Lite,
+        messageId: String? = null) {
         val p = mutable.value.preferences
         if ((replace || continuing) && !allowsGeneration(c, prompt, p)) {
             if (round > 0) {
                 mutable.update { it.copy(generating = false, runtime = RuntimeState.Completed, streamingId = null) }
                 preview.value = ""
+                messageId?.let { traces[it] }?.finish(RuntimeState.Completed)
                 settleResources()
             }
             return
@@ -367,18 +418,23 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         val existing = c.messages.lastOrNull()?.takeIf { continuing && !it.user }
         val response = StringBuilder(existing?.text.orEmpty())
         val initialLength = response.length
-        val message = existing ?: Message(user = false, text = "")
+        val prefix = response.toString()
+        val message = existing ?: if (messageId != null) Message(messageId, false, "") else Message(user = false, text = "")
+        val trace = traces[message.id]?.takeIf { round > 0 } ?: Trace(message.id).also { traces[message.id] = it }
+        trace.round++
         mutable.update { it.copy(generating = true, runtime = RuntimeState.Preparing, metrics = null, streamingId = message.id) }
-        preview.value = response.toString()
+        preview.value = prefix
         viewModelScope.launch {
             var result = RuntimeState.Completed
             var completed = false
             var hitLimit = false
-            val review = ResponseReview(response.toString())
-            fun persist(incomplete: Boolean) {
-                if (response.length <= initialLength || (replace && !completed)) return
-                val text = response.toString()
-                if (text.isBlank()) return
+            var withheld = false
+            var shown = ""
+            var lastPartial = SystemClock.elapsedRealtime()
+            val review = ResponseReview(prefix)
+            val split = ThoughtSplitter(think)
+            fun persist(text: String, incomplete: Boolean) {
+                if (text.length <= initialLength || text.isBlank()) return
                 modify(c.id) { current ->
                     val messages = when {
                         replace -> c.messages
@@ -390,31 +446,84 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             try {
-                engine.generate(GenerationRequest(prompt, p.mode, c.messages, p, continuing))
-                    .transform { event ->
-                        if (event is GenerationEvent.Delta) review.append(event.text)
-                        else emit(event)
+                var lastReveal = 0L
+                engine.generate(GenerationRequest(prompt, p.mode, c.messages, p, continuing, think))
+                    .transform<GenerationEvent, Any> { event ->
+                        if (event !is GenerationEvent.Delta) { emit(event); return@transform }
+                        val answer = split.feed(event.text)
+                        if (answer.isNotEmpty()) review.append(answer)
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastReveal >= 90) {
+                            lastReveal = now
+                            // Only text that has passed review is ever shown, word by word as it arrives.
+                            val thought = reviewedSoFar("", split.thought) ?: throw ContentWithheld()
+                            val text = reviewedSoFar(prefix, review.text) ?: throw ContentWithheld()
+                            emit(Shown(thought, text, !split.inThought))
+                        }
                     }.flowOn(Dispatchers.Default).collect { event ->
                     when (event) {
-                        is GenerationEvent.Delta -> error("Unreviewed generation event")
-                        is GenerationEvent.Phase -> if (!cancelRequested) mutable.update { it.copy(runtime = event.state) }
-                        is GenerationEvent.Metrics -> mutable.update { it.copy(metrics = event.value) }
+                        is Shown -> {
+                            if (think) trace.thought = event.thought.trim()
+                            if (event.answering && trace.steps.lastOrNull()?.stage == Stage.Thinking) trace.stage(Stage.Writing)
+                            if (event.answer.length > shown.length || !event.answer.startsWith(shown)) {
+                                shown = event.answer
+                                trace.written = shown.length
+                                preview.value = prefix + shown
+                                val now = SystemClock.elapsedRealtime()
+                                // Saved as it goes, so even a killed process keeps the answer so far (with Continue).
+                                if (!replace && now - lastPartial >= 2_500) {
+                                    lastPartial = now
+                                    persist(prefix + shown, incomplete = true)
+                                }
+                            }
+                        }
+                        is GenerationEvent.Phase -> {
+                            if (!cancelRequested) mutable.update { it.copy(runtime = event.state) }
+                            when (event.state) {
+                                RuntimeState.Preparing -> trace.stage(Stage.Preparing)
+                                RuntimeState.Evaluating -> trace.stage(Stage.Reading)
+                                RuntimeState.Generating -> trace.stage(if (think) Stage.Thinking else Stage.Writing)
+                                else -> Unit
+                            }
+                        }
+                        is GenerationEvent.Metrics -> {
+                            mutable.update { it.copy(metrics = event.value) }
+                            trace.rounds += event.value
+                        }
                         GenerationEvent.OutputLimit -> hitLimit = true
                         GenerationEvent.Completed -> completed = true
-                        GenerationEvent.Started -> Unit
+                        else -> Unit
                     }
                 }
+                val tail = split.finish()
+                if (tail.isNotEmpty()) review.append(tail)
+                if (think && !split.closed && !split.opened && completed && !hitLimit && review.isEmpty) {
+                    // No reasoning block at all: the model answered directly, so what looked like thought is the answer.
+                    review.append(split.thought.toString().trim())
+                    split.thought.clear()
+                }
+                val thought = split.thought.toString().trim()
+                // A no-think retry after the budget ran out keeps the reasoning of the round before it.
+                if (think) trace.thought = if (ContentSafety.allows(thought)) thought else ""
                 if (completed && !cancelRequested) {
                     val approved = withContext(Dispatchers.Default) { review.finish() }
                     if (!cancelRequested) response.append(approved)
                 }
-                if (response.length == initialLength && !cancelRequested) {
+                if (response.length == initialLength && !cancelRequested && !(think && !split.closed)) {
                     notice("The model returned no additional text. Try rephrasing or regenerating.")
                 }
             } catch (_: ContentWithheld) {
                 completed = false
+                withheld = true
                 engine.cancel()
+                trace.thought = ""
                 notice(ContentSafety.refusal)
+                // Take back anything already saved from this answer.
+                if (!replace) modify(c.id) { current ->
+                    current.copy(messages = current.messages.mapNotNull { m ->
+                        if (m.id != message.id) m else existing
+                    })
+                }
             } catch (e: CancellationException) {
                 result = RuntimeState.Cancelled
                 throw e
@@ -428,17 +537,25 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
             } finally {
                 if (cancelRequested) result = RuntimeState.Cancelled
                 if (result == RuntimeState.Cancelled) completed = false
-                persist(incomplete = !completed || hitLimit)
-                // A reply that fills its output limit carries on by itself until the model ends it, as one answer.
-                // shortcut: stops after MAX_AUTO_ROUNDS so a looping model can't run forever; the Continue action remains.
+                // A stopped or interrupted answer keeps what was already shown, and can be continued.
+                if (!completed && !withheld && response.length == initialLength) response.append(shown)
+                if (!withheld && !(replace && !completed)) persist(response.toString(), incomplete = !completed || hitLimit)
                 val next = mutable.value.conversations.firstOrNull { it.id == c.id }
-                if (result == RuntimeState.Completed && completed && hitLimit && !cancelRequested &&
-                    round < MAX_AUTO_ROUNDS && next?.messages?.lastOrNull()?.incomplete == true) {
-                    runGeneration(next, prompt, continuing = true, round = round + 1)
-                } else {
-                    mutable.update { it.copy(generating = false, runtime = result, streamingId = null) }
-                    preview.value = ""
-                    settleResources()
+                val ok = result == RuntimeState.Completed && completed && !cancelRequested && !withheld
+                when {
+                    // The model used its whole budget thinking: answer now, without reasoning.
+                    ok && think && !split.closed && response.length == initialLength && round < MAX_AUTO_ROUNDS ->
+                        runGeneration(c, prompt, replace, continuing = false, round = round + 1, think = false, messageId = message.id)
+                    // A reply that fills its output limit carries on by itself until the model ends it, as one answer.
+                    // shortcut: stops after MAX_AUTO_ROUNDS so a looping model can't run forever; the Continue action remains.
+                    ok && hitLimit && round < MAX_AUTO_ROUNDS && next?.messages?.lastOrNull()?.incomplete == true ->
+                        runGeneration(next, prompt, continuing = true, round = round + 1)
+                    else -> {
+                        mutable.update { it.copy(generating = false, runtime = result, streamingId = null) }
+                        preview.value = ""
+                        trace.finish(result)
+                        settleResources()
+                    }
                 }
             }
         }
@@ -460,3 +577,8 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
 }
 
 private const val MAX_AUTO_ROUNDS = 12
+private const val LAST_MODEL = "lastModel"
+private const val THINKING = "thinking"
+
+/** Reviewed text that may be shown while the answer is still being written. */
+private class Shown(val thought: String, val answer: String, val answering: Boolean)

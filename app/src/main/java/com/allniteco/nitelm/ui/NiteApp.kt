@@ -41,7 +41,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import kotlin.math.abs
-import kotlin.math.roundToInt
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.geometry.Offset
@@ -130,38 +129,19 @@ fun NiteApp(
     val density = LocalDensity.current
     val imeTarget = WindowInsets.imeAnimationTarget
     val keyboardUp by remember(imeTarget, density) { derivedStateOf { imeTarget.getBottom(density) > 0 } }
-    // Reference: the composer's position rides on the real keyboard, but its shape (two rows, margins, hint)
-    // follows the keyboard only on the way up; on hide it collapses on its own fast spring from the first frame.
-    val keyboardHide = remember { Animatable(0f) }
+    // The composer's position and its shape (two rows, margins, hint) both ride on the real keyboard, both ways:
+    // a separate hide spring collapsed it to one row while the keyboard was still on screen.
     var keyboardHeight by remember { mutableIntStateOf(0) }
-    LaunchedEffect(keyboardUp) {
-        // Tracks the keyboard while it is up, so the first hide frame starts from its height instead of a stale 0.
-        if (keyboardUp) {
-            snapshotFlow { ime.getBottom(density) to imeTarget.getBottom(density) }.collect { (current, target) ->
-                keyboardHide.snapTo(current.toFloat())
-                if (target > 0) keyboardHeight = target
-            }
-            return@LaunchedEffect
-        }
-        if (state.preferences.reducedMotion) keyboardHide.snapTo(0f)
-        else keyboardHide.animateTo(0f, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium))
-    }
-    val keyboardInsets = remember(ime) {
-        object : WindowInsets {
-            override fun getLeft(density: Density, layoutDirection: LayoutDirection) = 0
-            override fun getTop(density: Density) = 0
-            override fun getRight(density: Density, layoutDirection: LayoutDirection) = 0
-            override fun getBottom(density: Density) =
-                if (keyboardUp) ime.getBottom(density) else keyboardHide.value.roundToInt()
-        }
+    LaunchedEffect(imeTarget, density) {
+        snapshotFlow { imeTarget.getBottom(density) }.collect { if (it > 0) keyboardHeight = it }
     }
     val imeVisible by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
     // 0 = keyboard down, 1 = fully up. Measured against the remembered keyboard height: the system resets its
-    // animation source to 0 a frame before the hide spring lands, which made the last frame read as fully open.
+    // animation source to 0 a frame before the hide lands, which made the last frame read as fully open.
     val reducedMotion = state.preferences.reducedMotion
-    val keyboardProgress: () -> Float = remember(keyboardInsets, density, reducedMotion) {
+    val keyboardProgress: () -> Float = remember(ime, density, reducedMotion) {
         {
-            val current = keyboardInsets.getBottom(density)
+            val current = ime.getBottom(density)
             val height = keyboardHeight
             if (reducedMotion || height == 0) { if (current > 0) 1f else 0f }
             else (current.toFloat() / height).coerceIn(0f, 1f)
@@ -482,7 +462,7 @@ fun NiteApp(
                                         if (state.generating) vm.stop()
                                         else if (vm.send(draft.text.toString())) { draft.clearText() }
                                     },
-                                    state.ready && !state.storageError && state.model != null && !state.modelBusy,
+                                    state.canSend,
                                     keyboardProgress,
                                     composerFocus,
                                 )
@@ -552,6 +532,12 @@ fun NiteApp(
                             trailing = { RadioButton(state.preferences.mode == mode, onClick = null) },
                             onClick = { vm.preferences { it.copy(mode = mode) }; modeSheet = false })
                     }
+                    HorizontalDivider()
+                    RowItem("Think before answering", "Shows the model's reasoning as it works. Slower, often better.",
+                        NiteIcons.Lightbulb,
+                        trailing = { Switch(state.thinking && state.preferences.mode != Mode.Lite, onCheckedChange = null,
+                            enabled = state.preferences.mode != Mode.Lite) },
+                        onClick = { if (state.preferences.mode != Mode.Lite) vm.setThinking(!state.thinking) })
                     HorizontalDivider()
                     RowItem("Installed models", icon = NiteIcons.Memory,
                         onClick = { modeSheet = false; go(Destination.Installed) })
@@ -727,13 +713,8 @@ private fun ChatScreen(
         conversation?.messages.orEmpty().filterNot { it.id == state.streamingId }
     }
     val colors = MaterialTheme.colorScheme
-    // The last answer's measured stages: shown live while it is produced, then folded above it.
-    var trace by remember(conversation?.id) { mutableStateOf<Trace?>(null) }
-    LaunchedEffect(state.streamingId) {
-        val id = state.streamingId
-        if (id != null && trace?.messageId != id) trace = Trace(id)
-    }
-    TrackTrace(trace, state.generating, state.runtime, state.metrics)
+    // Each answer's measured stages and reasoning: live while it is produced, then folded above it.
+    val traces = vm.traces
     val list = key(conversation?.id) { rememberLazyListState() }
     val scope = rememberCoroutineScope()
     var followTail by remember(conversation?.id) { mutableStateOf(true) }
@@ -769,7 +750,9 @@ private fun ChatScreen(
     }
     val modelAction: @Composable () -> Unit = {
         val hasModels = state.models.isNotEmpty()
-        TextButton(onClick = { go(if (hasModels) Destination.Installed else Destination.Models) }) {
+        if (state.modelBusy) Text(state.runtime.label, Modifier.padding(12.dp), color = colors.onSurfaceVariant,
+            style = MaterialTheme.typography.labelLarge)
+        else TextButton(onClick = { go(if (hasModels) Destination.Installed else Destination.Models) }) {
             Text(if (hasModels) "Activate model" else "Get a model")
         }
     }
@@ -812,7 +795,7 @@ private fun ChatScreen(
             items(visibleMessages, key = { it.id }, contentType = { it.user }) { message ->
                 val canRetry = !state.generating && !state.modelBusy && !state.storageError &&
                     state.model != null && conversation.messages.lastOrNull()?.id == message.id
-                val done = trace?.takeIf { !state.generating && it.messageId == message.id && it.steps.isNotEmpty() }
+                val done = traces[message.id]?.takeIf { it.end != null && it.steps.isNotEmpty() }
                 Column {
                 if (done != null) ThinkingPanel(done, live = false, reducedMotion = state.preferences.reducedMotion)
                 MessageView(
@@ -830,7 +813,7 @@ private fun ChatScreen(
             }
             if (state.generating) item("stream") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    trace?.let { ThinkingPanel(it, live = true, reducedMotion = state.preferences.reducedMotion) }
+                    state.streamingId?.let { traces[it] }?.let { ThinkingPanel(it, live = true, reducedMotion = state.preferences.reducedMotion) }
                         ?: Text(state.runtime.label, color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
                     val preview by vm.streamingPreview.collectAsStateWithLifecycle()
                     RichText(preview)
