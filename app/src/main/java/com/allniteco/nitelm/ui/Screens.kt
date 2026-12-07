@@ -137,17 +137,8 @@ import java.io.IOException
         LinkRow("Move to project",c.project,NiteIcons.Folder){text=c.project;project=true}
         LinkRow(if(c.pinned)"Unpin" else "Pin","Keep important conversations accessible",NiteIcons.PushPin){vm.modify(c.id){it.copy(pinned=!it.pinned)}}
         LinkRow(if(c.bookmarked)"Remove bookmark" else "Bookmark","Save for quick access",NiteIcons.BookmarkBorder){vm.modify(c.id){it.copy(bookmarked=!it.bookmarked)}}
-        LinkRow("Share conversation", "Send Markdown-formatted text", NiteIcons.Share) {
-            if (c.messages.sumOf { it.text.length.toLong() + 60 } > 60_000) {
-                vm.notice("Use Export Markdown for this long conversation.")
-            } else {
-                val data = buildString { c.appendMarkdownTo(this) }
-                ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT, data)
-                }, "Share conversation"))
-            }
-        }
+        LinkRow("Share conversation", "Send Markdown-formatted text", NiteIcons.Share) { shareConversation(ctx, vm, c) }
+
         LinkRow("Export Markdown", "Save the full conversation to a file", NiteIcons.Description) {
             exportId = c.id
             export.launch("NiteLM conversation.md")

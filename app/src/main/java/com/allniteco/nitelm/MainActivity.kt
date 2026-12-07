@@ -35,6 +35,7 @@ class MainActivity : ComponentActivity() {
         var launchReleased by mutableStateOf(true)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && savedInstanceState == null) {
             handoff.awaiting = true
+            handoff.settle = 0f
             launchReleased = false
             configureLaunchTransition { launchReleased = true }
         }
@@ -81,7 +82,7 @@ class MainActivity : ComponentActivity() {
                 // Some launches (adb, a few launchers) skip the splash, so its exit callback never runs to show Home.
                 content.postDelayed({
                     onRelease()
-                    if (!exitStarted) handoff.awaiting = false
+                    if (!exitStarted) { handoff.awaiting = false; handoff.settle = 1f }
                 }, 2_000)
                 return true
             }
@@ -92,6 +93,7 @@ class MainActivity : ComponentActivity() {
             val icon = splash.iconView
             if (vm.state.value.preferences.reducedMotion || !ValueAnimator.areAnimatorsEnabled() || icon == null) {
                 handoff.awaiting = false
+                handoff.settle = 1f
                 splash.remove()
                 return@setOnExitAnimationListener
             }
@@ -106,6 +108,7 @@ class MainActivity : ComponentActivity() {
                 gone = true
                 handoff.awaiting = false
                 handoff.arrival = null
+                handoff.settle = 1f
                 val easing = PathInterpolator(.2f, .65f, .3f, 1f)
                 icon.animate().alpha(0f).setInterpolator(easing).setDuration(165).start()
                 splash.animate().alpha(0f).setDuration(240).setInterpolator(easing).withEndAction { splash.remove() }.start()

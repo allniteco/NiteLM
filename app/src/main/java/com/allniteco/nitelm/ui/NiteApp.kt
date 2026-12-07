@@ -65,6 +65,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.layout.Layout
+import kotlin.math.roundToInt
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.draw.drawWithContent
@@ -89,6 +94,9 @@ import android.content.Intent
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.launch
 
 /** Backdrop blur behind the open drawer; the reference reduces the app to soft shapes. */
@@ -397,7 +405,7 @@ fun NiteApp(
                     // The header belongs to the page in the reference, so it moves with the same transition.
                     transition.AnimatedContent(Modifier.fillMaxWidth().align(Alignment.TopCenter), transitionSpec = pageTransition) { route ->
                         Row(
-                            Modifier.fillMaxWidth()
+                            Modifier.fillMaxWidth().launchReveal()
                                 .windowInsetsPadding(headerInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                                 .padding(horizontal = NiteChrome.headerGutter).heightIn(min = NiteChrome.headerHeight),
                             verticalAlignment = Alignment.CenterVertically,
@@ -427,7 +435,14 @@ fun NiteApp(
                                 if (route == Destination.Chat) ChromeGroup {
                                     ChromeGroupAction(NiteIcons.Edit, "New conversation", { openChat(null) }, !state.generating)
                                     if (canManage) {
-                                        ChromeGroupAction(NiteIcons.MoreVert, "Manage conversation", { go(Destination.Branches) })
+                                        var chatMenu by remember { mutableStateOf(false) }
+                                        Box {
+                                            ChromeGroupAction(NiteIcons.MoreVert, "Conversation options", { chatMenu = true })
+                                            state.active?.let { chat ->
+                                                ChatMenu(chat, chatMenu, { chatMenu = false }, vm, state.generating,
+                                                    onNewChat = { openChat(null) }, onBranches = { go(Destination.Branches) })
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -436,7 +451,7 @@ fun NiteApp(
                     AnimatedVisibility(conversation, Modifier.align(Alignment.BottomCenter), chromeEnter, chromeExit) {
                         val margins = rememberComposerPadding(keyboardProgress, collapsed = NiteChrome.composerMargin, expanded = NiteChrome.composerFocusedMargin)
                         Box(
-                            Modifier.fillMaxWidth()
+                            Modifier.fillMaxWidth().launchReveal()
                                 // Reference: messages fade into the background over 40 dp from the composer's top edge.
                                 .then(if (showEmptyHome) Modifier else Modifier.drawBehind {
                                     drawRect(Brush.verticalGradient(listOf(Color.Transparent, colors.background), endY = 40.dp.toPx()))
@@ -463,6 +478,8 @@ fun NiteApp(
                                     state.canSend,
                                     keyboardProgress,
                                     composerFocus,
+                                    effortLabel(state),
+                                    { modeSheet = true },
                                 )
                             }
                         }
@@ -471,7 +488,7 @@ fun NiteApp(
                     AnimatedVisibility(showDock && !keyboardUp, Modifier.align(Alignment.BottomCenter), chromeEnter, chromeExit) {
                         // Solid behind the bar, with a soft fade above it, so pages never show through or end in a hard edge.
                         val fade = if (showEmptyHome) 0.dp else 28.dp
-                        Box(Modifier.fillMaxWidth().drawBehind {
+                        Box(Modifier.fillMaxWidth().launchReveal().drawBehind {
                             val top = fade.toPx()
                             if (top > 0f) drawRect(Brush.verticalGradient(listOf(Color.Transparent, colors.background), endY = top),
                                 size = size.copy(height = top))
@@ -487,6 +504,15 @@ fun NiteApp(
                             .offset { IntOffset(0, -(if (conversation) composerHeight.intValue else 0) - 8.dp.roundToPx()) },
                     )
                 }
+            if (modeSheet) ModelPicker(
+                state,
+                onEffort = { effort ->
+                    vm.preferences { it.copy(mode = if (effort == Effort.Fast) Mode.Lite else Mode.Adaptive) }
+                    if (effort != Effort.Fast) vm.setThinking(effort == Effort.Think)
+                },
+                onModel = vm::activate,
+                onDismiss = { modeSheet = false },
+            )
             if (drawerShown || drawerOpen) {
                 Box(Modifier.fillMaxSize().drawBehind {
                     val p = backdropProgress()
@@ -497,7 +523,7 @@ fun NiteApp(
                     drawRect(Brush.horizontalGradient(if (rtl) stops.reversed() else stops))
                 })
                 ConversationDrawer(state, drawerOpen, { drawerProgress.value }, ::openChat,
-                    { dockTab = false; go(it) }, ::manage, ::closeDrawer)
+                    { dockTab = false; go(it) }, vm, ::manage, ::closeDrawer)
             }
             if (legacyLaunch) {
                 AnimatedVisibility(
@@ -513,32 +539,6 @@ fun NiteApp(
                             modifier = Modifier.size(88.dp),
                         )
                     }
-                }
-            }
-        }
-        if (modeSheet) ModalBottomSheet(
-            onDismissRequest = { modeSheet = false }, containerColor = colors.surface, tonalElevation = 0.dp,
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        ) {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
-                Heading("Intelligence mode", "Local inference uses the settings under Inference Configuration.")
-                Spacer(Modifier.height(12.dp))
-                Panel(tiles = true) {
-                    Mode.entries.forEachIndexed { index, mode ->
-                        if (index > 0) HorizontalDivider()
-                        RowItem(mode.name, mode.description, modeIcon(mode),
-                            trailing = { RadioButton(state.preferences.mode == mode, onClick = null) },
-                            onClick = { vm.preferences { it.copy(mode = mode) }; modeSheet = false })
-                    }
-                    HorizontalDivider()
-                    RowItem("Think before answering", "Shows the model's reasoning as it works. Slower, often better.",
-                        NiteIcons.Lightbulb,
-                        trailing = { Switch(state.thinking && state.preferences.mode != Mode.Lite, onCheckedChange = null,
-                            enabled = state.preferences.mode != Mode.Lite) },
-                        onClick = { if (state.preferences.mode != Mode.Lite) vm.setThinking(!state.thinking) })
-                    HorizontalDivider()
-                    RowItem("Installed models", icon = NiteIcons.Memory,
-                        onClick = { modeSheet = false; go(Destination.Installed) })
                 }
             }
         }
@@ -597,6 +597,8 @@ private fun Composer(
     ready: Boolean,
     keyboardProgress: () -> Float,
     focusRequester: FocusRequester,
+    effort: AnnotatedString,
+    onEffort: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val contentColor = colors.onSurface
@@ -615,15 +617,21 @@ private fun Composer(
     val imeTarget = WindowInsets.imeAnimationTarget
     val density = LocalDensity.current
     val keyboardUp by remember(imeTarget, density) { derivedStateOf { imeTarget.getBottom(density) > 0 } }
-    // Reference: on the way up the hint jumps to the start at once (from focus, before the keyboard moves), so
-    // the cursor sits right beside its "A". On the way down it still glides back with the keyboard.
-    var focused by remember { mutableStateOf(false) }
     val imeShown = WindowInsets.isImeVisible
-    val rising by rememberUpdatedState(keyboardUp || (focused && !imeShown))
-    val hintAlignment = remember(keyboardProgress) {
-        Alignment { size, space, dir -> BiasAlignment(if (rising) -1f else -keyboardProgress(), 0f).align(size, space, dir) }
+    // Reference: leaving for recents hides the keyboard too, but the field keeps focus, so the keyboard is back
+    // where it was on return. Only a dismissal while the app is in front drops focus.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var resumeKeyboard by remember { mutableStateOf(false) }
+    val softKeyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(imeShown) {
+        if (imeShown) resumeKeyboard = false
+        else if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) focusManager.clearFocus()
+        else resumeKeyboard = true
     }
-    LaunchedEffect(imeShown) { if (!imeShown) focusManager.clearFocus() }
+    LifecycleResumeEffect(Unit) {
+        if (resumeKeyboard) { focusRequester.requestFocus(); softKeyboard?.show() }
+        onPauseOrDispose { }
+    }
     Surface(
         modifier = Modifier.testTag("floating-composer").clip(shape),
         shape = shape,
@@ -633,27 +641,52 @@ private fun Composer(
         Box(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp)) {
             BasicTextField(
                 state = draft,
-                modifier = Modifier.fillMaxWidth().padding(inputPadding).focusRequester(focusRequester)
-                    .onFocusChanged { focused = it.isFocused },
+                modifier = Modifier.fillMaxWidth().padding(inputPadding).focusRequester(focusRequester),
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = contentColor),
                 cursorBrush = SolidColor(if (imeShown && !keyboardUp) Color.Transparent else colors.primary),
                 lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 6),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
                 decorator = { field ->
-                    Box(
-                        Modifier.fillMaxWidth().heightIn(min = 46.dp).padding(vertical = 10.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        // The reference composer centres its hint while the keyboard is down.
-                        if (empty) Text("Ask NiteLM", Modifier.align(hintAlignment), color = colors.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodyLarge)
-                        field()
+                    // Reference: the hint is centred while the keyboard is down and slides, with the cursor beside its
+                    // "A", to the start as the composer grows: one motion on the keyboard's own progress, both ways.
+                    Layout(
+                        content = {
+                            if (empty) Text("Ask NiteLM", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
+                            field()
+                        },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp).padding(vertical = 10.dp),
+                    ) { measurables, constraints ->
+                        val placeables = measurables.map { it.measure(constraints.copy(minHeight = 0)) }
+                        val width = constraints.maxWidth
+                        val height = maxOf(constraints.minHeight, placeables.maxOf { it.height })
+                        layout(width, height) {
+                            val hint = if (empty) placeables.first().width else 0
+                            val shift = if (empty) ((width - hint) / 2f * (1f - keyboardProgress())).roundToInt() else 0
+                            placeables.forEach { it.place(shift, (height - it.height) / 2) }
+                        }
                     }
                 },
             )
             ActionIcon(
                 NiteIcons.Add, "Chat tools", onTools,
                 modifier = Modifier.align(Alignment.BottomStart),
+            )
+            // Reference: the model and its effort appear beside "+" as the composer opens, fading in from a blur.
+            Text(
+                effort,
+                Modifier.align(Alignment.BottomStart).padding(start = NiteChrome.actionTarget + 4.dp)
+                    .heightIn(min = NiteChrome.actionTarget).wrapContentHeight()
+                    .graphicsLayer {
+                        val p = keyboardProgress()
+                        alpha = p
+                        val blur = (1f - p) * 8.dp.toPx()
+                        renderEffect = if (blur > .5f && android.os.Build.VERSION.SDK_INT >= 31) BlurEffect(blur, blur, TileMode.Decal) else null
+                    }
+                    .clip(CircleShape).clickable(enabled = keyboardUp, onClickLabel = "Change model or answer style", onClick = onEffort)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                style = MaterialTheme.typography.bodyLarge,
+                color = colors.onSurface,
+                maxLines = 1,
             )
             if (generating || canSend) FilledIconButton(
                 onClick = onSend,

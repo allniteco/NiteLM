@@ -97,7 +97,7 @@ internal fun EmptyHome(
             Spacer(Modifier.height(14.dp))
             Text(
                 if (name.isEmpty()) greeting else stringResource(R.string.home_greeting_name, greeting, name),
-                Modifier.semantics { heading() }.testTag("home-greeting"),
+                Modifier.launchReveal().semantics { heading() }.testTag("home-greeting"),
                 style = MaterialTheme.typography.titleLarge.copy(
                     fontWeight = FontWeight.Normal, textDirection = TextDirection.Content,
                 ),
@@ -105,7 +105,7 @@ internal fun EmptyHome(
             )
             Text(
                 lines[pick % lines.size],
-                Modifier.testTag("home-prompt"),
+                Modifier.launchReveal().testTag("home-prompt"),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.titleLarge.copy(
                     fontWeight = FontWeight.Normal, textDirection = TextDirection.Content,
@@ -114,6 +114,7 @@ internal fun EmptyHome(
             )
             Spacer(Modifier.height(14.dp))
             FlowRow(
+                Modifier.launchReveal(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                 verticalArrangement = Arrangement.Center,
             ) {

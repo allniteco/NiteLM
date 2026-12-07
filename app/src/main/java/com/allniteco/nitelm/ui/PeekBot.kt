@@ -256,7 +256,8 @@ internal fun PeekBot(
             handoff.awaiting = false
             handoff.arrival = null
             launch { delay(380); react(Happy, 1400, jump = true) }
-            arrive.animateTo(1f, spring(.8f, 160f))
+            arrive.animateTo(1f, spring(.8f, 160f)) { handoff.settle = value }
+            handoff.settle = 1f
         }
         LaunchedEffect(Unit) {
             while (true) {

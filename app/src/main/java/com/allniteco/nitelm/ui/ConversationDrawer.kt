@@ -53,6 +53,7 @@ internal fun ConversationDrawer(
     progress: () -> Float,
     openChat: (String?) -> Unit,
     go: (Destination) -> Unit,
+    vm: NiteViewModel,
     manage: (String) -> Unit,
     close: () -> Unit,
 ) {
@@ -96,11 +97,14 @@ internal fun ConversationDrawer(
                     alpha = ((progress - .15f) / .6f).coerceIn(0f, 1f)
                     translationX = -DrawerTravel.toPx() * (1f - progress) * (if (rtl) -1 else 1)
                 }
-                .windowInsetsPadding(WindowInsets.safeDrawing)
+                // The top inset is left to the list, which scrolls up under the status bar and fades there.
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
                 .padding(horizontal = 16.dp),
         ) {
             // Clears the floating header buttons, which stay under the drawer as in the reference.
-            Spacer(Modifier.height(if (compact) 8.dp else 56.dp))
+            val top = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
+            val header = top + if (compact) 8.dp else 56.dp
+            if (searching) Spacer(Modifier.height(header))
             if (searching) OutlinedTextField(
                 query, { query = it }, Modifier.fillMaxWidth().padding(vertical = 8.dp).focusRequester(searchFocus),
                 placeholder = { Text("Find a conversation") }, singleLine = true,
@@ -113,10 +117,14 @@ internal fun ConversationDrawer(
                 .drawWithContent {
                     drawContent()
                     val fadeStart = ((size.height - (if (compact) DrawerListFade / 2 else DrawerListFade).toPx()) / size.height).coerceIn(0f, 1f)
-                    drawRect(Brush.verticalGradient(0f to Color.Black, fadeStart to Color.Black, 1f to Color.Transparent),
+                    // Reference: rows dissolve as they pass under the status bar, as if under frosted glass.
+                    val clear = if (searching) 0f else (top.toPx() / size.height).coerceIn(0f, fadeStart)
+                    val solid = if (searching) 0f else ((top + 40.dp).toPx() / size.height).coerceIn(clear, fadeStart)
+                    drawRect(Brush.verticalGradient(0f to Color.Transparent, clear to Color.Transparent, solid to Color.Black,
+                        fadeStart to Color.Black, 1f to Color.Transparent),
                         blendMode = BlendMode.DstIn)
                 },
-                contentPadding = PaddingValues(top = 8.dp, bottom = 80.dp)) {
+                contentPadding = PaddingValues(top = if (searching) 8.dp else header + 8.dp, bottom = 80.dp)) {
                 if (!searching) {
                     item("links") {
                         Column {
@@ -143,6 +151,8 @@ internal fun ConversationDrawer(
                             style = MaterialTheme.typography.titleMedium)
                     }
                     val active = state.activeId == chat.id
+                    var menu by remember { mutableStateOf(false) }
+                    Box {
                     Row(
                         Modifier.fillMaxWidth().heightIn(min = NiteChrome.actionTarget)
                             .clip(NiteChrome.selectedRowShape)
@@ -152,14 +162,16 @@ internal fun ConversationDrawer(
                                 onLongClickLabel = "Manage conversation",
                                 onLongClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    manage(chat.id)
+                                    menu = true
                                 },
                             ).padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        // Long press manages the chat, as in the reference list; no per-row overflow icon.
+                        // Long press opens the chat's menu, as in the reference list; no per-row overflow icon.
                         Text(chat.title, Modifier.weight(1f),
                             style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    ChatMenu(chat, menu, { menu = false }, vm, state.generating, onBranches = { manage(chat.id) })
                     }
                 }
             }

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -36,6 +37,9 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+
+/** Ring, gap and label of the pull indicator. */
+private val IndicatorHeight = 76.dp
 
 /**
  * Reference: pulling up past the end of a conversation lifts it and fills a ring labelled "New chat"; once full,
@@ -89,11 +93,15 @@ internal fun BoxScope.PullToNewChat(
         val colors = MaterialTheme.colorScheme
         val pop by animateFloatAsState(if (armed) 1f else 0f, spring(.5f, 700f), label = "new chat pop")
         Column(
-            Modifier.align(Alignment.BottomCenter).clearAndSetSemantics { }.graphicsLayer {
+            Modifier.align(Alignment.BottomCenter).height(IndicatorHeight).clearAndSetSemantics { }.graphicsLayer {
                 val progress = (pull / threshold).coerceIn(0f, 1f)
-                alpha = (progress * 3f).coerceAtMost(1f)
-                // Rides up with the conversation, just under its last message.
-                translationY = -bottom() - pull + 24.dp.toPx()
+                // Reference: the ring lives in the space the lifted conversation opens above the composer, centred
+                // there and never larger than that space, so it never covers the last message or its actions.
+                val height = IndicatorHeight.toPx()
+                val fit = (pull / height).coerceIn(0f, 1f)
+                alpha = (progress * 3f).coerceAtMost(1f) * fit
+                scaleX = .6f + .4f * fit; scaleY = scaleX
+                translationY = -bottom() - pull / 2f + height / 2f
             },
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp),

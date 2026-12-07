@@ -2,10 +2,16 @@ package com.allniteco.nitelm.ui
 
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 
 /** Where the opening animation's bot sits when it ends: its body's centre in window pixels and its body width. */
 class LaunchArrival(val center: Offset, val width: Float, val shown: () -> Unit)
@@ -19,6 +25,23 @@ class LaunchArrival(val center: Offset, val width: Float, val shown: () -> Unit)
 class LaunchHandoff {
     var awaiting by mutableStateOf(false)
     var arrival by mutableStateOf<LaunchArrival?>(null)
+    /** How far the bot has glided home, 0 to 1: the rest of Home fades in with it, so nothing shows under the bot. */
+    var settle by mutableFloatStateOf(1f)
 }
 
 val LocalLaunchHandoff = staticCompositionLocalOf<LaunchHandoff?> { null }
+
+/**
+ * Fades and lifts Home's text and controls in during the second half of the bot's glide, so they are never drawn
+ * under it, and the opening screen, the bot and Home move as one. Does nothing once the app has launched.
+ */
+@Composable
+internal fun Modifier.launchReveal(): Modifier {
+    val handoff = LocalLaunchHandoff.current ?: return this
+    val lift = with(LocalDensity.current) { 12.dp.toPx() }
+    return graphicsLayer {
+        val p = ((handoff.settle - .4f) / .6f).coerceIn(0f, 1f)
+        alpha = p
+        translationY = (1f - p) * lift
+    }
+}
