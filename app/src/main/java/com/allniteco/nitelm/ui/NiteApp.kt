@@ -554,9 +554,12 @@ private fun Composer(
     val canSend by remember(draft) { derivedStateOf { draft.text.isNotBlank() } }
     val shape = NiteChrome.composerShape
     // Reference: closing the keyboard also drops focus, so no cursor is left beside the re-centred hint.
+    // Both follow where the keyboard is heading, not where it is, so Back re-centres the hint at once.
     val focusManager = LocalFocusManager.current
-    val imeVisible = WindowInsets.isImeVisible
-    LaunchedEffect(imeVisible) { if (!imeVisible) focusManager.clearFocus() }
+    val imeTarget = WindowInsets.imeAnimationTarget
+    val density = LocalDensity.current
+    val keyboardUp by remember(imeTarget, density) { derivedStateOf { imeTarget.getBottom(density) > 0 } }
+    LaunchedEffect(keyboardUp) { if (!keyboardUp) focusManager.clearFocus() }
     Surface(
         modifier = Modifier.testTag("floating-composer").clip(shape),
         shape = shape,
@@ -579,7 +582,7 @@ private fun Composer(
                         // The reference composer centres its hint while the keyboard is down.
                         if (empty) Text("Ask NiteLM", Modifier.fillMaxWidth(), color = colors.onSurfaceVariant,
                             style = MaterialTheme.typography.bodyLarge,
-                            textAlign = if (WindowInsets.isImeVisible) TextAlign.Start else TextAlign.Center)
+                            textAlign = if (keyboardUp) TextAlign.Start else TextAlign.Center)
                         field()
                     }
                 },
