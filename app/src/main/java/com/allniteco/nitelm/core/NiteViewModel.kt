@@ -64,6 +64,8 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
     val traces = androidx.compose.runtime.mutableStateMapOf<String, Trace>()
     /** A message sent while the remembered model was still loading; it runs as soon as the model is ready. */
     private var pendingGeneration: Pair<Conversation, String>? = null
+    /** The spoken style for [pendingGeneration] when it came from NiteLM Live. */
+    private var pendingVoice: String? = null
     init {
         mutable.update { it.copy(rememberedModel = runtimePrefs.getString(LAST_MODEL, null),
             thinking = runtimePrefs.getBoolean(THINKING, true)) }
@@ -294,7 +296,9 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
                 settleResources()
                 if (phase == RuntimeState.Loading) pendingGeneration?.let { (conversation, prompt) ->
                     pendingGeneration = null
-                    if (mutable.value.model != null) runGeneration(conversation, prompt)
+                    val voice = pendingVoice.also { pendingVoice = null }
+                    if (mutable.value.model != null) runGeneration(conversation, prompt, voice = voice, think = voice == null && mutable.value.thinking &&
+                        mutable.value.preferences.mode != Mode.Lite)
                     else notice("The model could not be loaded. Your message is saved; send it again once a model is active.")
                 }
             }
@@ -351,7 +355,10 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun send(raw: String): Boolean {
+    /** A spoken turn from NiteLM Live: answered briefly, without reasoning, in the current conversation. */
+    fun sendLive(text: String, bangla: Boolean): Boolean = send(text, liveStyle(bangla))
+
+    fun send(raw: String, voice: String? = null): Boolean {
         val prompt = raw.trim()
         val s = mutable.value
         if (prompt.isEmpty() || !s.canSend || pendingGeneration != null) return false
@@ -365,8 +372,9 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         save()
         if (s.model == null) {
             pendingGeneration = c to prompt
+            pendingVoice = voice
             ensureModel()
-        } else runGeneration(c, prompt)
+        } else runGeneration(c, prompt, voice = voice, think = voice == null && s.thinking && s.preferences.mode != Mode.Lite)
         return true
     }
 
@@ -401,8 +409,12 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun runGeneration(c: Conversation, prompt: String, replace: Boolean = false, continuing: Boolean = false,
         round: Int = 0, think: Boolean = mutable.value.thinking && !continuing && mutable.value.preferences.mode != Mode.Lite,
-        messageId: String? = null) {
-        val p = mutable.value.preferences
+        messageId: String? = null, voice: String? = null) {
+        val p = mutable.value.preferences.let { base ->
+            if (voice == null) base
+            else base.copy(customInstructions = listOf(base.customInstructions, voice).filter { it.isNotBlank() }.joinToString("\n"),
+                outputTokens = minOf(base.outputTokens, LIVE_OUTPUT_TOKENS))
+        }
         if ((replace || continuing) && !allowsGeneration(c, prompt, p)) {
             if (round > 0) {
                 mutable.update { it.copy(generating = false, runtime = RuntimeState.Completed, streamingId = null) }
@@ -544,11 +556,11 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
                 val ok = result == RuntimeState.Completed && completed && !cancelRequested && !withheld
                 when {
                     // The model used its whole budget thinking: answer now, without reasoning.
-                    ok && think && !split.closed && response.length == initialLength && round < MAX_AUTO_ROUNDS ->
+                    ok && think && !split.closed && response.length == initialLength && round < MAX_AUTO_ROUNDS && voice == null ->
                         runGeneration(c, prompt, replace, continuing = false, round = round + 1, think = false, messageId = message.id)
                     // A reply that fills its output limit carries on by itself until the model ends it, as one answer.
                     // shortcut: stops after MAX_AUTO_ROUNDS so a looping model can't run forever; the Continue action remains.
-                    ok && hitLimit && round < MAX_AUTO_ROUNDS && next?.messages?.lastOrNull()?.incomplete == true ->
+                    ok && hitLimit && round < MAX_AUTO_ROUNDS && voice == null && next?.messages?.lastOrNull()?.incomplete == true ->
                         runGeneration(next, prompt, continuing = true, round = round + 1)
                     else -> {
                         mutable.update { it.copy(generating = false, runtime = result, streamingId = null) }
@@ -577,6 +589,8 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
 }
 
 private const val MAX_AUTO_ROUNDS = 12
+/** A spoken answer is a few sentences; a longer one is cut here rather than carried on by itself. */
+private const val LIVE_OUTPUT_TOKENS = 160
 private const val LAST_MODEL = "lastModel"
 private const val THINKING = "thinking"
 

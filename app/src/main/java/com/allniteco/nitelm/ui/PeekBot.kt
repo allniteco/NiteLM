@@ -73,7 +73,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** What the bot is doing; each has its own face, from the Orb Nite expression sheet. */
-internal enum class BotActivity { Idle, Typing, LoadingModel, Processing, Generating }
+internal enum class BotActivity { Idle, Typing, LoadingModel, Processing, Generating, Listening }
 
 // Every feature is a set of numbers in the 180 x 160 units of the expression sheet, so any face can morph into
 // any other continuously: an open eye squashes into a closed arc, a mouth grows from its centre, eyes become dots.
@@ -108,6 +108,8 @@ private val Talk = Face(Eye(70f, 75.5f, 10f, 19f), Eye(110f, 75.5f, 10f, 19f), m
 /** Shaken: small round eyes that roll in circles; nothing sharp. */
 private val Dizzy = Face(Eye(70f, 79f, 9f, 9f), Eye(110f, 79f, 9f, 9f), mouthY = 99f, mouthO = 3f)
 private val Sleepy = Face(Eye(70f, 82f, 9f, 19f, 0f, -3f), Eye(110f, 82f, 9f, 19f, 0f, -3f), sink = 8f)
+/** Live voice, hearing you: eyes a little wider and raised. */
+private val Listen = Face(Eye(70f, 78f, 11f, 21f), Eye(110f, 78f, 11f, 21f))
 private val Thinking = Face(Eye(66f, 80f, 10f, 10f), Eye(114f, 80f, 10f, 10f), dots = 1f, stretch = 1f)
 
 // Touch reactions: calm and rounded, eyes doing almost all the work, so the bot stays quiet and soft.
@@ -153,6 +155,8 @@ internal fun PeekBot(
     activity: BotActivity,
     reducedMotion: Boolean,
     interactive: Boolean = true,
+    /** Live voice: the sound level, 0..1, of the speech being heard (Listening) or spoken (Generating). */
+    voice: (() -> Float)? = null,
     finger: () -> Offset? = { null },
 ) {
     val dark = LocalDarkAppearance.current
@@ -244,6 +248,7 @@ internal fun PeekBot(
     val face = reaction ?: when {
         activity == BotActivity.Processing -> Thinking
         activity == BotActivity.Generating -> Talk
+        activity == BotActivity.Listening -> Listen
         asleep -> Sleepy
         else -> Neutral
     }
@@ -419,6 +424,8 @@ internal fun PeekBot(
         val g = (look.value + follow.value + saccade.value + focus.value).let { Offset(it.x.coerceIn(-1f, 1f), it.y.coerceIn(-1f, 1f)) }
         val loading = if (activity == BotActivity.LoadingModel) (sin(2 * PI * 2 * c).toFloat() * .5f + .5f) else 0f
         val talking = activity == BotActivity.Generating && f.barW > .5f
+        val level = voice?.invoke()?.coerceIn(0f, 1f) ?: 0f
+        val heard = if (activity == BotActivity.Listening) level else 0f
         val spin = dizzy.value
         val wobble = when {
             reaction === Dizzy -> sin(spin * 6 * PI).toFloat() * 8f * (1f - spin)
@@ -440,7 +447,7 @@ internal fun PeekBot(
                 translate(g.x * 1.5f, hop.value + (1f - appear.value) * 40f + f.sink + bob) {
                     rotate(f.tilt + lean.value + g.x * 2.5f + wobble, Offset(90f, 82f)) {
                         // Breathing; loading a model swells the whole silhouette in and out.
-                        val swell = 1f + .02f * b + .05f * loading
+                        val swell = 1f + .02f * b + .05f * loading + .07f * heard
                         scale((2f - squash.value) * (1f + .01f * loading - .01f * b), squash.value * swell, Offset(90f, 130f)) {
                             drawPath(body(f.stretch + loading * .8f), ink)
                             val ex = g.x * 7f * (1f - f.dots)
@@ -460,7 +467,8 @@ internal fun PeekBot(
                             if (f.mouthO > .3f) drawCircle(cut, f.mouthO, Offset(mx, f.mouthY + ey))
                             if (f.barW > .5f) {
                                 // Speaking: the mouth opens and closes in an uneven, speech-like rhythm.
-                                val open = if (talking) .45f + .55f * abs(sin(2 * PI * 11 * c).toFloat() + .6f * sin(2 * PI * 17 * c + 1).toFloat()) / 1.6f else 1f
+                                val open = if (talking && voice != null) .15f + .85f * level
+                                else if (talking) .45f + .55f * abs(sin(2 * PI * 11 * c).toFloat() + .6f * sin(2 * PI * 17 * c + 1).toFloat()) / 1.6f else 1f
                                 val bh = f.barH * open
                                 drawRoundRect(cut, Offset(mx - f.barW / 2, f.mouthY + ey - bh / 2), Size(f.barW, bh), CornerRadius(min(4f, bh / 2)))
                             }

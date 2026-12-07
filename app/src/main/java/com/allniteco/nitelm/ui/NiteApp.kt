@@ -25,6 +25,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.zIndex
+import com.allniteco.nitelm.BuildConfig
 import com.allniteco.nitelm.R
 import kotlinx.coroutines.CancellationException
 import androidx.compose.animation.AnimatedVisibility
@@ -117,6 +118,7 @@ fun NiteApp(
     var modelId by rememberSaveable { mutableStateOf(CandidateCatalog.models.first().id) }
     var modeSheet by rememberSaveable { mutableStateOf(false) }
     var toolsSheet by rememberSaveable { mutableStateOf(false) }
+    var live by rememberSaveable { mutableStateOf(false) }
     val draft = rememberTextFieldState()
     val composerHeight = remember { mutableIntStateOf(0) }
     var forward by remember { mutableStateOf(true) }
@@ -479,6 +481,8 @@ fun NiteApp(
                                     composerFocus,
                                     effortLabel(state),
                                     { modeSheet = true },
+                                    // shortcut: NiteLM Live is debug-only until its voice models ship through the model store.
+                                    if (BuildConfig.DEBUG) ({ dismissComposer(); live = true }) else null,
                                 )
                             }
                         }
@@ -524,6 +528,7 @@ fun NiteApp(
                 ConversationDrawer(state, drawerOpen, { drawerProgress.value }, ::openChat,
                     { dockTab = false; go(it) }, vm, ::manage, ::closeDrawer)
             }
+            if (live) Box(Modifier.fillMaxSize().zIndex(2f)) { LiveScreen(state, vm) { live = false } }
             if (legacyLaunch) {
                 AnimatedVisibility(
                     visible = !state.ready,
@@ -598,6 +603,7 @@ private fun Composer(
     focusRequester: FocusRequester,
     effort: AnnotatedString,
     onEffort: () -> Unit,
+    onLive: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val contentColor = colors.onSurface
@@ -699,6 +705,12 @@ private fun Composer(
                 color = colors.onSurface,
                 maxLines = 1,
             )
+            // Reference: with nothing typed, the send button's place starts a voice conversation.
+            if (!generating && !canSend && onLive != null) FilledIconButton(
+                onClick = onLive,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).size(36.dp),
+                colors = IconButtonDefaults.filledIconButtonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
+            ) { Icon(NiteIcons.Voice, "Start NiteLM Live", Modifier.size(22.dp)) }
             if (generating || canSend) FilledIconButton(
                 onClick = onSend,
                 enabled = generating || ready,

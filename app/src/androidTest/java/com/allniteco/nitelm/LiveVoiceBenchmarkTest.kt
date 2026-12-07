@@ -1,0 +1,124 @@
+package com.allniteco.nitelm
+
+import android.net.ConnectivityManager
+import android.os.Build
+import android.os.Debug
+import android.os.PowerManager
+import android.os.SystemClock
+import android.util.Log
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.allniteco.nitelm.core.GenerationEvent
+import com.allniteco.nitelm.core.GenerationRequest
+import com.allniteco.nitelm.core.LiveVoice
+import com.allniteco.nitelm.core.Message
+import com.allniteco.nitelm.core.Mode
+import com.allniteco.nitelm.core.NativeEngine
+import com.allniteco.nitelm.core.Preferences
+import com.allniteco.nitelm.core.liveStyle
+import com.allniteco.nitelm.core.nextUtterance
+import java.io.File
+import kotlinx.coroutines.flow.takeWhile
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * NiteLM Live's turn, stage by stage, on the device: Whisper on a spoken question (synthesized by the voice itself),
+ * the active model up to its first speakable sentence, and the voice's first audio for that sentence. Their sum is
+ * the first-audio latency after end-of-speech detection, without the microphone and speaker. Needs the voice models in
+ * `files/voice/` and an installed chat model; skipped otherwise. Results go to logcat (NiteLiveBench) and
+ * `files/live-bench-<lang>.json`.
+ */
+@RunWith(AndroidJUnit4::class)
+class LiveVoiceBenchmarkTest {
+    private val target = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test fun english() = bench(false, "What is the tallest mountain in the world?")
+    @Test fun bangla() = bench(true, "বাংলাদেশের রাজধানীর নাম কী?")
+
+    private fun bench(bangla: Boolean, question: String) = runBlocking {
+        assumeTrue(LiveVoice.missing(target, bangla) == null)
+        // The smallest installed chat model, opened directly: the benchmark needs only its bytes.
+        val model = File(target.filesDir, "models").listFiles().orEmpty().filter { it.extension == "gguf" }.minByOrNull { it.length() }
+        assumeTrue(model != null)
+        val voice = LiveVoice(target, bangla, {}, {}, {})
+        val engine = NativeEngine(target)
+        val power = target.getSystemService(PowerManager::class.java)
+        fun thermal() = if (Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else -1
+        val rows = JSONArray()
+        try {
+            var started = SystemClock.elapsedRealtime()
+            voice.load()
+            val voiceLoadMs = SystemClock.elapsedRealtime() - started
+            started = SystemClock.elapsedRealtime()
+            assertTrue(engine.load(model!!, true, 2048))
+            val modelLoadMs = SystemClock.elapsedRealtime() - started
+            val (spoken, rate) = requireNotNull(voice.synthesize(question))
+            val speech = resample(spoken, rate, 16_000)
+            val thermalBefore = thermal()
+            repeat(ROUNDS) { round ->
+                started = SystemClock.elapsedRealtime()
+                val heard = requireNotNull(voice.transcribe(speech))
+                val asrMs = SystemClock.elapsedRealtime() - started
+
+                engine.arm()
+                val prefs = Preferences(context = 2048, outputTokens = 160, threads = 4, temperature = 0f,
+                    customInstructions = liveStyle(bangla))
+                val history = listOf(Message(user = true, text = heard.ifBlank { question }))
+                val text = StringBuilder()
+                var sentence: String? = null
+                started = SystemClock.elapsedRealtime()
+                engine.generate(GenerationRequest(history.last().text, Mode.Adaptive, history, prefs, thinking = false))
+                    .takeWhile { sentence == null }
+                    .collect { event ->
+                        if (event is GenerationEvent.Delta) {
+                            text.append(event.text)
+                            sentence = nextUtterance(text.toString(), 0, final = false)?.first
+                        }
+                    }
+                engine.cancel()
+                val llmMs = SystemClock.elapsedRealtime() - started
+                val first = sentence ?: nextUtterance(text.toString(), 0, final = true)?.first.orEmpty()
+
+                var ttsMs = -1L
+                if (first.isNotEmpty()) voice.synthesize(first) { ttsMs = it }
+                val row = JSONObject().put("round", round).put("heard", heard).put("firstSentence", first)
+                    .put("asrMs", asrMs).put("llmFirstSentenceMs", llmMs).put("ttsFirstChunkMs", ttsMs)
+                    .put("firstAudioMs", asrMs + llmMs + ttsMs).put("thermal", thermal()).put("pssKiB", Debug.getPss())
+                Log.i(TAG, row.toString())
+                rows.put(row)
+            }
+            val result = JSONObject().put("language", if (bangla) "bn" else "en").put("device", Build.MODEL)
+                .put("offline", target.getSystemService(ConnectivityManager::class.java).activeNetwork == null)
+                .put("voiceLoadMs", voiceLoadMs).put("modelLoadMs", modelLoadMs).put("model", model.name).put("modelBytes", model.length())
+                .put("thermalBefore", thermalBefore).put("rows", rows)
+            Log.i(TAG, result.toString())
+            File(target.filesDir, "live-bench-${if (bangla) "bn" else "en"}.json").writeText(result.toString(2))
+        } finally {
+            voice.stop()
+            engine.shutdown()
+        }
+    }
+
+    /** Linear resampling: enough for a benchmark input. */
+    private fun resample(input: FloatArray, from: Int, to: Int): FloatArray {
+        val out = FloatArray((input.size.toLong() * to / from).toInt())
+        for (i in out.indices) {
+            val x = i.toDouble() * from / to
+            val j = x.toInt().coerceAtMost(input.size - 2)
+            val t = (x - j).toFloat()
+            out[i] = input[j] * (1 - t) + input[j + 1] * t
+        }
+        return out
+    }
+
+    private companion object {
+        const val TAG = "NiteLiveBench"
+        const val ROUNDS = 5
+    }
+}

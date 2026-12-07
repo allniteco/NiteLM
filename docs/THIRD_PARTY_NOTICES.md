@@ -5,4 +5,6 @@
 - Qwen3.5-0.8B and the reference GGUF are distributed under Apache 2.0. Retain `QWEN_LICENSE.txt`, the provenance record, and publisher attributions when distributing weights.
 - This project continues to use the existing Kotlin, AndroidX and Jetpack Compose dependencies. The packaged runtime does not require a network permission or an API key.
 
+- Debug builds only (NiteLM Live): sherpa-onnx 2.0.3 (Apache-2.0, k2-fsa) and the ONNX Runtime it bundles (MIT, Microsoft), from the official release AAR pinned by SHA-256 in `app/build.gradle.kts`. Add their license texts here before Live ships in a release build.
+
 [Pinned llama.cpp source and licenses](https://github.com/ggml-org/llama.cpp/tree/8e23278c7c36f4429fb237467d50e2935a91e655/licenses) · [Qwen license](https://huggingface.co/Qwen/Qwen3.5-0.8B/blob/main/LICENSE)

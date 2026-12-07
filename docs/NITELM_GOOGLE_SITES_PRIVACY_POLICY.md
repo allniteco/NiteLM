@@ -12,6 +12,12 @@ NiteLM generates responses on your device. It stores chats, settings, and instal
 
 When you choose to download an AI model, NiteLM connects to Hugging Face and its authorized download hosts over HTTPS. Those services receive your IP address, the requested model file, and ordinary connection information needed to deliver the download. NiteLM does not attach prompts or conversations to model downloads. Once a compatible model is installed, inference works offline.
 
+## Voice conversations (NiteLM Live)
+
+*Draft: applies once NiteLM Live is part of a released version. Not in effect for version 1.0.0.*
+
+NiteLM Live uses your microphone only while the Live screen is open and you have granted microphone permission. Speech recognition, the AI response and speech synthesis all run on your device. NiteLM does not record, store, or send your voice audio. What you say is turned into text and kept in the conversation like a typed message, so you can review and delete it in the app. Leaving the app ends the session and turns the microphone off.
+
 ## Offensive-content reports
 
 When reporting is enabled, you can voluntarily report an AI response from its message menu. NiteLM previews the excerpt before you send it. A report contains up to 1,000 UTF-16 units of the selected response, a randomly generated report identifier, and the offensive-AI-output category. NiteLM does not attach your prompt, other messages, profile, or vault records. The excerpt itself may contain information you previously shared with the app. Review it before sending.

@@ -1,0 +1,4 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- NiteLM Live (debug-only for now): the microphone is used only while the Live screen is open, on the device. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+</manifest>
