@@ -16,7 +16,7 @@ enum class Mode(val description: String) {
     }
 }
 enum class Destination(val label: String) {
-    Chat("NiteLM"), History("Conversations"), Branches("Conversation management"), Focus("Focus"),
+    Chat("NiteLM"), History("Conversations"), Branches("Conversation management"),
     Models("Model Store"), Details("Model Details"), Installed("Installed Models"), Downloads("Model Downloads"),
     Recommend("Model Recommendations"), Intelligence("Intelligence Control Center"), Hardware("Hardware Capability"),
     Configuration("Inference Configuration"), Benchmarks("Model Benchmarks"), Import("Import Model"),

@@ -2,7 +2,7 @@ package com.allniteco.nitelm.ui
 
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -11,9 +11,12 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,7 +30,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -39,9 +41,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
@@ -95,13 +98,15 @@ internal fun ThinkingPanel(trace: Trace, live: Boolean, reducedMotion: Boolean) 
         else -> "Answered in ${duration(trace.start, trace.end)}"
     }
     Column(
-        Modifier.animateContentSize().semantics(mergeDescendants = true) {
+        Modifier.semantics(mergeDescendants = true) {
             stateDescription = if (open) "Details shown" else "Details hidden"
         },
     ) {
         Row(
-            Modifier.clickable(role = Role.Button, onClickLabel = if (open) "Hide details" else "Show details") { choice = !open }
-                .padding(vertical = 4.dp),
+            // A pill-shaped press highlight, pulled out by its padding so the bot stays in line with the answer.
+            Modifier.offset(x = (-8).dp).clip(RoundedCornerShape(50))
+                .clickable(role = Role.Button, onClickLabel = if (open) "Hide details" else "Show details") { choice = !open }
+                .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -119,7 +124,12 @@ internal fun ThinkingPanel(trace: Trace, live: Boolean, reducedMotion: Boolean) 
             else Text(headline, style = style, color = colors.onSurfaceVariant)
             Icon(NiteIcons.ExpandMore, null, Modifier.size(18.dp).rotate(if (open) 180f else 0f), tint = colors.onSurfaceVariant)
         }
-        AnimatedVisibility(open, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+        // One size animation, with the text clipped as it folds: fading it out first left a blank band that the
+        // answer below only caught up with afterwards (the "black screen" on collapse).
+        AnimatedVisibility(open,
+            enter = expandVertically(tween(240, easing = FastOutSlowInEasing), expandFrom = Alignment.Top) +
+                fadeIn(tween(200, delayMillis = 40)),
+            exit = shrinkVertically(tween(220, easing = FastOutSlowInEasing), shrinkTowards = Alignment.Top)) {
             Column(Modifier.padding(start = 6.dp, top = 4.dp)) {
                 trace.steps.forEachIndexed { index, step ->
                     val last = index == trace.steps.lastIndex
@@ -137,7 +147,8 @@ internal fun ThinkingPanel(trace: Trace, live: Boolean, reducedMotion: Boolean) 
                             Text(label(step), style = MaterialTheme.typography.bodyMedium,
                                 color = if (running) colors.onSurface else colors.onSurfaceVariant)
                             if (step.stage == Stage.Thinking && trace.thought.isNotEmpty()) {
-                                Thought(trace.thought, running, colors.onSurfaceVariant)
+                                // Windowed for as long as the answer is live (a retry round keeps it short too).
+                                Thought(trace.thought, live, colors.onSurfaceVariant)
                             }
                             detail(trace, step, now)?.let {
                                 Text(it, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant.copy(alpha = .8f))
@@ -155,30 +166,40 @@ internal fun ThinkingPanel(trace: Trace, live: Boolean, reducedMotion: Boolean) 
     }
 }
 
-/** The model's reasoning. While it runs, the newest lines show in a short window whose top edge fades out. */
+/**
+ * The model's reasoning, rendered like the answer (math included). While it runs it streams in a short window that
+ * scrolls: it follows the newest line, and stays put once the person scrolls back to read, until they return to the end.
+ */
 @Composable
 private fun Thought(raw: String, running: Boolean, color: Color) {
-    // The model writes its notes in markdown; shown as plain text, with bullets kept as bullets.
-    val text = remember(raw) {
-        raw.replace("**", "").replace(Regex("""(?m)^\s*[*-]\s+"""), "• ").replace(Regex("""\*(\S[^*\n]*?)\*"""), "$1")
-            .replace(Regex("""(?m)^#+\s*"""), "")
-    }
-    val style = MaterialTheme.typography.bodyMedium.copy(color = color.copy(alpha = .85f))
+    // Models indent their numbered notes; as markdown that would read as code-like indentation.
+    val text = remember(raw) { raw.lines().joinToString("\n") { it.trimStart() } }
+    val style = MaterialTheme.typography.bodyMedium
+    val ink = color.copy(alpha = .85f)
     if (!running) {
-        Text(text, Modifier.padding(top = 4.dp, bottom = 4.dp), style = style)
+        Box(Modifier.padding(top = 4.dp, bottom = 4.dp)) { RichText(text, style, ink, compact = true) }
         return
     }
+    val scroll = rememberScrollState()
+    LaunchedEffect(scroll) {
+        var end = 0
+        snapshotFlow { scroll.maxValue }.collect { max ->
+            if (scroll.value >= end - 8) scroll.scrollTo(max)
+            end = max
+        }
+    }
     Box(
-        Modifier.fillMaxWidth().heightIn(max = 132.dp).clipToBounds()
+        Modifier.fillMaxWidth().heightIn(max = 160.dp)
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
             .drawWithContent {
                 drawContent()
-                drawRect(Brush.verticalGradient(0f to Color.Transparent, .35f to Color.Black, endY = size.height),
-                    blendMode = BlendMode.DstIn)
-            },
-        contentAlignment = Alignment.BottomStart,
+                // The top edge fades only when there is more above it.
+                if (scroll.value > 0) drawRect(Brush.verticalGradient(0f to Color.Transparent, 1f to Color.Black,
+                    endY = 28.dp.toPx()), size = size.copy(height = 28.dp.toPx()), blendMode = BlendMode.DstIn)
+            }
+            .verticalScroll(scroll),
     ) {
-        Text(text, Modifier.wrapContentHeight(Alignment.Bottom, unbounded = true).padding(vertical = 4.dp), style = style)
+        Box(Modifier.padding(vertical = 4.dp)) { RichText(text, style, ink, compact = true) }
     }
 }
 

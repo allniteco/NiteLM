@@ -122,7 +122,7 @@ fun NiteApp(
         keyboard?.hide()
     }
     val route = Destination.entries.firstOrNull { it.name == routeName } ?: Destination.Chat
-    val conversation = route == Destination.Chat || route == Destination.Focus
+    val conversation = route == Destination.Chat
     val motion = remember { SeekableTransitionState(route) }
     val transition = rememberTransition(motion, label = "Soft Slide")
     val ime = WindowInsets.ime
@@ -364,12 +364,10 @@ fun NiteApp(
                                                     )
                                                 }
                                             } else {
-                                                ChatScreen(state, vm, false, composerHeight, { modeSheet = true }, ::go, draft::setTextAndPlaceCursorAtEnd,
+                                                ChatScreen(state, vm, composerHeight, { modeSheet = true }, ::go, draft::setTextAndPlaceCursorAtEnd,
                                                     onNewChat = ::startNewChat)
                                             }
                                         }
-                                        Destination.Focus ->
-                                            ChatScreen(state, vm, true, composerHeight, { modeSheet = true }, ::go, draft::setTextAndPlaceCursorAtEnd)
                                         Destination.History, Destination.Projects ->
                                             HistoryScreen(state, ::openChat, { go(Destination.Projects) },
                                                 screen == Destination.Projects, ::manage)
@@ -689,7 +687,6 @@ private fun PromptStarters(setDraft: (String) -> Unit) {
 private fun ChatScreen(
     state: UiState,
     vm: NiteViewModel,
-    focus: Boolean,
     composerHeight: IntState,
     onMode: () -> Unit,
     go: (Destination) -> Unit,
@@ -729,14 +726,16 @@ private fun ChatScreen(
         }
     }
     LaunchedEffect(list, visibleMessages.size, state.generating) {
+        // A new question brings the conversation back to its end, even if the person had scrolled up to read.
+        if (state.generating) followTail = true
         if (conversation != null && followTail && !list.isScrollInProgress) {
-            val tail = visibleMessages.size + (if (focus) 0 else 2) +
-                (if (state.model == null) 1 else 0) + (if (state.generating) 1 else 0) - 1
-            list.requestScrollToItem(tail.coerceAtLeast(0))
+            val tail = visibleMessages.size + (if (state.model == null) 1 else 0) + (if (state.generating) 1 else 0)
+            list.requestScrollToItem(tail.coerceAtLeast(0), Int.MAX_VALUE)
         }
-        if (state.generating) vm.streamingPreview.collect {
-            if (followTail && !list.isScrollInProgress && list.layoutInfo.totalItemsCount > 0) {
-                list.requestScrollToItem(lastIndex)
+        // Anything that grows past the end (answer text, the live reasoning, its stages) is followed, not only tokens.
+        if (state.generating) snapshotFlow { list.canScrollForward }.collect { more ->
+            if (more && followTail && !list.isScrollInProgress && list.layoutInfo.totalItemsCount > 0) {
+                list.requestScrollToItem(lastIndex, Int.MAX_VALUE)
             }
         }
     }
@@ -774,7 +773,7 @@ private fun ChatScreen(
                     .semantics { heading() },
                 style = MaterialTheme.typography.titleLarge,
             )
-            if (!focus) modeControl()
+            modeControl()
             if (state.model == null) modelAction()
             Spacer(Modifier.height(8.dp))
             PromptStarters(setDraft)
@@ -790,7 +789,7 @@ private fun ChatScreen(
             contentPadding = messagePadding,
             verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
-            if (!focus) item("mode") { modeControl() }
+            item("mode") { modeControl() }
             if (state.model == null) item("model") { modelAction() }
             items(visibleMessages, key = { it.id }, contentType = { it.user }) { message ->
                 val canRetry = !state.generating && !state.modelBusy && !state.storageError &&
@@ -819,7 +818,6 @@ private fun ChatScreen(
                     RichText(preview)
                 }
             }
-            if (!focus) item("focus") { TextButton(onClick = { go(Destination.Focus) }) { Text("Focus") } }
         }
       }
         if (canJump) {
