@@ -124,8 +124,8 @@ fun NiteApp(
     val density = LocalDensity.current
     val imeTarget = WindowInsets.imeAnimationTarget
     val keyboardUp by remember(imeTarget, density) { derivedStateOf { imeTarget.getBottom(density) > 0 } }
-    // Reference: the layout follows the keyboard up, but on hide it settles on its own fast spring while the
-    // keyboard is still sliding out underneath, so dismissing feels quicker than the system animation.
+    // Reference: the composer's position rides on the real keyboard, but its shape (two rows, margins, hint)
+    // follows the keyboard only on the way up; on hide it collapses on its own fast spring from the first frame.
     val keyboardHide = remember { Animatable(0f) }
     LaunchedEffect(keyboardUp) {
         if (keyboardUp) return@LaunchedEffect
@@ -142,7 +142,7 @@ fun NiteApp(
                 if (keyboardUp) ime.getBottom(density) else keyboardHide.value.roundToInt()
         }
     }
-    val imeVisible by remember(keyboardInsets, density) { derivedStateOf { keyboardInsets.getBottom(density) > 0 } }
+    val imeVisible by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
     LaunchedEffect(route, state.preferences.reducedMotion) {
         if (state.preferences.reducedMotion) motion.snapTo(route) else motion.animateTo(route)
     }
@@ -249,7 +249,7 @@ fun NiteApp(
             (route == Destination.Models || route == Destination.Settings) &&
             backStack.singleOrNull() == Destination.Chat.name)
         val dockBottom = WindowInsets.navigationBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Bottom)
-        val safeBottom = WindowInsets.systemBars.union(WindowInsets.displayCutout).union(keyboardInsets).only(WindowInsetsSides.Bottom)
+        val safeBottom = WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)
         val safeSides = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
         val composerBottom = if (showEmptyHome) {
             safeBottom.union(dockBottom.add(WindowInsets(bottom = HomeDockClearance)))
@@ -443,7 +443,8 @@ fun NiteApp(
                             }
                         }
                     }
-                    AnimatedVisibility(showDock && !imeVisible, Modifier.align(Alignment.BottomCenter), chromeEnter, chromeExit) {
+                    // Reference: the dock is back in place as soon as the keyboard starts hiding, under the sliding keyboard.
+                    AnimatedVisibility(showDock && !keyboardUp, Modifier.align(Alignment.BottomCenter), chromeEnter, chromeExit) {
                         HomeDock(route, ::switchHomeDestination, Modifier.windowInsetsPadding(dockBottom.union(safeSides)))
                     }
                     SnackbarHost(
@@ -587,12 +588,15 @@ private fun Composer(
     val imeProgress = rememberImeProgress(keyboard)
     // Read at placement, so the hint glides from start (keyboard up) to centre (down) without recomposing.
     val hintAlignment = remember(imeProgress) { Alignment { size, space, dir -> BiasAlignment(-imeProgress(), 0f).align(size, space, dir) } }
-    // Focus follows where the keyboard is heading, so Back drops the cursor at once.
+    // Reference: focus is dropped only after the keyboard is fully down; clearing it mid-slide sends a second
+    // hide that restarts the system animation and lets the keyboard cover the composer. The cursor is hidden
+    // from the first frame instead, so it never sits apart from the gliding hint.
     val focusManager = LocalFocusManager.current
     val imeTarget = WindowInsets.imeAnimationTarget
     val density = LocalDensity.current
     val keyboardUp by remember(imeTarget, density) { derivedStateOf { imeTarget.getBottom(density) > 0 } }
-    LaunchedEffect(keyboardUp) { if (!keyboardUp) focusManager.clearFocus() }
+    val imeShown = WindowInsets.isImeVisible
+    LaunchedEffect(imeShown) { if (!imeShown) focusManager.clearFocus() }
     Surface(
         modifier = Modifier.testTag("floating-composer").clip(shape),
         shape = shape,
@@ -604,7 +608,7 @@ private fun Composer(
                 state = draft,
                 modifier = Modifier.fillMaxWidth().padding(inputPadding),
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = contentColor),
-                cursorBrush = SolidColor(colors.primary),
+                cursorBrush = SolidColor(if (imeShown && !keyboardUp) Color.Transparent else colors.primary),
                 lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 6),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
                 decorator = { field ->
