@@ -127,9 +127,16 @@ fun NiteApp(
     // Reference: the composer's position rides on the real keyboard, but its shape (two rows, margins, hint)
     // follows the keyboard only on the way up; on hide it collapses on its own fast spring from the first frame.
     val keyboardHide = remember { Animatable(0f) }
+    var keyboardHeight by remember { mutableIntStateOf(0) }
     LaunchedEffect(keyboardUp) {
-        if (keyboardUp) return@LaunchedEffect
-        keyboardHide.snapTo(ime.getBottom(density).toFloat())
+        // Tracks the keyboard while it is up, so the first hide frame starts from its height instead of a stale 0.
+        if (keyboardUp) {
+            snapshotFlow { ime.getBottom(density) to imeTarget.getBottom(density) }.collect { (current, target) ->
+                keyboardHide.snapTo(current.toFloat())
+                if (target > 0) keyboardHeight = target
+            }
+            return@LaunchedEffect
+        }
         if (state.preferences.reducedMotion) keyboardHide.snapTo(0f)
         else keyboardHide.animateTo(0f, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium))
     }
@@ -143,6 +150,17 @@ fun NiteApp(
         }
     }
     val imeVisible by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
+    // 0 = keyboard down, 1 = fully up. Measured against the remembered keyboard height: the system resets its
+    // animation source to 0 a frame before the hide spring lands, which made the last frame read as fully open.
+    val reducedMotion = state.preferences.reducedMotion
+    val keyboardProgress: () -> Float = remember(keyboardInsets, density, reducedMotion) {
+        {
+            val current = keyboardInsets.getBottom(density)
+            val height = keyboardHeight
+            if (reducedMotion || height == 0) { if (current > 0) 1f else 0f }
+            else (current.toFloat() / height).coerceIn(0f, 1f)
+        }
+    }
     LaunchedEffect(route, state.preferences.reducedMotion) {
         if (state.preferences.reducedMotion) motion.snapTo(route) else motion.animateTo(route)
     }
@@ -411,7 +429,7 @@ fun NiteApp(
                         }
                     }
                     AnimatedVisibility(conversation, Modifier.align(Alignment.BottomCenter), chromeEnter, chromeExit) {
-                        val margins = rememberComposerPadding(keyboardInsets, collapsed = NiteChrome.composerMargin, expanded = NiteChrome.composerFocusedMargin)
+                        val margins = rememberComposerPadding(keyboardProgress, collapsed = NiteChrome.composerMargin, expanded = NiteChrome.composerFocusedMargin)
                         Box(
                             Modifier.fillMaxWidth()
                                 // Reference: messages fade into the background over 40 dp from the composer's top edge.
@@ -438,7 +456,7 @@ fun NiteApp(
                                         else if (vm.send(draft.text.toString())) { draft.clearText() }
                                     },
                                     state.ready && !state.storageError && state.model != null && !state.modelBusy,
-                                    keyboardInsets,
+                                    keyboardProgress,
                                 )
                             }
                         }
@@ -529,32 +547,14 @@ fun NiteApp(
 }
 
 fun modeIcon(mode: Mode): ImageVector = if (mode == Mode.Lite) NiteIcons.Bolt else NiteIcons.Tune
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun rememberImeProgress(ime: WindowInsets): () -> Float {
-    val source = WindowInsets.imeAnimationSource
-    val target = WindowInsets.imeAnimationTarget
-    val density = LocalDensity.current
-    val reducedMotion = LocalReducedMotion.current
-    return remember(ime, source, target, density, reducedMotion) {
-        {
-            val current = ime.getBottom(density)
-            if (reducedMotion) { if (current > 0) 1f else 0f }
-            else if (current == 0) 0f
-            else current.toFloat() / maxOf(current, source.getBottom(density), target.getBottom(density))
-        }
-    }
-}
-
 // Padding is read during measurement, so IME frames don't recompose the composer.
 @Composable
 private fun rememberComposerPadding(
-    keyboard: WindowInsets,
+    progress: () -> Float,
     collapsed: Dp,
     expanded: Dp,
     expandedBottom: Dp = 0.dp,
 ): PaddingValues {
-    val progress = rememberImeProgress(keyboard)
     return remember(progress, collapsed, expanded, expandedBottom) {
         object : PaddingValues {
             private fun horizontal() = collapsed + (expanded - collapsed) * progress()
@@ -574,20 +574,19 @@ private fun Composer(
     onTools: () -> Unit,
     onSend: () -> Unit,
     ready: Boolean,
-    keyboard: WindowInsets,
+    keyboardProgress: () -> Float,
 ) {
     val colors = MaterialTheme.colorScheme
     val contentColor = colors.onSurface
     val surface = chromeSurface()
     // Reference: as the keyboard rises the field moves above a tools row, so the composer grows to two rows.
-    val inputPadding = rememberComposerPadding(keyboard, collapsed = 56.dp, expanded = 14.dp, expandedBottom = 48.dp)
+    val inputPadding = rememberComposerPadding(keyboardProgress, collapsed = 56.dp, expanded = 14.dp, expandedBottom = 48.dp)
     val empty by remember(draft) { derivedStateOf { draft.text.isEmpty() } }
     val canSend by remember(draft) { derivedStateOf { draft.text.isNotBlank() } }
     val shape = NiteChrome.composerShape
     // Reference: closing the keyboard also drops focus, so no cursor is left beside the re-centred hint.
-    val imeProgress = rememberImeProgress(keyboard)
     // Read at placement, so the hint glides from start (keyboard up) to centre (down) without recomposing.
-    val hintAlignment = remember(imeProgress) { Alignment { size, space, dir -> BiasAlignment(-imeProgress(), 0f).align(size, space, dir) } }
+    val hintAlignment = remember(keyboardProgress) { Alignment { size, space, dir -> BiasAlignment(-keyboardProgress(), 0f).align(size, space, dir) } }
     // Reference: focus is dropped only after the keyboard is fully down; clearing it mid-slide sends a second
     // hide that restarts the system animation and lets the keyboard cover the composer. The cursor is hidden
     // from the first frame instead, so it never sits apart from the gliding hint.
