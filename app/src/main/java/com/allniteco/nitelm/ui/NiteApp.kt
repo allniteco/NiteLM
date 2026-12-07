@@ -505,28 +505,34 @@ fun NiteApp(
 }
 
 fun modeIcon(mode: Mode): ImageVector = if (mode == Mode.Lite) NiteIcons.Bolt else NiteIcons.Tune
-// Padding is read during measurement, so IME frames don't recompose the composer.
 @OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun rememberImeProgress(): () -> Float {
+    val ime = WindowInsets.ime
+    val source = WindowInsets.imeAnimationSource
+    val target = WindowInsets.imeAnimationTarget
+    val density = LocalDensity.current
+    val reducedMotion = LocalReducedMotion.current
+    return remember(ime, source, target, density, reducedMotion) {
+        {
+            val current = ime.getBottom(density)
+            if (reducedMotion) { if (current > 0) 1f else 0f }
+            else if (current == 0) 0f
+            else current.toFloat() / maxOf(current, source.getBottom(density), target.getBottom(density))
+        }
+    }
+}
+
+// Padding is read during measurement, so IME frames don't recompose the composer.
 @Composable
 private fun rememberComposerPadding(
     collapsed: Dp,
     expanded: Dp,
     expandedBottom: Dp = 0.dp,
 ): PaddingValues {
-    val ime = WindowInsets.ime
-    val source = WindowInsets.imeAnimationSource
-    val target = WindowInsets.imeAnimationTarget
-    val density = LocalDensity.current
-    val reducedMotion = LocalReducedMotion.current
-    return remember(ime, source, target, density, reducedMotion, collapsed, expanded, expandedBottom) {
+    val progress = rememberImeProgress()
+    return remember(progress, collapsed, expanded, expandedBottom) {
         object : PaddingValues {
-            private fun progress(): Float {
-                val current = ime.getBottom(density)
-                if (reducedMotion) return if (current > 0) 1f else 0f
-                if (current == 0) return 0f
-                return current.toFloat() / maxOf(current, source.getBottom(density), target.getBottom(density))
-            }
-
             private fun horizontal() = collapsed + (expanded - collapsed) * progress()
             override fun calculateLeftPadding(layoutDirection: LayoutDirection) = horizontal()
             override fun calculateRightPadding(layoutDirection: LayoutDirection) = horizontal()
@@ -554,7 +560,10 @@ private fun Composer(
     val canSend by remember(draft) { derivedStateOf { draft.text.isNotBlank() } }
     val shape = NiteChrome.composerShape
     // Reference: closing the keyboard also drops focus, so no cursor is left beside the re-centred hint.
-    // Both follow where the keyboard is heading, not where it is, so Back re-centres the hint at once.
+    val imeProgress = rememberImeProgress()
+    // Read at placement, so the hint glides from start (keyboard up) to centre (down) without recomposing.
+    val hintAlignment = remember(imeProgress) { Alignment { size, space, dir -> BiasAlignment(-imeProgress(), 0f).align(size, space, dir) } }
+    // Focus follows where the keyboard is heading, so Back drops the cursor at once.
     val focusManager = LocalFocusManager.current
     val imeTarget = WindowInsets.imeAnimationTarget
     val density = LocalDensity.current
@@ -576,13 +585,12 @@ private fun Composer(
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
                 decorator = { field ->
                     Box(
-                        Modifier.heightIn(min = 46.dp).padding(vertical = 10.dp),
+                        Modifier.fillMaxWidth().heightIn(min = 46.dp).padding(vertical = 10.dp),
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         // The reference composer centres its hint while the keyboard is down.
-                        if (empty) Text("Ask NiteLM", Modifier.fillMaxWidth(), color = colors.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodyLarge,
-                            textAlign = if (keyboardUp) TextAlign.Start else TextAlign.Center)
+                        if (empty) Text("Ask NiteLM", Modifier.align(hintAlignment), color = colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodyLarge)
                         field()
                     }
                 },
