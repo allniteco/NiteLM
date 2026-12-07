@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -81,6 +82,8 @@ private class Eye(
     /** Closed-arc bend: + is a happy ∩, - a sleepy ∪. */ val curve: Float = -1.5f,
     /** 1 = an x. */ val cross: Float = 0f,
     val stroke: Float = 5f,
+    /** 1 = a heart. */ val heart: Float = 0f,
+    /** 1 = a four-point star. */ val star: Float = 0f,
 )
 
 private class Face(
@@ -88,26 +91,45 @@ private class Face(
     val mouthY: Float = 97f, val mouthW: Float = 0f, val smile: Float = 0f, val mouthStroke: Float = 5f,
     val mouthO: Float = 0f, val barW: Float = 0f, val barH: Float = 0f,
     val dots: Float = 0f, val sink: Float = 0f, val tilt: Float = 0f, val stretch: Float = 0f,
+    /** Soft rosy cheeks. */ val blush: Float = 0f,
 )
 
 private fun lerp(a: Eye, b: Eye, t: Float) = Eye(lerp(a.x, b.x, t), lerp(a.y, b.y, t), lerp(a.w, b.w, t), lerp(a.h, b.h, t),
-    lerp(a.open, b.open, t), lerp(a.curve, b.curve, t), lerp(a.cross, b.cross, t), lerp(a.stroke, b.stroke, t))
+    lerp(a.open, b.open, t), lerp(a.curve, b.curve, t), lerp(a.cross, b.cross, t), lerp(a.stroke, b.stroke, t),
+    lerp(a.heart, b.heart, t), lerp(a.star, b.star, t))
 
 private fun lerp(a: Face, b: Face, t: Float) = Face(lerp(a.left, b.left, t), lerp(a.right, b.right, t),
     lerp(a.mouthY, b.mouthY, t), lerp(a.mouthW, b.mouthW, t), lerp(a.smile, b.smile, t), lerp(a.mouthStroke, b.mouthStroke, t),
     lerp(a.mouthO, b.mouthO, t), lerp(a.barW, b.barW, t), lerp(a.barH, b.barH, t),
-    lerp(a.dots, b.dots, t), lerp(a.sink, b.sink, t), lerp(a.tilt, b.tilt, t), lerp(a.stretch, b.stretch, t))
+    lerp(a.dots, b.dots, t), lerp(a.sink, b.sink, t), lerp(a.tilt, b.tilt, t), lerp(a.stretch, b.stretch, t),
+    lerp(a.blush, b.blush, t))
 
 private val Neutral = Face(Eye(70f, 79.5f, 10f, 19f), Eye(110f, 79.5f, 10f, 19f))
 private val Happy = Face(Eye(70f, 78f, 10f, 19f, 0f, 8.5f, stroke = 6f), Eye(110f, 78f, 10f, 19f, 0f, 8.5f, stroke = 6f),
     mouthY = 91f, mouthW = 14f, smile = 5.5f, mouthStroke = 6f)
-private val Wink = Face(Eye(70f, 79.5f, 10f, 19f), Eye(110f, 80f, 9f, 19f, 0f, 5f), mouthY = 97f, mouthW = 12f, smile = 2.5f)
 private val Talk = Face(Eye(70f, 75.5f, 10f, 19f), Eye(110f, 75.5f, 10f, 19f), mouthY = 97f, barW = 20f, barH = 8f)
 private val Dizzy = Face(Eye(70f, 78f, 10f, 12f, cross = 1f), Eye(110f, 78f, 10f, 12f, cross = 1f),
     mouthY = 99f, mouthW = 12f, smile = -3.5f, mouthStroke = 4f)
 private val Sleepy = Face(Eye(70f, 82f, 9f, 19f, 0f, -3f), Eye(110f, 82f, 9f, 19f, 0f, -3f), sink = 8f)
 private val Thinking = Face(Eye(66f, 80f, 10f, 10f), Eye(114f, 80f, 10f, 10f), dots = 1f, stretch = 1f)
-private val Curious = Face(Eye(75.5f, 75.5f, 11f, 21f), Eye(107.5f, 78f, 11f, 16f), tilt = -9f)
+
+// Tap reactions, one after another so every tap feels new.
+/** Beaming: happy arcs, rosy cheeks and a wide smile. */
+private val Delighted = Face(Eye(70f, 78f, 10f, 19f, 0f, 9f, stroke = 6f), Eye(110f, 78f, 10f, 19f, 0f, 9f, stroke = 6f),
+    mouthY = 92f, mouthW = 16f, smile = 6f, mouthStroke = 6f, blush = 1f)
+/** Heart eyes and a small smile. */
+private val Adoring = Face(Eye(70f, 79f, 22f, 22f, heart = 1f), Eye(110f, 79f, 22f, 22f, heart = 1f),
+    mouthY = 96f, mouthW = 10f, smile = 3f, blush = .7f)
+/** Starry eyes, wonder-struck, mouth a little "o". */
+private val Starstruck = Face(Eye(70f, 78f, 18f, 18f, star = 1f), Eye(110f, 78f, 18f, 18f, star = 1f),
+    mouthY = 97f, mouthO = 4.5f, stretch = .4f)
+/** Bashful: looks down and aside, cheeks pink, tiny smile. */
+private val Shy = Face(Eye(68f, 84f, 9f, 13f), Eye(106f, 84f, 9f, 13f), mouthY = 98f, mouthW = 8f, smile = 2f,
+    blush = 1f, tilt = 6f, sink = 2f)
+/** Giggling: eyes squeezed into happy arcs, the body shakes with laughter. */
+private val Giggle = Face(Eye(70f, 80f, 10f, 19f, 0f, 6f, stroke = 6f), Eye(110f, 80f, 10f, 19f, 0f, 6f, stroke = 6f),
+    mouthY = 95f, mouthO = 5.5f, blush = .5f)
+private val TapReactions = listOf(Delighted, Adoring, Starstruck, Shy, Giggle)
 
 private class FaceMorph(start: Face) {
     var from by mutableStateOf(start)
@@ -158,6 +180,10 @@ internal fun PeekBot(
     val squash = remember { Animatable(1f) }
     val hop = remember { Animatable(0f) }
     val dizzy = remember { Animatable(0f) }
+    val giggle = remember { Animatable(0f) }
+    // How far into its doze the bot is: asleep, it floats gently where it is.
+    val doze = remember { Animatable(0f) }
+    var taps by remember { mutableIntStateOf(0) }
     val appear = remember { Animatable(if (motion) 0f else 1f) }
     val transition = rememberInfiniteTransition(label = "bot")
     val breath = if (motion) transition.animateFloat(0f, 1f,
@@ -220,6 +246,8 @@ internal fun PeekBot(
             squash.animateTo(1f, spring(.5f, 300f))
         }
     }
+
+    LaunchedEffect(asleep, motion) { if (!motion) doze.snapTo(0f) else doze.animateTo(if (asleep) 1f else 0f, tween(if (asleep) 2600 else 500, easing = FastOutSlowInEasing)) }
 
     val face = reaction ?: when {
         activity == BotActivity.Processing -> Thinking
@@ -366,10 +394,15 @@ internal fun PeekBot(
             .then(if (!alive) Modifier else Modifier.pointerInput(Unit) {
                 detectTapGestures {
                     wake()
-                    when (Random.nextInt(3)) {
-                        0 -> react(Happy, 1300, jump = true)
-                        1 -> react(Wink, 1000)
-                        else -> react(Curious, 1300)
+                    // Each tap shows the next feeling, so it never repeats twice in a row.
+                    when (val feeling = TapReactions[taps++ % TapReactions.size]) {
+                        Delighted -> react(feeling, 1300, jump = true)
+                        Adoring -> react(feeling, 1600, jump = true)
+                        Giggle -> {
+                            react(feeling, 1200)
+                            scope.launch { giggle.snapTo(0f); giggle.animateTo(1f, tween(1000, easing = LinearEasing)) }
+                        }
+                        else -> react(feeling, 1500)
                     }
                 }
             }),
@@ -385,7 +418,11 @@ internal fun PeekBot(
         val wobble = if (reaction === Dizzy) sin(spin * 6 * PI).toFloat() * 11f * (1f - spin) else 0f
         translate((size.width - 180f * unit) / 2, (size.height - 160f * unit) / 2) {
             scale(unit, Offset.Zero) {
-                val bob = if (talking) sin(2 * PI * 6 * c).toFloat() * .8f else 0f
+                val bob = (if (talking) sin(2 * PI * 6 * c).toFloat() * .8f else 0f) +
+                    // Asleep: a slow float up and down, one breath of air per loop.
+                    sin(2 * PI * c).toFloat() * 5f * doze.value +
+                    // Giggling: quick little hops that fade out.
+                    (if (reaction === Giggle) -abs(sin(giggle.value * 7 * PI).toFloat()) * 3.5f * (1f - giggle.value) else 0f)
                 translate(g.x * 1.5f, hop.value + (1f - appear.value) * 40f + f.sink + bob) {
                     rotate(f.tilt + lean.value + g.x * 2.5f + wobble, Offset(90f, 82f)) {
                         // Breathing; loading a model swells the whole silhouette in and out.
@@ -397,6 +434,9 @@ internal fun PeekBot(
                             val wave = { i: Int -> if (f.dots > .01f) -3.5f * f.dots * max(0f, sin(2 * PI * 5 * c - i * .9).toFloat()) else 0f }
                             eye(f.left, cut, blink.value, Offset(ex, ey + wave(0)))
                             eye(f.right, cut, blink.value, Offset(ex, ey + wave(2)))
+                            if (f.blush > .01f) for (cx in listOf(56f, 124f)) {
+                                drawOval(Blush.copy(alpha = .55f * f.blush), Offset(cx - 8f + ex * .5f, 90f + ey), Size(16f, 8f))
+                            }
                             if (f.dots > .01f) drawCircle(cut, 5f * f.dots, Offset(90f, 80f + wave(1)))
                             val mx = 90f + g.x * 3.5f
                             if (f.mouthW > .5f) drawPath(Path().apply {
@@ -411,6 +451,11 @@ internal fun PeekBot(
                                 drawRoundRect(cut, Offset(mx - f.barW / 2, f.mouthY + ey - bh / 2), Size(f.barW, bh), CornerRadius(min(4f, bh / 2)))
                             }
                         }
+                    }
+                    if (reaction === Starstruck) for (k in 0..1) {
+                        // Two twinkles by the head, pulsing out of step.
+                        val pulse = (sin(2 * PI * 3 * c + k * PI).toFloat() * .5f + .5f)
+                        sparkle(ink.copy(alpha = .4f + .6f * pulse), Offset(if (k == 0) 34f else 146f, if (k == 0) 34f else 22f), 5f + 3f * pulse)
                     }
                     if (reaction === Dizzy) for (k in 0..2) {
                         // Little stars circling the head.
@@ -442,12 +487,15 @@ private fun DrawScope.eye(e: Eye, color: Color, blink: Float, shift: Offset) {
     val y = e.y + shift.y
     val open = e.open * blink
     val shown = ((open - .12f) / .25f).coerceIn(0f, 1f)
-    val solid = shown * (1f - e.cross)
+    val special = (e.heart + e.star).coerceIn(0f, 1f)
+    val solid = shown * (1f - e.cross) * (1f - special)
     if (solid > 0f) {
         val h = max(e.w * .45f, e.h * open)
         drawRoundRect(color.copy(alpha = color.alpha * solid), Offset(x - e.w / 2, y - h / 2), Size(e.w, h), CornerRadius(e.w / 2))
     }
-    val closed = (1f - shown) * (1f - e.cross)
+    val closed = (1f - shown) * (1f - e.cross) * (1f - special)
+    if (e.heart > .01f) drawPath(heart(Offset(x, y), e.w * (.6f + .4f * e.heart)), color.copy(alpha = color.alpha * e.heart))
+    if (e.star > .01f) sparkle(color.copy(alpha = color.alpha * e.star), Offset(x, y), e.w * .62f * (.6f + .4f * e.star))
     if (closed > 0f) {
         val half = e.w * .8f
         // A blink closes onto a gentle downward lid; a smile or sleep uses the face's own bend.
@@ -463,6 +511,18 @@ private fun DrawScope.eye(e: Eye, color: Color, blink: Float, shift: Offset) {
             tint, style = Stroke(5f, cap = StrokeCap.Round))
     }
 }
+
+/** A rounded heart of width [size], centred on [c]. */
+private fun heart(c: Offset, size: Float) = Path().apply {
+    val s = size / 2
+    moveTo(c.x, c.y + s * .9f)
+    cubicTo(c.x - s * 1.3f, c.y + s * .05f, c.x - s * .95f, c.y - s * 1.05f, c.x, c.y - s * .4f)
+    cubicTo(c.x + s * .95f, c.y - s * 1.05f, c.x + s * 1.3f, c.y + s * .05f, c.x, c.y + s * .9f)
+    close()
+}
+
+/** Rosy cheeks: the one colour on the bot, kept soft. */
+private val Blush = Color(0xFFFF7A9A)
 
 /** A four-point twinkle. */
 private fun DrawScope.sparkle(color: Color, center: Offset, size: Float) {

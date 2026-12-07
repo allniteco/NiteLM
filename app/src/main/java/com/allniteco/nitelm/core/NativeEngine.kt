@@ -159,8 +159,8 @@ class NativeEngine(context: Context) : IntelligenceEngine {
             var keepContext = false
             try {
                 emit(GenerationEvent.Phase(RuntimeState.Evaluating))
-                val promptTokens = NativeBridge.prepare(id, messages, budget.context, budget.output, budget.threads,
-                    p.temperature, p.topP, p.presencePenalty, p.topK, p.seed, request.continuing, thinking)
+                val promptTokens = belowUi { NativeBridge.prepare(id, messages, budget.context, budget.output, budget.threads,
+                    p.temperature, p.topP, p.presencePenalty, p.topK, p.seed, request.continuing, thinking) }
                 val evaluated = SystemClock.elapsedRealtime()
                 if (cancelled()) return@withLock
                 emit(GenerationEvent.Phase(RuntimeState.Generating))
@@ -196,7 +196,7 @@ class NativeEngine(context: Context) : IntelligenceEngine {
                         }
                         nextMemoryCheck = checkTime + 2_000
                     }
-                    val piece = NativeBridge.next(id) ?: break
+                    val piece = belowUi { NativeBridge.next(id) } ?: break
                     val now = SystemClock.elapsedRealtime()
                     if (first == null) first = now - start
                     tokens++
@@ -226,6 +226,16 @@ class NativeEngine(context: Context) : IntelligenceEngine {
 }
 
 private const val THINKING_TOKENS = 384
+
+// A little below normal: when a phone is short on CPU (low battery, heat) the interface is scheduled first and never
+// freezes while a model works. ggml's worker threads are started from these calls and inherit the same priority.
+private const val INFERENCE_PRIORITY = android.os.Process.THREAD_PRIORITY_DEFAULT + 4 * android.os.Process.THREAD_PRIORITY_LESS_FAVORABLE
+
+private inline fun <T> belowUi(block: () -> T): T {
+    val before = android.os.Process.getThreadPriority(android.os.Process.myTid())
+    android.os.Process.setThreadPriority(INFERENCE_PRIORITY)
+    try { return block() } finally { android.os.Process.setThreadPriority(before) }
+}
 
 internal class Utf8Stream {
     private val decoder = Charsets.UTF_8.newDecoder()

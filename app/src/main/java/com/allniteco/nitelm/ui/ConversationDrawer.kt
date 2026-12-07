@@ -43,7 +43,10 @@ import androidx.compose.ui.unit.dp
 import com.allniteco.nitelm.core.*
 
 /** Height over which the conversation list fades out under the bottom buttons. */
-private val DrawerListFade = 96.dp
+private val DrawerListFade = 72.dp
+
+/** The New chat, search and profile row over the bottom of the list, with its margin. */
+private val DrawerButtonsHeight = 64.dp
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -93,7 +96,8 @@ internal fun ConversationDrawer(
                 .graphicsLayer {
                     // Content follows the finger and fades in once the backdrop has blurred. No per-frame blur on
                     // the drawer itself: it costs a full-screen pass every frame and makes the slide stutter.
-                    val progress = progress()
+                    // Never past fully open: a drag beyond it would push the drawer off its edge.
+                    val progress = progress().coerceIn(0f, 1f)
                     alpha = ((progress - .15f) / .6f).coerceIn(0f, 1f)
                     translationX = -DrawerTravel.toPx() * (1f - progress) * (if (rtl) -1 else 1)
                 }
@@ -116,12 +120,17 @@ internal fun ConversationDrawer(
                 .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                 .drawWithContent {
                     drawContent()
-                    val fadeStart = ((size.height - (if (compact) DrawerListFade / 2 else DrawerListFade).toPx()) / size.height).coerceIn(0f, 1f)
-                    // Reference: rows dissolve as they pass under the status bar, as if under frosted glass.
-                    val clear = if (searching) 0f else (top.toPx() / size.height).coerceIn(0f, fadeStart)
-                    val solid = if (searching) 0f else ((top + 40.dp).toPx() / size.height).coerceIn(clear, fadeStart)
-                    drawRect(Brush.verticalGradient(0f to Color.Transparent, clear to Color.Transparent, solid to Color.Black,
-                        fadeStart to Color.Black, 1f to Color.Transparent),
+                    // One fade at both ends, like frosted glass: rows are fully gone behind the bottom buttons and
+                    // under the status bar, and dissolve over the same distance before reaching either.
+                    val h = size.height
+                    val fade = (if (compact) DrawerListFade / 2 else DrawerListFade).toPx()
+                    val under = DrawerButtonsHeight.toPx()
+                    val bottomGone = ((h - under) / h).coerceIn(0f, 1f)
+                    val bottomSolid = ((h - under - fade) / h).coerceIn(0f, bottomGone)
+                    val topGone = if (searching) 0f else (top.toPx() / h).coerceIn(0f, bottomSolid)
+                    val topSolid = if (searching) 0f else ((top + (header - top) * .9f).toPx() / h).coerceIn(topGone, bottomSolid)
+                    drawRect(Brush.verticalGradient(0f to Color.Transparent, topGone to Color.Transparent, topSolid to Color.Black,
+                        bottomSolid to Color.Black, bottomGone to Color.Transparent, 1f to Color.Transparent),
                         blendMode = BlendMode.DstIn)
                 },
                 contentPadding = PaddingValues(top = if (searching) 8.dp else header + 8.dp, bottom = 80.dp)) {

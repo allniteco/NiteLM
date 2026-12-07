@@ -127,9 +127,9 @@ internal fun ThinkingPanel(trace: Trace, live: Boolean, reducedMotion: Boolean) 
         // One size animation, with the text clipped as it folds: fading it out first left a blank band that the
         // answer below only caught up with afterwards (the "black screen" on collapse).
         AnimatedVisibility(open,
-            enter = expandVertically(tween(240, easing = FastOutSlowInEasing), expandFrom = Alignment.Top) +
-                fadeIn(tween(200, delayMillis = 40)),
-            exit = shrinkVertically(tween(220, easing = FastOutSlowInEasing), shrinkTowards = Alignment.Top)) {
+            enter = expandVertically(tween(180, easing = FastOutSlowInEasing), expandFrom = Alignment.Top) +
+                fadeIn(tween(150, delayMillis = 30)),
+            exit = shrinkVertically(tween(160, easing = FastOutSlowInEasing), shrinkTowards = Alignment.Top)) {
             Column(Modifier.padding(start = 6.dp, top = 4.dp)) {
                 trace.steps.forEachIndexed { index, step ->
                     val last = index == trace.steps.lastIndex

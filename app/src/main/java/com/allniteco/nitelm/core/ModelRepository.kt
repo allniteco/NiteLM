@@ -161,12 +161,20 @@ class ModelRepository(private val context: Context) {
     suspend fun verifiedFile(model: LocalModel): File {
         requireAdmittedModel(model.sha256, model.size)
         val source = file(model)
+        // Hashing a whole model takes seconds; a file this process already verified, unchanged in size and time
+        // since, is the same file, so switching back to it loads at once.
+        val stamp = Triple(source.absolutePath, source.length(), source.lastModified())
+        if (verified[model.sha256] == stamp) return source
         val job = currentCoroutineContext()
         HuggingFaceTransfer.verify(source, model.size, model.sha256) { job.ensureActive() }
+        verified[model.sha256] = stamp
         return source
     }
 
+    private val verified = java.util.concurrent.ConcurrentHashMap<String, Triple<String, Long, Long>>()
+
     fun remove(model: LocalModel) {
+        verified.remove(model.sha256)
         if (!file(model).delete()) throw IOException("Could not remove the model")
     }
 

@@ -4,6 +4,15 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -91,9 +100,6 @@ internal fun effortLabel(state: UiState): AnnotatedString = buildAnnotatedString
     append(Effort.of(state).label)
 }
 
-/** Apple's system blue, as the reference fills its track with its own accent. */
-private val SystemBlue = Color(0xFF0A84FF)
-
 /**
  * Reference (ChatGPT's model switch), made NiteLM's own: the screen dims, the installed models sit in a segmented
  * pill at the top, and the composer becomes a large three-stop slider under the current choice. The keyboard stays.
@@ -110,11 +116,11 @@ internal fun ModelPicker(
     val dark = LocalDarkAppearance.current
     val reduced = LocalReducedMotion.current
     val shown = remember { Animatable(if (reduced) 1f else 0f) }
-    LaunchedEffect(Unit) { shown.animateTo(1f, spring(.9f, 500f)) }
+    LaunchedEffect(Unit) { shown.animateTo(1f, spring(.9f, 900f)) }
     Box(
         Modifier.fillMaxSize()
             .graphicsLayer { alpha = shown.value.coerceIn(0f, 1f) }
-            .background(colors.background.copy(alpha = .86f))
+            .background(colors.background.copy(alpha = .94f))
             .clickable(remember { MutableInteractionSource() }, null, onClickLabel = "Close", onClick = onDismiss),
     ) {
         if (state.models.isNotEmpty()) Row(
@@ -152,82 +158,134 @@ internal fun ModelPicker(
                 color = colors.onSurface,
             )
             Spacer(Modifier.height(6.dp))
-            Text(effort.caption, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+            Text(effort.caption, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
             Spacer(Modifier.height(24.dp))
             EffortSlider(effort, onEffort)
         }
     }
 }
 
+/** Each answer style's colour, from a calm green through Apple's blue to a deep violet for careful reasoning. */
+private val EffortTint = listOf(Color(0xFF30D158), Color(0xFF0A84FF), Color(0xFF8E5CF7))
+
+private fun tintAt(position: Float): Color {
+    val i = position.toInt().coerceIn(0, EffortTint.size - 2)
+    return lerp(EffortTint[i], EffortTint[i + 1], (position - i).coerceIn(0f, 1f))
+}
+
+/**
+ * A large glass-like pill with three stops: the fill takes the colour of the style under the thumb, the white thumb
+ * swells while held, and each stop clicks under the finger. Tapping, dragging and the labels below all choose a stop.
+ */
 @Composable
 private fun EffortSlider(effort: Effort, onEffort: (Effort) -> Unit) {
     val dark = LocalDarkAppearance.current
+    val colors = MaterialTheme.colorScheme
+    val haptics = LocalHapticFeedback.current
     val stops = Effort.entries.size - 1
     val position = remember { Animatable(effort.ordinal.toFloat()) }
+    val press = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(effort) { position.animateTo(effort.ordinal.toFloat(), spring(.82f, 600f)) }
+    // Gesture handlers outlive recompositions, so they read the current choice, never the one they started with.
+    val current by rememberUpdatedState(effort)
+    val choose by rememberUpdatedState(onEffort)
+    LaunchedEffect(effort) { position.animateTo(effort.ordinal.toFloat(), spring(.78f, 520f)) }
     fun settle(to: Int) {
         val target = Effort.entries[to.coerceIn(0, stops)]
-        scope.launch { position.animateTo(target.ordinal.toFloat(), spring(.82f, 600f)) }
-        if (target != effort) onEffort(target)
-    }
-    BoxWithConstraints(
-        Modifier.fillMaxWidth().height(96.dp).clip(CircleShape)
-            .background(if (dark) Color(0xFF2C2C2E) else Color(0xFFE5E5EA))
-            .semantics {
-                contentDescription = "Answer style"
-                stateDescription = effort.label
-            }
-            // The track takes its own touches, so a tap on it never closes the picker underneath.
-            .pointerInput(Unit) { detectTapGestures { } },
-    ) {
-        val inset = 14.dp
-        val thumb = 96.dp - inset * 2
-        val travel = maxWidth - inset * 2 - thumb
-        Box(
-            Modifier.fillMaxSize().padding(inset)
-                .pointerInput(travel) {
-                    val length = travel.toPx()
-                    var at = 0f
-                    detectHorizontalDragGestures(
-                        onDragStart = { at = position.value },
-                        onDragEnd = { settle(at.roundToInt()) },
-                        onDragCancel = { settle(at.roundToInt()) },
-                    ) { change, amount ->
-                        change.consume()
-                        at = (at + amount / length * stops).coerceIn(0f, stops.toFloat())
-                        scope.launch { position.snapTo(at) }
-                    }
-                }
-                .pointerInput(travel) {
-                    val length = travel.toPx()
-                    detectTapGestures { settle(((it.x - size.height / 2f) / length * stops).roundToInt()) }
-                }
-                .drawBehind {
-                    val h = size.height
-                    val x = travel.toPx() * position.value / stops
-                    // The filled part of the track runs from the start to the thumb, as in the reference.
-                    drawRoundRect(SystemBlue, Offset.Zero, Size(x + h, h), CornerRadius(h / 2))
-                    for (i in 0..stops) {
-                        val cx = h / 2 + travel.toPx() * i / stops
-                        drawCircle((if (i <= position.value + .01f) Color.White else Color.Gray).copy(alpha = .35f), h * .13f, Offset(cx, h / 2))
-                    }
-                },
-        ) {
-            Box(
-                Modifier.offset { IntOffset((travel.toPx() * position.value / stops).roundToInt(), 0) }
-                    .size(thumb).clip(CircleShape).background(Color.White),
-            )
+        scope.launch { position.animateTo(target.ordinal.toFloat(), spring(.78f, 520f)) }
+        scope.launch { press.animateTo(0f, spring(.6f, 700f)) }
+        if (target != current) {
+            haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+            choose(target)
         }
-        // One accessibility target per stop; semantics only, so touches still reach the track.
-        Row(Modifier.fillMaxSize()) {
+    }
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        BoxWithConstraints(
+            Modifier.fillMaxWidth().height(76.dp)
+                .shadow(if (dark) 0.dp else 10.dp, CircleShape, ambientColor = tintAt(position.value), spotColor = tintAt(position.value))
+                .clip(CircleShape)
+                .background(if (dark) Color(0xFF1C1C1E) else Color(0xFFF2F2F7))
+                .border(1.dp, if (dark) Color.White.copy(alpha = .08f) else Color.Black.copy(alpha = .05f), CircleShape)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = "Answer style"
+                    stateDescription = effort.label
+                }
+                // The track takes its own touches, so a tap on it never closes the picker underneath.
+                .pointerInput(Unit) { detectTapGestures { } },
+        ) {
+            val inset = 8.dp
+            val thumb = 76.dp - inset * 2
+            val travel = maxWidth - inset * 2 - thumb
+            Box(
+                Modifier.fillMaxSize().padding(inset)
+                    .pointerInput(travel) {
+                        val length = travel.toPx()
+                        var at = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                at = position.value
+                                scope.launch { press.animateTo(1f, spring(.6f, 700f)) }
+                            },
+                            onDragEnd = { settle(at.roundToInt()) },
+                            onDragCancel = { settle(at.roundToInt()) },
+                        ) { change, amount ->
+                            change.consume()
+                            val before = at.roundToInt()
+                            at = (at + amount / length * stops).coerceIn(0f, stops.toFloat())
+                            if (at.roundToInt() != before) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                            scope.launch { position.snapTo(at) }
+                        }
+                    }
+                    .pointerInput(travel) {
+                        val length = travel.toPx()
+                        detectTapGestures(
+                            onPress = {
+                                scope.launch { press.animateTo(1f, spring(.6f, 700f)) }
+                                if (!tryAwaitRelease()) scope.launch { press.animateTo(0f, spring(.6f, 700f)) }
+                            },
+                        ) { settle(((it.x - size.height / 2f) / length * stops).roundToInt()) }
+                    }
+                    .drawBehind {
+                        val h = size.height
+                        val x = travel.toPx() * position.value / stops
+                        val tint = tintAt(position.value)
+                        // The fill runs from the start to under the thumb, lighter at its leading edge like lit glass.
+                        drawRoundRect(
+                            Brush.horizontalGradient(listOf(tint.copy(alpha = .85f), tint), startX = 0f, endX = x + h),
+                            Offset.Zero, Size(x + h, h), CornerRadius(h / 2),
+                        )
+                        for (i in 0..stops) {
+                            val cx = h / 2 + travel.toPx() * i / stops
+                            val passed = i <= position.value + .01f
+                            drawCircle((if (passed) Color.White else colors.onSurfaceVariant).copy(alpha = if (passed) .55f else .35f),
+                                h * .09f, Offset(cx, h / 2))
+                        }
+                    },
+            ) {
+                Box(
+                    Modifier.offset { IntOffset((travel.toPx() * position.value / stops).roundToInt(), 0) }
+                        .size(thumb)
+                        .graphicsLayer { val s = 1f + .08f * press.value; scaleX = s; scaleY = s }
+                        .shadow(6.dp, CircleShape)
+                        .background(Color.White, CircleShape),
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        // The stops, named under the track; each is its own accessible choice.
+        Row(Modifier.fillMaxWidth()) {
             Effort.entries.forEach { e ->
-                Box(Modifier.weight(1f).fillMaxSize().semantics {
-                    role = Role.RadioButton
-                    selected = e == effort
-                    contentDescription = e.label
-                    onClick { settle(e.ordinal); true }
-                })
+                val chosen = e == effort
+                Text(
+                    e.label,
+                    Modifier.weight(1f).clip(CircleShape)
+                        .clickable(role = Role.RadioButton) { settle(e.ordinal) }
+                        .semantics { selected = chosen }
+                        .padding(vertical = 8.dp),
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal),
+                    color = if (chosen) colors.onSurface else colors.onSurfaceVariant,
+                    textAlign = when (e.ordinal) { 0 -> TextAlign.Start; stops -> TextAlign.End; else -> TextAlign.Center },
+                )
             }
         }
     }

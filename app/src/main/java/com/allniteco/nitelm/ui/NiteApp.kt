@@ -94,9 +94,8 @@ import android.content.Intent
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.compose.LifecycleResumeEffect
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.Lifecycle
+import androidx.compose.ui.platform.LocalWindowInfo
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Backdrop blur behind the open drawer; the reference reduces the app to soft shapes. */
@@ -168,7 +167,7 @@ fun NiteApp(
         val target = if (open) 1f else 0f
         scope.launch {
             if (state.preferences.reducedMotion) drawerProgress.snapTo(target)
-            else drawerProgress.animateTo(target, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow), velocity)
+            else drawerProgress.animateTo(target, spring(Spring.DampingRatioNoBouncy, 800f), velocity)
         }
     }
     fun closeDrawer() = settleDrawer(false)
@@ -291,18 +290,18 @@ fun NiteApp(
         val pageTransition: AnimatedContentTransitionScope<Destination>.() -> ContentTransform = {
             if (reduced || tabSwitch) (EnterTransition.None togetherWith ExitTransition.None using null) else {
                 val direction = if (forward) 1 else -1
-                val slide = tween<IntOffset>(300, easing = FastOutSlowInEasing)
+                val slide = tween<IntOffset>(220, easing = FastOutSlowInEasing)
                 slideInHorizontally(slide) { direction * with(density) { 40.dp.roundToPx() } } +
-                    fadeIn(tween(210, delayMillis = 90, easing = LinearOutSlowInEasing)) togetherWith
+                    fadeIn(tween(150, delayMillis = 60, easing = LinearOutSlowInEasing)) togetherWith
                     slideOutHorizontally(slide) { -direction * with(density) { 20.dp.roundToPx() } } +
-                    fadeOut(tween(90, easing = FastOutLinearInEasing)) using
+                    fadeOut(tween(70, easing = FastOutLinearInEasing)) using
                     // No size animation: it grew the page out of the top-left corner when the dock or insets changed.
                     null
             }
         }
         // Composer and dock fade with the same timing when a page change shows or hides them.
-        val chromeEnter = if (reduced || tabSwitch) EnterTransition.None else fadeIn(tween(210, delayMillis = 90, easing = LinearOutSlowInEasing))
-        val chromeExit = if (reduced || tabSwitch) ExitTransition.None else fadeOut(tween(90, easing = FastOutLinearInEasing))
+        val chromeEnter = if (reduced || tabSwitch) EnterTransition.None else fadeIn(tween(150, delayMillis = 60, easing = LinearOutSlowInEasing))
+        val chromeExit = if (reduced || tabSwitch) ExitTransition.None else fadeOut(tween(70, easing = FastOutLinearInEasing))
         val drawerShown by remember { derivedStateOf { drawerProgress.value > 0f } }
         fun backdropProgress() = (drawerProgress.value / .2f).coerceIn(0f, 1f)
         val drawerGestures = (route == Destination.Chat || drawerOpen) && (!imeVisible || drawerOpen)
@@ -618,19 +617,29 @@ private fun Composer(
     val density = LocalDensity.current
     val keyboardUp by remember(imeTarget, density) { derivedStateOf { imeTarget.getBottom(density) > 0 } }
     val imeShown = WindowInsets.isImeVisible
-    // Reference: leaving for recents hides the keyboard too, but the field keeps focus, so the keyboard is back
-    // where it was on return. Only a dismissal while the app is in front drops focus.
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var resumeKeyboard by remember { mutableStateOf(false) }
+    val chipVisible by remember { derivedStateOf { keyboardProgress() > .01f } }
+    val chipBlur = rememberBackdropBlur()
+    // Reference: leaving for recents (or another app) hides the keyboard while the app is still in front, so a
+    // hidden keyboard alone does not mean the person dismissed it. Focus is dropped only if the window still has
+    // focus a moment later; otherwise the field keeps it and the keyboard comes back on return, where it was.
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    var focused by remember { mutableStateOf(false) }
+    var restoreKeyboard by rememberSaveable { mutableStateOf(false) }
     val softKeyboard = LocalSoftwareKeyboardController.current
-    LaunchedEffect(imeShown) {
-        if (imeShown) resumeKeyboard = false
-        else if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) focusManager.clearFocus()
-        else resumeKeyboard = true
-    }
-    LifecycleResumeEffect(Unit) {
-        if (resumeKeyboard) { focusRequester.requestFocus(); softKeyboard?.show() }
-        onPauseOrDispose { }
+    LaunchedEffect(imeShown, windowFocused) {
+        when {
+            !windowFocused -> if (focused) restoreKeyboard = true
+            imeShown -> restoreKeyboard = false
+            restoreKeyboard -> {
+                restoreKeyboard = false
+                runCatching { focusRequester.requestFocus() }
+                softKeyboard?.show()
+            }
+            focused -> {
+                delay(300)
+                focusManager.clearFocus()
+            }
+        }
     }
     Surface(
         modifier = Modifier.testTag("floating-composer").clip(shape),
@@ -641,7 +650,8 @@ private fun Composer(
         Box(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp)) {
             BasicTextField(
                 state = draft,
-                modifier = Modifier.fillMaxWidth().padding(inputPadding).focusRequester(focusRequester),
+                modifier = Modifier.fillMaxWidth().padding(inputPadding).focusRequester(focusRequester)
+                    .onFocusChanged { focused = it.isFocused },
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = contentColor),
                 cursorBrush = SolidColor(if (imeShown && !keyboardUp) Color.Transparent else colors.primary),
                 lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 6),
@@ -672,7 +682,8 @@ private fun Composer(
                 modifier = Modifier.align(Alignment.BottomStart),
             )
             // Reference: the model and its effort appear beside "+" as the composer opens, fading in from a blur.
-            Text(
+            // Composed only while it can be seen: even transparent, it would sit over the field and take its taps.
+            if (chipVisible) Text(
                 effort,
                 Modifier.align(Alignment.BottomStart).padding(start = NiteChrome.actionTarget + 4.dp)
                     .heightIn(min = NiteChrome.actionTarget).wrapContentHeight()
@@ -680,9 +691,9 @@ private fun Composer(
                         val p = keyboardProgress()
                         alpha = p
                         val blur = (1f - p) * 8.dp.toPx()
-                        renderEffect = if (blur > .5f && android.os.Build.VERSION.SDK_INT >= 31) BlurEffect(blur, blur, TileMode.Decal) else null
+                        renderEffect = if (blur > .5f && chipBlur) BlurEffect(blur, blur, TileMode.Decal) else null
                     }
-                    .clip(CircleShape).clickable(enabled = keyboardUp, onClickLabel = "Change model or answer style", onClick = onEffort)
+                    .clip(CircleShape).clickable(onClickLabel = "Change model or answer style", onClick = onEffort)
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 style = MaterialTheme.typography.bodyLarge,
                 color = colors.onSurface,
