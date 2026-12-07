@@ -10,10 +10,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.allniteco.nitelm.core.NiteViewModel
+import com.allniteco.nitelm.core.ThemeChoice
 import com.allniteco.nitelm.ui.NiteApp
 
 class MainActivity : ComponentActivity() {
@@ -30,6 +32,7 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             val state by vm.state.collectAsStateWithLifecycle()
+            LaunchedEffect(state.ready, state.preferences.theme) { if (state.ready) applyNightMode(state.preferences.theme) }
             NiteApp(
                 state, vm,
                 legacyLaunch = Build.VERSION.SDK_INT < Build.VERSION_CODES.S && savedInstanceState == null,
@@ -43,6 +46,16 @@ class MainActivity : ComponentActivity() {
         if (!isChangingConfigurations) vm.onBackgrounded()
     }
 
+    // Android draws the opening screen before the app runs; the per-app night mode is how it learns the app's theme.
+    private fun applyNightMode(theme: ThemeChoice) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        getSystemService(android.app.UiModeManager::class.java).setApplicationNightMode(when (theme) {
+            ThemeChoice.System -> android.app.UiModeManager.MODE_NIGHT_AUTO
+            ThemeChoice.Light -> android.app.UiModeManager.MODE_NIGHT_NO
+            ThemeChoice.Dark -> android.app.UiModeManager.MODE_NIGHT_YES
+        })
+    }
+
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.S)
     private fun configureLaunchTransition(onRelease: () -> Unit) {
         val content = findViewById<android.view.View>(android.R.id.content)
@@ -50,6 +63,8 @@ class MainActivity : ComponentActivity() {
             override fun onPreDraw(): Boolean {
                 if (!vm.state.value.ready) return false
                 content.viewTreeObserver.removeOnPreDrawListener(this)
+                // Some launches (adb, a few launchers) skip the splash, so its exit callback never runs to show Home.
+                content.postDelayed({ onRelease() }, 2_000)
                 return true
             }
         })
@@ -59,9 +74,15 @@ class MainActivity : ComponentActivity() {
                 splash.remove()
             } else {
                 val easing = PathInterpolator(.2f, .65f, .3f, 1f)
-                splash.iconView?.animate()?.alpha(0f)
+                // Lets the intro finish before fading out, even when the app is ready sooner.
+                val introLeft = (splash.iconAnimationStart?.toEpochMilli() ?: 0L) +
+                    ((splash.iconAnimationDuration?.toMillis() ?: 0L) * (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) ValueAnimator.getDurationScale()
+                    else android.provider.Settings.Global.getFloat(contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f))).toLong() -
+                    System.currentTimeMillis()
+                val wait = introLeft.coerceIn(0L, 3000L)
+                splash.iconView?.animate()?.alpha(0f)?.setStartDelay(wait)
                     ?.setInterpolator(easing)?.setDuration(165)?.start()
-                splash.animate().alpha(0f).setDuration(240)
+                splash.animate().alpha(0f).setStartDelay(wait).setDuration(240)
                     .setInterpolator(easing)
                     .withEndAction { splash.remove() }
                     .start()

@@ -19,7 +19,6 @@ import java.io.DataInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.io.RandomAccessFile
 import java.security.MessageDigest
 
 internal fun requireAdmittedModel(hash: String, bytes: Long, production: Boolean = BuildConfig.PRODUCTION_MODEL_GATE) {
@@ -52,18 +51,7 @@ class ModelRepository(private val context: Context) {
         return try {
             if ((selected.size ?: 0) > MAX_IMPORT_BYTES) throw IOException("GGUF exceeds the import limit")
             val source = context.contentResolver.openInputStream(uri) ?: throw IOException("Could not open the selected file")
-            val metadata = DataInputStream(source.buffered()).use { input ->
-                GgufHeader(input) { length ->
-                    var remaining = length
-                    while (remaining > 0) {
-                        val skipped = input.skip(remaining)
-                        remaining -= if (skipped > 0) skipped else {
-                            input.readByte()
-                            1
-                        }
-                    }
-                }.read()
-            }
+            val metadata = readGguf(source)
             val architecture = metadata["general.architecture"]
             selected.copy(architecture = architecture, modelName = metadata["general.name"]?.take(100),
                 preflightError = if (architecture != ARCHITECTURE) "This GGUF architecture is unsupported" else null)
@@ -182,17 +170,28 @@ class ModelRepository(private val context: Context) {
         if (!file(model).delete()) throw IOException("Could not remove the model")
     }
 
-    private fun inspect(file: File, hash: String): LocalModel = RandomAccessFile(file, "r").use { data ->
-        val header = GgufHeader(data) { bytes ->
-            if (bytes > data.length() - data.filePointer) throw IOException("Truncated GGUF metadata")
-            data.seek(data.filePointer + bytes)
+    // Buffered: the vocabulary holds ~250k strings, and unbuffered reads kept startup on the splash for ~12 s.
+    private fun readGguf(source: java.io.InputStream): Map<String, String> =
+        DataInputStream(source.buffered(64 * 1024)).use { input ->
+            GgufHeader(input) { length ->
+                var remaining = length
+                while (remaining > 0) {
+                    val skipped = input.skip(remaining)
+                    remaining -= if (skipped > 0) skipped else {
+                        input.readByte()
+                        1
+                    }
+                }
+            }.read()
         }
-        val metadata = header.read()
+
+    private fun inspect(file: File, hash: String): LocalModel {
+        val metadata = readGguf(file.inputStream())
         val architecture = metadata["general.architecture"]
         if (architecture != ARCHITECTURE) throw IOException("Unsupported GGUF architecture: ${architecture ?: "unknown"}")
         val name = knownArtifacts.entries.firstOrNull { it.value.first == hash }?.key?.removeSuffix("-Q4_K_M.gguf")
             ?: metadata["general.name"]?.take(100) ?: "Imported model"
-        LocalModel(hash, name, architecture, file.length())
+        return LocalModel(hash, name, architecture, file.length())
     }
 
     companion object {

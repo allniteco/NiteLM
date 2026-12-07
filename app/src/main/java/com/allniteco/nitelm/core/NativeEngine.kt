@@ -146,6 +146,9 @@ class NativeEngine(context: Context) : IntelligenceEngine {
                         if (p.customInstructions.isNotBlank()) append("Response preferences: ").appendLine(p.customInstructions)
                         append("\nCurrent request:\n").append(message.text)
                     }
+                    } else if (request.continuing && index == relevant.lastIndex && !message.user) {
+                        // A long reply is continued from its tail, so it never outgrows the context window.
+                        message.text.takeLast(budget.context * 3 / 2).let { if (it.firstOrNull()?.isLowSurrogate() == true) it.drop(1) else it }
                     } else message.text
                     (role + content).encodeToByteArray()
                 }.toTypedArray()

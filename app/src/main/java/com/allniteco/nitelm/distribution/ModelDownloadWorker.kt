@@ -176,7 +176,7 @@ class ModelDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
         val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
         val notification = NotificationCompat.Builder(context, CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setSmallIcon(com.allniteco.nitelm.R.drawable.ic_stat_nitelm)
             .setContentTitle(artifact.label)
             .setContentText(if (verifying) "Verifying downloaded model" else "Downloading model")
             .setOnlyAlertOnce(true)

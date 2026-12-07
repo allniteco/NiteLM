@@ -44,6 +44,10 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.input.pointer.pointerInput
@@ -110,6 +114,8 @@ fun NiteApp(
     val draft = rememberTextFieldState()
     val composerHeight = remember { mutableIntStateOf(0) }
     var forward by remember { mutableStateOf(true) }
+    // Reference: switching tabs in the dock swaps the page instantly, with no slide.
+    var tabSwitch by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     fun dismissComposer() {
@@ -162,7 +168,7 @@ fun NiteApp(
         }
     }
     LaunchedEffect(route, state.preferences.reducedMotion) {
-        if (state.preferences.reducedMotion) motion.snapTo(route) else motion.animateTo(route)
+        if (state.preferences.reducedMotion || tabSwitch) motion.snapTo(route) else motion.animateTo(route)
     }
     var drawerOpen by rememberSaveable { mutableStateOf(false) }
     // 0 = closed, 1 = open. Follows the finger during a drag, as in the reference, then settles.
@@ -181,6 +187,7 @@ fun NiteApp(
     // The dock belongs to pages reached from the dock; Settings opened from the drawer has none, as in the reference.
     var dockTab by rememberSaveable { mutableStateOf(false) }
     fun go(destination: Destination) {
+        tabSwitch = false
         closeDrawer()
         if (routeName != destination.name) {
             dismissComposer()
@@ -190,6 +197,7 @@ fun NiteApp(
         }
     }
     fun back() {
+        tabSwitch = false
         dismissComposer()
         forward = false
         routeName = backStack.lastOrNull() ?: Destination.Chat.name
@@ -206,6 +214,7 @@ fun NiteApp(
                 routeName = destination.name
             }
         }
+        tabSwitch = destination != Destination.Settings
     }
     fun openChat(id: String?) {
         val current = vm.state.value
@@ -219,9 +228,20 @@ fun NiteApp(
         dismissComposer()
         vm.open(id)
         closeDrawer()
+        tabSwitch = false
         forward = false
         routeName = Destination.Chat.name
         backStack = arrayListOf()
+    }
+    // Reference: a chat started by pulling up opens with the keyboard ready.
+    val composerFocus = remember { FocusRequester() }
+    fun startNewChat() {
+        openChat(null)
+        scope.launch {
+            withFrameNanos { }
+            runCatching { composerFocus.requestFocus() }
+            keyboard?.show()
+        }
     }
     fun manage(id: String) {
         if (vm.state.value.generating && vm.state.value.activeId != id) {
@@ -237,6 +257,7 @@ fun NiteApp(
     PredictiveBackHandler(!drawerOpen &&!imeVisible && (route != Destination.Chat || backStack.isNotEmpty())) { gesture ->
         val previous = Destination.entries.firstOrNull { it.name == backStack.lastOrNull() } ?: Destination.Chat
         forward = false
+        tabSwitch = false
         try {
             gesture.collect { event ->
                 if (!state.preferences.reducedMotion) motion.seekTo(event.progress, previous)
@@ -263,8 +284,8 @@ fun NiteApp(
         val colors = MaterialTheme.colorScheme
         val emptyChat = state.ready && state.active?.messages.isNullOrEmpty()
         val showEmptyHome = emptyChat && route == Destination.Chat
-        val showDock = showEmptyHome || (emptyChat && dockTab &&
-            (route == Destination.Models || route == Destination.Settings) &&
+        // Reference: the tab bar belongs to the home and store tabs only; Settings covers it.
+        val showDock = showEmptyHome || (emptyChat && dockTab && route == Destination.Models &&
             backStack.singleOrNull() == Destination.Chat.name)
         val dockBottom = WindowInsets.navigationBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Bottom)
         val safeBottom = WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)
@@ -280,18 +301,20 @@ fun NiteApp(
         // One transition for every page change, as in the reference (shared axis, fade through): the old page
         // fades out drifting 20 dp, the new one fades in from 40 dp, mirrored on back. Header and page share it.
         val pageTransition: AnimatedContentTransitionScope<Destination>.() -> ContentTransform = {
-            if (reduced) EnterTransition.None togetherWith ExitTransition.None else {
+            if (reduced || tabSwitch) (EnterTransition.None togetherWith ExitTransition.None using null) else {
                 val direction = if (forward) 1 else -1
                 val slide = tween<IntOffset>(300, easing = FastOutSlowInEasing)
                 slideInHorizontally(slide) { direction * with(density) { 40.dp.roundToPx() } } +
                     fadeIn(tween(210, delayMillis = 90, easing = LinearOutSlowInEasing)) togetherWith
                     slideOutHorizontally(slide) { -direction * with(density) { 20.dp.roundToPx() } } +
-                    fadeOut(tween(90, easing = FastOutLinearInEasing))
+                    fadeOut(tween(90, easing = FastOutLinearInEasing)) using
+                    // No size animation: it grew the page out of the top-left corner when the dock or insets changed.
+                    null
             }
         }
         // Composer and dock fade with the same timing when a page change shows or hides them.
-        val chromeEnter = if (reduced) EnterTransition.None else fadeIn(tween(210, delayMillis = 90, easing = LinearOutSlowInEasing))
-        val chromeExit = if (reduced) ExitTransition.None else fadeOut(tween(90, easing = FastOutLinearInEasing))
+        val chromeEnter = if (reduced || tabSwitch) EnterTransition.None else fadeIn(tween(210, delayMillis = 90, easing = LinearOutSlowInEasing))
+        val chromeExit = if (reduced || tabSwitch) ExitTransition.None else fadeOut(tween(90, easing = FastOutLinearInEasing))
         val drawerShown by remember { derivedStateOf { drawerProgress.value > 0f } }
         fun backdropProgress() = (drawerProgress.value / .2f).coerceIn(0f, 1f)
         val drawerGestures = (route == Destination.Chat || drawerOpen) && (!imeVisible || drawerOpen)
@@ -330,10 +353,12 @@ fun NiteApp(
                         renderEffect = if (canBlur && radius > .5f) BlurEffect(radius, radius, TileMode.Clamp) else null
                     }
                     .then(if (drawerOpen) Modifier.clearAndSetSemantics { } else Modifier)) {
+                    // Reference: a tab page scrolls on under the tab bar, which fades it out; it is never cut off in a line.
+                    val dockedPage = showDock && !showEmptyHome && !imeVisible
+                    val pageBottom = if (dockedPage) dockBottom.asPaddingValues().calculateBottomPadding() + HomeDockClearance else 0.dp
                     Box(
                         Modifier.fillMaxSize()
-                            .windowInsetsPadding(if (showEmptyHome) safeSides else safeSides.union(safeBottom))
-                            .padding(bottom = if (showDock && !showEmptyHome && !imeVisible) HomeDockClearance else 0.dp),
+                            .windowInsetsPadding(if (showEmptyHome || dockedPage) safeSides else safeSides.union(safeBottom)),
                         contentAlignment = Alignment.TopCenter,
                     ) {
                         transition.AnimatedContent(
@@ -341,7 +366,7 @@ fun NiteApp(
                             transitionSpec = pageTransition,
                         ) { screen ->
                             Box(Modifier.fillMaxSize()) {
-                                CompositionLocalProvider(LocalPageTopPadding provides headerHeight) {
+                                CompositionLocalProvider(LocalPageTopPadding provides headerHeight, LocalPageBottomPadding provides pageBottom) {
                                     if (!state.ready) {
                                         CircularProgressIndicator(Modifier.align(Alignment.Center))
                                     } else when (screen) {
@@ -355,10 +380,12 @@ fun NiteApp(
                                                             .padding(homePadding),
                                                         onMode = { modeSheet = true },
                                                         go = ::go,
+                                                        typing = keyboardUp,
                                                     )
                                                 }
                                             } else {
-                                                ChatScreen(state, vm, false, composerHeight, { modeSheet = true }, ::go, draft::setTextAndPlaceCursorAtEnd)
+                                                ChatScreen(state, vm, false, composerHeight, { modeSheet = true }, ::go, draft::setTextAndPlaceCursorAtEnd,
+                                                    onNewChat = ::startNewChat)
                                             }
                                         }
                                         Destination.Focus ->
@@ -457,13 +484,23 @@ fun NiteApp(
                                     },
                                     state.ready && !state.storageError && state.model != null && !state.modelBusy,
                                     keyboardProgress,
+                                    composerFocus,
                                 )
                             }
                         }
                     }
                     // Reference: the dock is back in place as soon as the keyboard starts hiding, under the sliding keyboard.
                     AnimatedVisibility(showDock && !keyboardUp, Modifier.align(Alignment.BottomCenter), chromeEnter, chromeExit) {
-                        HomeDock(route, ::switchHomeDestination, Modifier.windowInsetsPadding(dockBottom.union(safeSides)))
+                        // Solid behind the bar, with a soft fade above it, so pages never show through or end in a hard edge.
+                        val fade = if (showEmptyHome) 0.dp else 28.dp
+                        Box(Modifier.fillMaxWidth().drawBehind {
+                            val top = fade.toPx()
+                            if (top > 0f) drawRect(Brush.verticalGradient(listOf(Color.Transparent, colors.background), endY = top),
+                                size = size.copy(height = top))
+                            drawRect(colors.background, Offset(0f, top))
+                        }.padding(top = fade), contentAlignment = Alignment.Center) {
+                            HomeDock(route, ::switchHomeDestination, Modifier.windowInsetsPadding(dockBottom.union(safeSides)))
+                        }
                     }
                     SnackbarHost(
                         snack,
@@ -575,6 +612,7 @@ private fun Composer(
     onSend: () -> Unit,
     ready: Boolean,
     keyboardProgress: () -> Float,
+    focusRequester: FocusRequester,
 ) {
     val colors = MaterialTheme.colorScheme
     val contentColor = colors.onSurface
@@ -586,7 +624,6 @@ private fun Composer(
     val shape = NiteChrome.composerShape
     // Reference: closing the keyboard also drops focus, so no cursor is left beside the re-centred hint.
     // Read at placement, so the hint glides from start (keyboard up) to centre (down) without recomposing.
-    val hintAlignment = remember(keyboardProgress) { Alignment { size, space, dir -> BiasAlignment(-keyboardProgress(), 0f).align(size, space, dir) } }
     // Reference: focus is dropped only after the keyboard is fully down; clearing it mid-slide sends a second
     // hide that restarts the system animation and lets the keyboard cover the composer. The cursor is hidden
     // from the first frame instead, so it never sits apart from the gliding hint.
@@ -594,7 +631,14 @@ private fun Composer(
     val imeTarget = WindowInsets.imeAnimationTarget
     val density = LocalDensity.current
     val keyboardUp by remember(imeTarget, density) { derivedStateOf { imeTarget.getBottom(density) > 0 } }
+    // Reference: on the way up the hint jumps to the start at once (from focus, before the keyboard moves), so
+    // the cursor sits right beside its "A". On the way down it still glides back with the keyboard.
+    var focused by remember { mutableStateOf(false) }
     val imeShown = WindowInsets.isImeVisible
+    val rising by rememberUpdatedState(keyboardUp || (focused && !imeShown))
+    val hintAlignment = remember(keyboardProgress) {
+        Alignment { size, space, dir -> BiasAlignment(if (rising) -1f else -keyboardProgress(), 0f).align(size, space, dir) }
+    }
     LaunchedEffect(imeShown) { if (!imeShown) focusManager.clearFocus() }
     Surface(
         modifier = Modifier.testTag("floating-composer").clip(shape),
@@ -605,7 +649,8 @@ private fun Composer(
         Box(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp)) {
             BasicTextField(
                 state = draft,
-                modifier = Modifier.fillMaxWidth().padding(inputPadding),
+                modifier = Modifier.fillMaxWidth().padding(inputPadding).focusRequester(focusRequester)
+                    .onFocusChanged { focused = it.isFocused },
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = contentColor),
                 cursorBrush = SolidColor(if (imeShown && !keyboardUp) Color.Transparent else colors.primary),
                 lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 6),
@@ -663,6 +708,7 @@ private fun ChatScreen(
     onMode: () -> Unit,
     go: (Destination) -> Unit,
     setDraft: (String) -> Unit,
+    onNewChat: (() -> Unit)? = null,
 ) {
     val topPadding = LocalPageTopPadding.current
     val density = LocalDensity.current
@@ -747,8 +793,10 @@ private fun ChatScreen(
     }
 
     Box(Modifier.fillMaxSize()) {
+      PullToNewChat(onNewChat != null && !state.generating, state.preferences.reducedMotion,
+          { composerHeight.intValue + with(density) { 12.dp.roundToPx() } }, { onNewChat?.invoke() }) { pullModifier ->
         LazyColumn(
-            Modifier.fillMaxSize(), state = list,
+            Modifier.fillMaxSize().then(pullModifier), state = list,
             contentPadding = messagePadding,
             verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
@@ -778,6 +826,7 @@ private fun ChatScreen(
             }
             if (!focus) item("focus") { TextButton(onClick = { go(Destination.Focus) }) { Text("Focus") } }
         }
+      }
         if (canJump) {
             OutlinedIconButton(
                 onClick = { scope.launch {

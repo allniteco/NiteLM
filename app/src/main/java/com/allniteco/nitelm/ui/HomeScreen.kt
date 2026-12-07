@@ -46,6 +46,7 @@ internal fun EmptyHome(
     modifier: Modifier,
     onMode: () -> Unit,
     go: (Destination) -> Unit,
+    typing: Boolean = false,
 ) {
     val name = state.preferences.localName.trim()
     // Picked once per visit, so the text changes with each entry and the time of day but not on recomposition.
@@ -66,6 +67,8 @@ internal fun EmptyHome(
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            PeekBot(Modifier.size(104.dp, 92.dp), typing, state.preferences.reducedMotion)
+            Spacer(Modifier.height(18.dp))
             Text(
                 if (name.isEmpty()) greeting else stringResource(R.string.home_greeting_name, greeting, name),
                 Modifier.semantics { heading() }.testTag("home-greeting"),
@@ -142,7 +145,9 @@ private fun HomeDockItem(
     // Icon-only tab with a 70x46 dp pill behind the selected icon, as measured on the reference device.
     Box(
         modifier.heightIn(min = HomeDockHeight).clip(NiteChrome.capsule)
-            .selectable(selected = selected, role = Role.Tab, onClick = { onDestination(destination) })
+            // Reference: no ripple; the pill alone marks the tab, so a tap doesn't flash two highlights.
+            .selectable(selected = selected, interactionSource = null, indication = null, role = Role.Tab,
+                onClick = { onDestination(destination) })
             .semantics { contentDescription = name },
         contentAlignment = Alignment.Center,
     ) {

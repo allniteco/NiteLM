@@ -5,7 +5,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.delay
 import java.util.UUID
 
-enum class ThemeChoice { Light, Dark }
+enum class ThemeChoice { System, Light, Dark }
 enum class Mode(val description: String) {
     Adaptive("Uses your inference limits and adapts them to device conditions."),
     Lite("Uses at most 1,024 context tokens, 256 output tokens, and two CPU threads.");

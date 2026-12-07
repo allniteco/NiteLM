@@ -59,6 +59,7 @@ internal val LocalDarkAppearance = staticCompositionLocalOf { false }
 @Composable
 fun NiteTheme(p: Preferences, content: @Composable () -> Unit) {
     val colors = when (p.theme) {
+        ThemeChoice.System -> if (isSystemInDarkTheme()) Dark else Light
         ThemeChoice.Light -> Light
         ThemeChoice.Dark -> Dark
     }
@@ -83,7 +84,7 @@ fun NiteTheme(p: Preferences, content: @Composable () -> Unit) {
 @Composable
 fun Mark(size: Dp = 38.dp) {
     Image(
-        painterResource(R.drawable.brand_mark),
+        painterResource(if (LocalDarkAppearance.current) R.drawable.brand_mark_dark else R.drawable.brand_mark),
         "NiteLM logo",
         Modifier.size(size).clip(ContinuousRoundedShape(size / 4)),
     )
@@ -155,6 +156,8 @@ fun RowItem(
 @Composable fun Note(text:String) { Text(text,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant) }
 
 internal val LocalPageTopPadding = staticCompositionLocalOf { 0.dp }
+// Room a page leaves under its last item for the floating tab bar it scrolls beneath.
+internal val LocalPageBottomPadding = staticCompositionLocalOf { 0.dp }
 internal val LocalReducedMotion = staticCompositionLocalOf { false }
 private val NiteShapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp),

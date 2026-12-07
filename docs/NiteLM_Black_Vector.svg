@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 132 132" role="img" aria-label="NiteLM white monogram on black">
-  <rect width="132" height="132" fill="#000000"/>
-  <g fill="#FFFFFF" transform="translate(-11.5 -7.5)">
-    <path d="M 82.5,22.24 A 51.5,51.5 0 0 0 37.25,105.62 L 37.25,56.1 C 37.25,51 40.6,47.2 45.7,47.2 C 48.7,47.2 51.1,48.6 53.4,51.1 L 82,83.4 L 82,27.6 C 82,25.4 82.15,23.7 82.5,22.24 Z"/>
-    <path d="M 96,25.44 A 51.5,51.5 0 0 1 126.61,89 L 96,89 Z"/>
-    <path d="M 51,69.5 L 78.6,98.8 Q 82.6,103 88.3,103 L 119.71,103 A 51.5,51.5 0 0 1 51,117.66 Z"/>
-  </g>
-</svg>

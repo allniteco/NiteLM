@@ -161,7 +161,7 @@ import java.io.IOException
 @Composable fun ModelsScreen(s:UiState,vm:NiteViewModel,details:(String)->Unit,go:(Destination)->Unit) {
     var query by rememberSaveable{mutableStateOf("")}
     val models=CandidateCatalog.filter(query.trim(),"All")
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal=16.dp).testTag("model-store-list"),contentPadding=PaddingValues(top = LocalPageTopPadding.current, bottom = 12.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal=16.dp).testTag("model-store-list"),contentPadding=PaddingValues(top = LocalPageTopPadding.current, bottom = LocalPageBottomPadding.current + 12.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
         item{Heading("AI Model Store","Download or import models for offline text chat")}
         item {
             OutlinedTextField(
@@ -535,6 +535,7 @@ private fun SettingsSearchBar(query: String, onQuery: (String) -> Unit, modifier
                     RowItem(
                         theme.name,
                         when (theme) {
+                            ThemeChoice.System -> "Follows your phone's light or dark setting"
                             ThemeChoice.Light -> "White background"
                             ThemeChoice.Dark -> "Pure black surfaces"
                         },

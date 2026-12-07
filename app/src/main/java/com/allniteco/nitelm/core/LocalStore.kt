@@ -14,7 +14,7 @@ class LocalStore(private val context: Context) {
             file.readFully()
         } catch (e: java.io.FileNotFoundException) {
             if (file.baseFile.exists() || File(file.baseFile.path + ".bak").exists()) throw e
-            return Snapshot(preferences = Preferences(theme = deviceTheme()))
+            return Snapshot(preferences = Preferences(theme = ThemeChoice.System))
         }
         val root = JSONObject(bytes.decodeToString())
         val pref = root.optJSONObject("preferences") ?: JSONObject()
@@ -25,6 +25,7 @@ class LocalStore(private val context: Context) {
             theme = when (pref.optString("theme")) {
                 "Dark", "Black" -> ThemeChoice.Dark
                 "Light" -> ThemeChoice.Light
+                "System" -> ThemeChoice.System
                 else -> deviceTheme()
             },
             mode = enumValues<Mode>().firstOrNull { it.name == pref.optString("mode") } ?: Mode.Adaptive,

@@ -351,9 +351,16 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         return true
     }
 
-    private fun runGeneration(c: Conversation, prompt: String, replace: Boolean = false, continuing: Boolean = false) {
+    private fun runGeneration(c: Conversation, prompt: String, replace: Boolean = false, continuing: Boolean = false, round: Int = 0) {
         val p = mutable.value.preferences
-        if ((replace || continuing) && !allowsGeneration(c, prompt, p)) return
+        if ((replace || continuing) && !allowsGeneration(c, prompt, p)) {
+            if (round > 0) {
+                mutable.update { it.copy(generating = false, runtime = RuntimeState.Completed, streamingId = null) }
+                preview.value = ""
+                settleResources()
+            }
+            return
+        }
         idleJob?.cancel()
         engine.arm()
         cancelRequested = false
@@ -422,9 +429,17 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
                 if (cancelRequested) result = RuntimeState.Cancelled
                 if (result == RuntimeState.Cancelled) completed = false
                 persist(incomplete = !completed || hitLimit)
-                mutable.update { it.copy(generating = false, runtime = result, streamingId = null) }
-                preview.value = ""
-                settleResources()
+                // A reply that fills its output limit carries on by itself until the model ends it, as one answer.
+                // shortcut: stops after MAX_AUTO_ROUNDS so a looping model can't run forever; the Continue action remains.
+                val next = mutable.value.conversations.firstOrNull { it.id == c.id }
+                if (result == RuntimeState.Completed && completed && hitLimit && !cancelRequested &&
+                    round < MAX_AUTO_ROUNDS && next?.messages?.lastOrNull()?.incomplete == true) {
+                    runGeneration(next, prompt, continuing = true, round = round + 1)
+                } else {
+                    mutable.update { it.copy(generating = false, runtime = result, streamingId = null) }
+                    preview.value = ""
+                    settleResources()
+                }
             }
         }
     }
@@ -443,3 +458,5 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         CoroutineScope(Dispatchers.IO).launch { engine.shutdown() }
     }
 }
+
+private const val MAX_AUTO_ROUNDS = 12

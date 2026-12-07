@@ -1,12 +1,5 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
     <!-- "Peek": a round face peeking up from the bottom edge. It runs past the canvas, so every launcher mask crops it. -->
-    <path android:fillType="evenOdd" android:pathData="M28.92,80.00 a25.08,25.08 0 1,0 50.16,0 a25.08,25.08 0 1,0 -50.16,0 z M46.41,63.83 a2.31,2.31 0 0 1 4.62,0 v3.30 a2.31,2.31 0 0 1 -4.62,0 z M56.97,63.83 a2.31,2.31 0 0 1 4.62,0 v3.30 a2.31,2.31 0 0 1 -4.62,0 z">
-        <aapt:attr name="android:fillColor">
-            <gradient android:type="linear" android:startX="0" android:startY="54.92" android:endX="0" android:endY="108">
-                <item android:offset="0" android:color="#FFFFFFFF"/>
-                <item android:offset="1" android:color="#FFDADADF"/>
-            </gradient>
-        </aapt:attr>
-    </path>
+    <path android:fillType="evenOdd" android:fillColor="#FFFFFFFF" android:pathData="M28.92,80.00 a25.08,25.08 0 1,0 50.16,0 a25.08,25.08 0 1,0 -50.16,0 z M46.41,63.83 a2.31,2.31 0 0 1 4.62,0 v3.30 a2.31,2.31 0 0 1 -4.62,0 z M56.97,63.83 a2.31,2.31 0 0 1 4.62,0 v3.30 a2.31,2.31 0 0 1 -4.62,0 z"/>
 </vector>
