@@ -54,6 +54,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -193,14 +197,25 @@ private fun Thought(raw: String, running: Boolean, color: Color) {
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
             .drawWithContent {
                 drawContent()
-                // The top edge fades only when there is more above it.
+                // Each edge fades only when there is more beyond it.
+                val fade = 28.dp.toPx()
                 if (scroll.value > 0) drawRect(Brush.verticalGradient(0f to Color.Transparent, 1f to Color.Black,
-                    endY = 28.dp.toPx()), size = size.copy(height = 28.dp.toPx()), blendMode = BlendMode.DstIn)
+                    endY = fade), size = size.copy(height = fade), blendMode = BlendMode.DstIn)
+                if (scroll.value < scroll.maxValue) drawRect(Brush.verticalGradient(0f to Color.Black, 1f to Color.Transparent,
+                    startY = size.height - fade, endY = size.height), topLeft = Offset(0f, size.height - fade),
+                    size = size.copy(height = fade), blendMode = BlendMode.DstIn)
             }
+            // A drag or fling that reaches either end stops there instead of moving the conversation behind.
+            .nestedScroll(ContainScroll)
             .verticalScroll(scroll),
     ) {
         Box(Modifier.padding(vertical = 4.dp)) { RichText(text, style, ink, compact = true) }
     }
+}
+
+private val ContainScroll = object : NestedScrollConnection {
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource) = available
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity) = available
 }
 
 private fun label(step: TraceStep) = when (step.stage) {

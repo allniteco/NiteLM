@@ -42,8 +42,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.allniteco.nitelm.core.*
 
-/** Height over which the conversation list fades out under the bottom buttons. */
-private val DrawerListFade = 72.dp
+/** Distance over which the dimmed rows under the header return to full strength. */
+private val DrawerTopEase = 48.dp
 
 /** The New chat, search and profile row over the bottom of the list, with its margin. */
 private val DrawerButtonsHeight = 64.dp
@@ -101,13 +101,14 @@ internal fun ConversationDrawer(
                     alpha = ((progress - .15f) / .6f).coerceIn(0f, 1f)
                     translationX = -DrawerTravel.toPx() * (1f - progress) * (if (rtl) -1 else 1)
                 }
-                // The top inset is left to the list, which scrolls up under the status bar and fades there.
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+                // Top and bottom insets are left to the list, which scrolls under both system bars, dimmed there.
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .padding(horizontal = 16.dp),
         ) {
             // Clears the floating header buttons, which stay under the drawer as in the reference.
             val top = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
             val header = top + if (compact) 8.dp else 56.dp
+            val bottom = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding()
             if (searching) Spacer(Modifier.height(header))
             if (searching) OutlinedTextField(
                 query, { query = it }, Modifier.fillMaxWidth().padding(vertical = 8.dp).focusRequester(searchFocus),
@@ -115,25 +116,29 @@ internal fun ConversationDrawer(
                 leadingIcon = { Icon(NiteIcons.Search, null) }, shape = NiteChrome.fieldShape, colors = niteFieldColors())
             Box(Modifier.weight(1f)) {
             Box(Modifier.fillMaxSize()) {
-            // The list dissolves under the bottom buttons through an alpha mask, so there is no scrim with edges.
+            // As in the reference sidebar: rows stay sharp but dim to half under the status bar and header, and
+            // keep showing faintly behind the bottom buttons, fading towards the screen edge. No scrim, no edges.
             LazyColumn(Modifier.fillMaxSize()
                 .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                 .drawWithContent {
                     drawContent()
-                    // One fade at both ends, like frosted glass: rows are fully gone behind the bottom buttons and
-                    // under the status bar, and dissolve over the same distance before reaching either.
                     val h = size.height
-                    val fade = (if (compact) DrawerListFade / 2 else DrawerListFade).toPx()
-                    val under = DrawerButtonsHeight.toPx()
-                    val bottomGone = ((h - under) / h).coerceIn(0f, 1f)
-                    val bottomSolid = ((h - under - fade) / h).coerceIn(0f, bottomGone)
-                    val topGone = if (searching) 0f else (top.toPx() / h).coerceIn(0f, bottomSolid)
-                    val topSolid = if (searching) 0f else ((top + (header - top) * .9f).toPx() / h).coerceIn(topGone, bottomSolid)
-                    drawRect(Brush.verticalGradient(0f to Color.Transparent, topGone to Color.Transparent, topSolid to Color.Black,
-                        bottomSolid to Color.Black, bottomGone to Color.Transparent, 1f to Color.Transparent),
+                    val under = (DrawerButtonsHeight + bottom).toPx()
+                    val dim = if (searching) 0f else header.toPx()
+                    val stops = buildList {
+                        if (dim > 0f) {
+                            add(0f to Color.Black.copy(alpha = .5f))
+                            add(dim / h to Color.Black.copy(alpha = .5f))
+                            add(((dim + DrawerTopEase.toPx()) / h).coerceAtMost(1f) to Color.Black)
+                        } else add(0f to Color.Black)
+                        add(((h - under) / h).coerceAtLeast(0f) to Color.Black)
+                        add(((h - under + DrawerButtonsHeight.toPx() * .4f) / h).coerceIn(0f, 1f) to Color.Black.copy(alpha = .55f))
+                        add(1f to Color.Black.copy(alpha = .15f))
+                    }.sortedBy { it.first }.toTypedArray()
+                    drawRect(Brush.verticalGradient(*stops),
                         blendMode = BlendMode.DstIn)
                 },
-                contentPadding = PaddingValues(top = if (searching) 8.dp else header + 8.dp, bottom = 80.dp)) {
+                contentPadding = PaddingValues(top = if (searching) 8.dp else header + 8.dp, bottom = 80.dp + bottom)) {
                 if (!searching) {
                     item("links") {
                         Column {
@@ -185,7 +190,7 @@ internal fun ConversationDrawer(
                 }
             }
             }
-            Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = 16.dp),
+            Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = 16.dp + bottom),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
                 Button(
