@@ -41,6 +41,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
@@ -93,6 +94,7 @@ private val DrawerBackdropBlur = 32.dp
 /** Finger travel from closed to open, measured on the reference (~170 dp). */
 internal val DrawerTravel = 170.dp
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun NiteApp(
     state: UiState,
@@ -120,7 +122,27 @@ fun NiteApp(
     val transition = rememberTransition(motion, label = "Soft Slide")
     val ime = WindowInsets.ime
     val density = LocalDensity.current
-    val imeVisible by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
+    val imeTarget = WindowInsets.imeAnimationTarget
+    val keyboardUp by remember(imeTarget, density) { derivedStateOf { imeTarget.getBottom(density) > 0 } }
+    // Reference: the layout follows the keyboard up, but on hide it settles on its own fast spring while the
+    // keyboard is still sliding out underneath, so dismissing feels quicker than the system animation.
+    val keyboardHide = remember { Animatable(0f) }
+    LaunchedEffect(keyboardUp) {
+        if (keyboardUp) return@LaunchedEffect
+        keyboardHide.snapTo(ime.getBottom(density).toFloat())
+        if (state.preferences.reducedMotion) keyboardHide.snapTo(0f)
+        else keyboardHide.animateTo(0f, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium))
+    }
+    val keyboardInsets = remember(ime) {
+        object : WindowInsets {
+            override fun getLeft(density: Density, layoutDirection: LayoutDirection) = 0
+            override fun getTop(density: Density) = 0
+            override fun getRight(density: Density, layoutDirection: LayoutDirection) = 0
+            override fun getBottom(density: Density) =
+                if (keyboardUp) ime.getBottom(density) else keyboardHide.value.roundToInt()
+        }
+    }
+    val imeVisible by remember(keyboardInsets, density) { derivedStateOf { keyboardInsets.getBottom(density) > 0 } }
     LaunchedEffect(route, state.preferences.reducedMotion) {
         if (state.preferences.reducedMotion) motion.snapTo(route) else motion.animateTo(route)
     }
@@ -227,7 +249,7 @@ fun NiteApp(
             (route == Destination.Models || route == Destination.Settings) &&
             backStack.singleOrNull() == Destination.Chat.name)
         val dockBottom = WindowInsets.navigationBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Bottom)
-        val safeBottom = WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)
+        val safeBottom = WindowInsets.systemBars.union(WindowInsets.displayCutout).union(keyboardInsets).only(WindowInsetsSides.Bottom)
         val safeSides = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
         val composerBottom = if (showEmptyHome) {
             safeBottom.union(dockBottom.add(WindowInsets(bottom = HomeDockClearance)))
@@ -389,7 +411,7 @@ fun NiteApp(
                         }
                     }
                     AnimatedVisibility(conversation, Modifier.align(Alignment.BottomCenter), chromeEnter, chromeExit) {
-                        val margins = rememberComposerPadding(collapsed = NiteChrome.composerMargin, expanded = NiteChrome.composerFocusedMargin)
+                        val margins = rememberComposerPadding(keyboardInsets, collapsed = NiteChrome.composerMargin, expanded = NiteChrome.composerFocusedMargin)
                         Box(
                             Modifier.fillMaxWidth()
                                 // Reference: messages fade into the background over 40 dp from the composer's top edge.
@@ -416,6 +438,7 @@ fun NiteApp(
                                         else if (vm.send(draft.text.toString())) { draft.clearText() }
                                     },
                                     state.ready && !state.storageError && state.model != null && !state.modelBusy,
+                                    keyboardInsets,
                                 )
                             }
                         }
@@ -507,8 +530,7 @@ fun NiteApp(
 fun modeIcon(mode: Mode): ImageVector = if (mode == Mode.Lite) NiteIcons.Bolt else NiteIcons.Tune
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun rememberImeProgress(): () -> Float {
-    val ime = WindowInsets.ime
+private fun rememberImeProgress(ime: WindowInsets): () -> Float {
     val source = WindowInsets.imeAnimationSource
     val target = WindowInsets.imeAnimationTarget
     val density = LocalDensity.current
@@ -526,11 +548,12 @@ private fun rememberImeProgress(): () -> Float {
 // Padding is read during measurement, so IME frames don't recompose the composer.
 @Composable
 private fun rememberComposerPadding(
+    keyboard: WindowInsets,
     collapsed: Dp,
     expanded: Dp,
     expandedBottom: Dp = 0.dp,
 ): PaddingValues {
-    val progress = rememberImeProgress()
+    val progress = rememberImeProgress(keyboard)
     return remember(progress, collapsed, expanded, expandedBottom) {
         object : PaddingValues {
             private fun horizontal() = collapsed + (expanded - collapsed) * progress()
@@ -550,17 +573,18 @@ private fun Composer(
     onTools: () -> Unit,
     onSend: () -> Unit,
     ready: Boolean,
+    keyboard: WindowInsets,
 ) {
     val colors = MaterialTheme.colorScheme
     val contentColor = colors.onSurface
     val surface = chromeSurface()
     // Reference: as the keyboard rises the field moves above a tools row, so the composer grows to two rows.
-    val inputPadding = rememberComposerPadding(collapsed = 56.dp, expanded = 14.dp, expandedBottom = 48.dp)
+    val inputPadding = rememberComposerPadding(keyboard, collapsed = 56.dp, expanded = 14.dp, expandedBottom = 48.dp)
     val empty by remember(draft) { derivedStateOf { draft.text.isEmpty() } }
     val canSend by remember(draft) { derivedStateOf { draft.text.isNotBlank() } }
     val shape = NiteChrome.composerShape
     // Reference: closing the keyboard also drops focus, so no cursor is left beside the re-centred hint.
-    val imeProgress = rememberImeProgress()
+    val imeProgress = rememberImeProgress(keyboard)
     // Read at placement, so the hint glides from start (keyboard up) to centre (down) without recomposing.
     val hintAlignment = remember(imeProgress) { Alignment { size, space, dir -> BiasAlignment(-imeProgress(), 0f).align(size, space, dir) } }
     // Focus follows where the keyboard is heading, so Back drops the cursor at once.
