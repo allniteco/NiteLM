@@ -4,8 +4,13 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateFloat
@@ -19,117 +24,259 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import java.util.Calendar
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.random.Random
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private enum class Mood { Neutral, Happy, Wink, Sleepy, Surprised, Love }
+/** What the bot is doing; each has its own face, from the Orb Nite expression sheet. */
+internal enum class BotActivity { Idle, Typing, LoadingModel, Processing, Generating }
+
+// Every feature is a set of numbers in the 180 x 160 units of the expression sheet, so any face can morph into
+// any other continuously: an open eye squashes into a closed arc, a mouth grows from its centre, eyes become dots.
+private class Eye(
+    val x: Float, val y: Float, val w: Float, val h: Float,
+    /** 1 = open capsule, 0 = closed arc. */ val open: Float = 1f,
+    /** Closed-arc bend: + is a happy ∩, - a sleepy ∪. */ val curve: Float = -1.5f,
+    /** 1 = an x. */ val cross: Float = 0f,
+    val stroke: Float = 5f,
+)
+
+private class Face(
+    val left: Eye, val right: Eye,
+    val mouthY: Float = 97f, val mouthW: Float = 0f, val smile: Float = 0f, val mouthStroke: Float = 5f,
+    val mouthO: Float = 0f, val barW: Float = 0f, val barH: Float = 0f,
+    val dots: Float = 0f, val sink: Float = 0f, val tilt: Float = 0f, val stretch: Float = 0f,
+)
+
+private fun lerp(a: Eye, b: Eye, t: Float) = Eye(lerp(a.x, b.x, t), lerp(a.y, b.y, t), lerp(a.w, b.w, t), lerp(a.h, b.h, t),
+    lerp(a.open, b.open, t), lerp(a.curve, b.curve, t), lerp(a.cross, b.cross, t), lerp(a.stroke, b.stroke, t))
+
+private fun lerp(a: Face, b: Face, t: Float) = Face(lerp(a.left, b.left, t), lerp(a.right, b.right, t),
+    lerp(a.mouthY, b.mouthY, t), lerp(a.mouthW, b.mouthW, t), lerp(a.smile, b.smile, t), lerp(a.mouthStroke, b.mouthStroke, t),
+    lerp(a.mouthO, b.mouthO, t), lerp(a.barW, b.barW, t), lerp(a.barH, b.barH, t),
+    lerp(a.dots, b.dots, t), lerp(a.sink, b.sink, t), lerp(a.tilt, b.tilt, t), lerp(a.stretch, b.stretch, t))
+
+private val Neutral = Face(Eye(70f, 79.5f, 10f, 19f), Eye(110f, 79.5f, 10f, 19f))
+private val Happy = Face(Eye(70f, 78f, 10f, 19f, 0f, 8.5f, stroke = 6f), Eye(110f, 78f, 10f, 19f, 0f, 8.5f, stroke = 6f),
+    mouthY = 91f, mouthW = 14f, smile = 5.5f, mouthStroke = 6f)
+private val Wink = Face(Eye(70f, 79.5f, 10f, 19f), Eye(110f, 80f, 9f, 19f, 0f, 5f), mouthY = 97f, mouthW = 12f, smile = 2.5f)
+private val Talk = Face(Eye(70f, 75.5f, 10f, 19f), Eye(110f, 75.5f, 10f, 19f), mouthY = 97f, barW = 20f, barH = 8f)
+private val Dizzy = Face(Eye(70f, 78f, 10f, 12f, cross = 1f), Eye(110f, 78f, 10f, 12f, cross = 1f),
+    mouthY = 99f, mouthW = 12f, smile = -3.5f, mouthStroke = 4f)
+private val Sleepy = Face(Eye(70f, 82f, 9f, 19f, 0f, -3f), Eye(110f, 82f, 9f, 19f, 0f, -3f), sink = 8f)
+private val Thinking = Face(Eye(66f, 80f, 10f, 10f), Eye(114f, 80f, 10f, 10f), dots = 1f, stretch = 1f)
+private val Curious = Face(Eye(75.5f, 75.5f, 11f, 21f), Eye(107.5f, 78f, 11f, 16f), tilt = -9f)
+
+private class FaceMorph(start: Face) {
+    var from by mutableStateOf(start)
+    var to by mutableStateOf(start)
+    val progress = Animatable(1f)
+    fun current() = lerp(from, to, progress.value)
+    suspend fun go(target: Face, spec: AnimationSpec<Float>) {
+        from = current()
+        to = target
+        progress.snapTo(0f)
+        progress.animateTo(1f, spec)
+    }
+    suspend fun snap(target: Face) {
+        from = target
+        to = target
+        progress.snapTo(1f)
+    }
+}
 
 /**
- * The Peek face from the app icon, alive on the home screen: it breathes and blinks, its eyes roll with the
- * phone's tilt, it looks down at the composer while you type, and it shows a feeling now and then or when tapped.
+ * The NiteLM bot. On the home screen it is alive: it emerges and smiles, breathes, blinks and glances around like a
+ * person, follows your finger and the phone's tilt, looks at the composer while you type, swells gently while a model
+ * loads, dozes off when left alone and wakes when you return, and reacts to touches and shakes. In a chat it is a
+ * small avatar that thinks with three dots and talks while the answer is written. [finger] is a touch point in root
+ * coordinates, or null.
  */
 @Composable
-internal fun PeekBot(modifier: Modifier, typing: Boolean, reducedMotion: Boolean) {
+internal fun PeekBot(
+    modifier: Modifier,
+    activity: BotActivity,
+    reducedMotion: Boolean,
+    interactive: Boolean = true,
+    finger: () -> Offset? = { null },
+) {
     val dark = LocalDarkAppearance.current
-    val ink = if (dark) Color.White else Color.Black
-    val cut = MaterialTheme.colorScheme.background
-    var mood by remember { mutableStateOf(Mood.Neutral) }
+    // Switching themes inverts the bot smoothly rather than in a cut.
+    val ink by animateColorAsState(if (dark) Color.White else Color.Black, tween(450), label = "bot body")
+    val cut by animateColorAsState(MaterialTheme.colorScheme.background, tween(450), label = "bot features")
+    val motion = !reducedMotion
+    val alive = motion && interactive
+    val morph = remember { FaceMorph(Neutral) }
     val look = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
-    val glance = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
-    val tilt = remember { Animatable(0f) }
+    val follow = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
+    val saccade = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
+    val focus = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
+    val lean = remember { Animatable(0f) }
     val blink = remember { Animatable(1f) }
     val squash = remember { Animatable(1f) }
     val hop = remember { Animatable(0f) }
-    val appear = remember { Animatable(if (reducedMotion) 1f else 0f) }
-    val breath = if (reducedMotion) remember { mutableStateOf(0f) } else rememberInfiniteTransition(label = "breath")
-        .animateFloat(0f, 1f, infiniteRepeatable(tween(1900, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "breath")
+    val dizzy = remember { Animatable(0f) }
+    val appear = remember { Animatable(if (motion) 0f else 1f) }
+    val transition = rememberInfiniteTransition(label = "bot")
+    val breath = if (motion) transition.animateFloat(0f, 1f,
+        infiniteRepeatable(tween(2300, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "breath")
+    else remember { mutableFloatStateOf(0f) }
+    // One looping clock for rhythms; every rhythm uses whole cycles per loop so the wrap is seamless.
+    val clock = if (motion) transition.animateFloat(0f, 1f, infiniteRepeatable(tween(4000, easing = LinearEasing)), label = "clock")
+    else remember { mutableFloatStateOf(0f) }
     val scope = rememberCoroutineScope()
-    val typingNow by rememberUpdatedState(typing)
-    var reaction by remember { mutableStateOf<Job?>(null) }
+    val activityNow by rememberUpdatedState(activity)
+    var reaction by remember { mutableStateOf<Face?>(null) }
+    var reactionJob by remember { mutableStateOf<Job?>(null) }
+    var asleep by remember { mutableStateOf(false) }
+    val lastActive = remember { longArrayOf(System.currentTimeMillis()) }
+    var center by remember { mutableStateOf(Offset.Zero) }
+    val reach = with(LocalDensity.current) { 60.dp.toPx() }
 
+    suspend fun blinkOnce(slow: Boolean = false) {
+        blink.animateTo(0f, tween(if (slow) 140 else 75, easing = FastOutLinearInEasing))
+        blink.animateTo(1f, tween(if (slow) 260 else 150, easing = LinearOutSlowInEasing))
+    }
     suspend fun bounce() {
-        squash.animateTo(.86f, tween(90))
-        scope.launch { squash.animateTo(1f, spring(.35f, 420f)) }
-        hop.animateTo(-.13f, tween(170, easing = FastOutSlowInEasing))
+        squash.animateTo(.9f, tween(110, easing = FastOutSlowInEasing))
+        scope.launch { squash.animateTo(1f, spring(.38f, 420f)) }
+        hop.animateTo(-14f, tween(180, easing = FastOutSlowInEasing))
         hop.animateTo(0f, spring(.45f, 520f))
     }
-    fun feel(next: Mood, hold: Long, jump: Boolean = false) {
-        if (reducedMotion) return
-        reaction?.cancel()
-        reaction = scope.launch {
-            mood = next
+    fun react(face: Face, hold: Long, jump: Boolean = false, dizzyFit: Boolean = false) {
+        if (!alive) return
+        reactionJob?.cancel()
+        reactionJob = scope.launch {
+            reaction = face
+            if (Random.nextBoolean()) launch { blinkOnce() }
             if (jump) bounce()
-            delay(hold)
-            mood = Mood.Neutral
+            if (dizzyFit) {
+                dizzy.snapTo(0f)
+                dizzy.animateTo(1f, tween(hold.toInt(), easing = LinearEasing))
+            } else delay(hold)
+            reaction = null
+        }
+    }
+    fun wake() {
+        lastActive[0] = System.currentTimeMillis()
+        if (!asleep) return
+        asleep = false
+        scope.launch {
+            delay(350)
+            blinkOnce(slow = true)
+            delay(120)
+            blinkOnce()
+            // A small stretch as it comes round.
+            squash.animateTo(1.06f, tween(260, easing = FastOutSlowInEasing))
+            squash.animateTo(1f, spring(.5f, 300f))
         }
     }
 
-    if (!reducedMotion) {
+    val face = reaction ?: when {
+        activity == BotActivity.Processing -> Thinking
+        activity == BotActivity.Generating -> Talk
+        asleep -> Sleepy
+        else -> Neutral
+    }
+    LaunchedEffect(face, motion) {
+        if (!motion) morph.snap(face)
+        else morph.go(face, when {
+            face === Sleepy -> tween(2600, easing = FastOutSlowInEasing) // eyelids grow heavy, slowly
+            morph.to === Sleepy -> tween(800, easing = FastOutSlowInEasing) // waking up
+            else -> spring(.78f, 340f)
+        })
+    }
+
+    if (motion) {
         LaunchedEffect(Unit) {
-            appear.animateTo(1f, spring(.42f, 260f))
-            feel(Mood.Happy, 1300, jump = true)
+            appear.animateTo(1f, spring(.7f, 120f))
+            if (interactive) react(Happy, 1400, jump = true)
         }
         LaunchedEffect(Unit) {
             while (true) {
-                delay(Random.nextLong(2400, 5200))
-                if (mood != Mood.Neutral) continue
-                repeat(if (Random.nextInt(4) == 0) 2 else 1) {
-                    blink.animateTo(.06f, tween(70))
-                    blink.animateTo(1f, tween(120))
+                delay(Random.nextLong(2200, 5600))
+                if (morph.to.left.open < .9f) continue
+                blinkOnce()
+                if (Random.nextInt(5) == 0) { delay(90); blinkOnce() }
+            }
+        }
+    }
+    if (alive) {
+        LaunchedEffect(Unit) {
+            // People glance around in small, quick jumps rather than drifting.
+            while (true) {
+                delay(Random.nextLong(900, 2800))
+                if (activityNow != BotActivity.Idle || asleep || finger() != null) {
+                    saccade.animateTo(Offset.Zero, spring(1f, 900f)); continue
                 }
+                val target = if (Random.nextInt(3) == 0) Offset.Zero
+                else Offset(Random.nextFloat() * .7f - .35f, Random.nextFloat() * .45f - .25f)
+                saccade.animateTo(target, spring(1f, 1400f))
+                if (Random.nextInt(4) == 0) blinkOnce()
             }
         }
         LaunchedEffect(Unit) {
-            while (true) {
-                delay(Random.nextLong(7000, 12000))
-                if (mood != Mood.Neutral || typingNow) continue
-                val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-                when (if (hour >= 23 || hour < 5) Random.nextInt(4) else Random.nextInt(3)) {
-                    0 -> feel(Mood.Happy, 1600, jump = true)
-                    1 -> feel(Mood.Wink, 900)
-                    2 -> {
-                        // Curious: a slow look around, then back to the middle.
-                        glance.animateTo(Offset(-.9f, -.3f), tween(380, easing = FastOutSlowInEasing))
-                        delay(500)
-                        glance.animateTo(Offset(.9f, -.3f), tween(520, easing = FastOutSlowInEasing))
-                        delay(500)
-                        glance.animateTo(Offset.Zero, spring(.6f, 200f))
-                    }
-                    else -> feel(Mood.Sleepy, 3200)
-                }
+            snapshotFlow { finger() }.collect { touch ->
+                val target = touch?.let {
+                    wake()
+                    val d = it - center
+                    d / (d.getDistance() + reach)
+                } ?: Offset.Zero
+                launch { follow.animateTo(target, spring(.6f, 320f)) }
             }
         }
-        LaunchedEffect(typing) {
-            glance.animateTo(if (typing) Offset(0f, 1f) else Offset.Zero, spring(.7f, 260f))
-            if (typing) feel(Mood.Happy, 700)
+        LaunchedEffect(activity) {
+            if (activity != BotActivity.Idle) wake()
+            focus.animateTo(if (activity == BotActivity.Typing) Offset(0f, 1f) else Offset.Zero, spring(.75f, 240f))
+            // Left alone, it slowly closes its eyes.
+            while (activity == BotActivity.Idle) {
+                delay(1000)
+                if (!asleep && reaction == null && System.currentTimeMillis() - lastActive[0] > 25_000) asleep = true
+            }
         }
         val context = LocalContext.current
+        val resumed = remember { booleanArrayOf(false) }
         LifecycleResumeEffect(context) {
+            // Back in the app: it was dozing, and wakes up.
+            if (resumed[0]) { asleep = true; scope.launch { morph.snap(Sleepy); delay(200); wake() } }
+            resumed[0] = true
             val sensors = context.getSystemService(SensorManager::class.java)
             val accelerometer = sensors?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
             var primed = false
@@ -143,17 +290,19 @@ internal fun PeekBot(modifier: Modifier, typing: Boolean, reducedMotion: Boolean
                         v.copyInto(gravity, 0, 0, 3); rest[0] = v[0]; rest[1] = v[1]; primed = true
                     }
                     for (i in 0..2) gravity[i] += (v[i] - gravity[i]) * .2f
-                    // The resting pose drifts slowly to how the phone is held, so the eyes follow movement, then settle.
+                    // The resting pose drifts to how the phone is held, so the eyes follow gravity as it moves, then settle.
                     rest[0] += (gravity[0] - rest[0]) * .015f
                     rest[1] += (gravity[1] - rest[1]) * .015f
                     val dx = -(gravity[0] - rest[0]) / 3.5f
                     val dy = (gravity[1] - rest[1]) / 3.5f
+                    if (abs(dx) > .2f || abs(dy) > .2f) wake()
                     scope.launch { look.animateTo(Offset(dx.coerceIn(-1f, 1f), dy.coerceIn(-1f, 1f)), spring(.5f, 180f)) }
-                    scope.launch { tilt.animateTo((dx * 7f).coerceIn(-7f, 7f), spring(.4f, 120f)) }
+                    scope.launch { lean.animateTo((dx * 6f).coerceIn(-6f, 6f), spring(.4f, 120f)) }
                     val jolt = sqrt((0..2).sumOf { ((v[it] - gravity[it]) * (v[it] - gravity[it])).toDouble() })
-                    if (jolt > 9 && event.timestamp - lastShake > 1_500_000_000L) {
+                    if (jolt > 9 && event.timestamp - lastShake > 2_500_000_000L) {
                         lastShake = event.timestamp
-                        feel(Mood.Surprised, 1200, jump = true)
+                        wake()
+                        react(Dizzy, 2400, dizzyFit = true)
                     }
                 }
                 override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -163,85 +312,117 @@ internal fun PeekBot(modifier: Modifier, typing: Boolean, reducedMotion: Boolean
         }
     }
 
-    var taps by remember { mutableStateOf(0 to 0L) }
     Canvas(
-        modifier.clearAndSetSemantics { }.pointerInput(reducedMotion) {
-            detectTapGestures {
-                val now = System.currentTimeMillis()
-                val count = if (now - taps.second < 700) taps.first + 1 else 1
-                taps = count to now
-                if (count >= 3) feel(Mood.Love, 1800, jump = true) else feel(Mood.Happy, 1100, jump = true)
-            }
-        },
+        modifier.clearAndSetSemantics { }
+            .graphicsLayer { alpha = appear.value }
+            .onGloballyPositioned { center = it.positionInRoot() + Offset(it.size.width / 2f, it.size.height / 2f) }
+            .then(if (!alive) Modifier else Modifier.pointerInput(Unit) {
+                detectTapGestures {
+                    wake()
+                    when (Random.nextInt(3)) {
+                        0 -> react(Happy, 1300, jump = true)
+                        1 -> react(Wink, 1000)
+                        else -> react(Curious, 1300)
+                    }
+                }
+            }),
     ) {
-        val w = size.width
-        val h = size.height
-        val body = Rect(w * .08f, h * .14f, w * .92f, h * .98f)
-        val bw = body.width
-        val pivot = Offset(body.center.x, body.bottom)
+        val unit = min(size.width / 180f, size.height / 160f)
+        val f = morph.current()
+        val c = clock.value
         val b = breath.value
-        withTransform({
-            translate(0f, hop.value * h)
-            rotate(tilt.value, pivot)
-            scale(appear.value * (1f - .015f * b) * (2f - squash.value), appear.value * (1f + .025f * b) * squash.value, pivot)
-        }) {
-            val dome = CornerRadius(bw / 2)
-            val foot = CornerRadius(bw * .2f)
-            drawPath(Path().apply { addRoundRect(RoundRect(body, dome, dome, foot, foot)) }, ink)
-            val eyeW = bw * .11f
-            val eyeH = bw * .19f
-            val gaze = look.value + glance.value
-            val eyeY = body.top + body.height * .42f + gaze.y.coerceIn(-1f, 1f) * body.height * .07f
-            val spread = bw * .17f
-            val shift = gaze.x.coerceIn(-1f, 1f) * bw * .08f
-            for (side in listOf(-1, 1)) {
-                val c = Offset(body.center.x + side * spread + shift, eyeY)
-                when (mood) {
-                    Mood.Neutral -> capsule(cut, c, eyeW, eyeH * blink.value)
-                    Mood.Happy -> arc(cut, c, eyeW, up = true)
-                    Mood.Wink -> if (side < 0) capsule(cut, c, eyeW, eyeH) else arc(cut, c, eyeW, up = true)
-                    Mood.Sleepy -> arc(cut, c, eyeW * .9f, up = false)
-                    Mood.Surprised -> drawCircle(cut, eyeW * .78f, c)
-                    Mood.Love -> heart(cut, c, eyeW * 1.9f)
+        val g = (look.value + follow.value + saccade.value + focus.value).let { Offset(it.x.coerceIn(-1f, 1f), it.y.coerceIn(-1f, 1f)) }
+        val loading = if (activity == BotActivity.LoadingModel) (sin(2 * PI * 2 * c).toFloat() * .5f + .5f) else 0f
+        val talking = activity == BotActivity.Generating && f.barW > .5f
+        val spin = dizzy.value
+        val wobble = if (reaction === Dizzy) sin(spin * 6 * PI).toFloat() * 11f * (1f - spin) else 0f
+        translate((size.width - 180f * unit) / 2, (size.height - 160f * unit) / 2) {
+            scale(unit, Offset.Zero) {
+                val bob = if (talking) sin(2 * PI * 6 * c).toFloat() * .8f else 0f
+                translate(g.x * 1.5f, hop.value + (1f - appear.value) * 40f + f.sink + bob) {
+                    rotate(f.tilt + lean.value + g.x * 2.5f + wobble, Offset(90f, 82f)) {
+                        // Breathing; loading a model swells the whole silhouette in and out.
+                        val swell = 1f + .02f * b + .05f * loading
+                        scale((2f - squash.value) * (1f + .01f * loading - .01f * b), squash.value * swell, Offset(90f, 130f)) {
+                            drawPath(body(f.stretch + loading * .8f), ink)
+                            val ex = g.x * 7f * (1f - f.dots)
+                            val ey = g.y * 5f * (1f - f.dots) + (1f - blink.value) * 1.2f
+                            val wave = { i: Int -> if (f.dots > .01f) -3.5f * f.dots * max(0f, sin(2 * PI * 5 * c - i * .9).toFloat()) else 0f }
+                            eye(f.left, cut, blink.value, Offset(ex, ey + wave(0)))
+                            eye(f.right, cut, blink.value, Offset(ex, ey + wave(2)))
+                            if (f.dots > .01f) drawCircle(cut, 5f * f.dots, Offset(90f, 80f + wave(1)))
+                            val mx = 90f + g.x * 3.5f
+                            if (f.mouthW > .5f) drawPath(Path().apply {
+                                moveTo(mx - f.mouthW / 2, f.mouthY + ey)
+                                quadraticTo(mx, f.mouthY + ey + 2 * f.smile, mx + f.mouthW / 2, f.mouthY + ey)
+                            }, cut, style = Stroke(f.mouthStroke, cap = StrokeCap.Round))
+                            if (f.mouthO > .3f) drawCircle(cut, f.mouthO, Offset(mx, f.mouthY + ey))
+                            if (f.barW > .5f) {
+                                // Speaking: the mouth opens and closes in an uneven, speech-like rhythm.
+                                val open = if (talking) .45f + .55f * abs(sin(2 * PI * 11 * c).toFloat() + .6f * sin(2 * PI * 17 * c + 1).toFloat()) / 1.6f else 1f
+                                val bh = f.barH * open
+                                drawRoundRect(cut, Offset(mx - f.barW / 2, f.mouthY + ey - bh / 2), Size(f.barW, bh), CornerRadius(min(4f, bh / 2)))
+                            }
+                        }
+                    }
+                    if (reaction === Dizzy) for (k in 0..2) {
+                        // Little stars circling the head.
+                        val angle = spin * 4 * PI + k * 2 * PI / 3
+                        val at = Offset(90f + cos(angle).toFloat() * 40f, 30f + sin(angle).toFloat() * 7f)
+                        sparkle(ink.copy(alpha = 1f - spin * spin), at, 6f + 1.5f * sin(angle).toFloat())
+                    }
                 }
             }
-            val mouth = Offset(body.center.x + shift * .6f, eyeY + eyeH * .85f)
-            when (mood) {
-                Mood.Happy, Mood.Love, Mood.Wink -> drawArc(cut, 0f, 180f, false, mouth - Offset(bw * .07f, bw * .05f),
-                    Size(bw * .14f, bw * .1f), style = Stroke(eyeW * .42f, cap = StrokeCap.Round))
-                Mood.Surprised -> drawCircle(cut, bw * .04f, mouth)
-                else -> Unit
-            }
-        }
-        if (mood == Mood.Sleepy) {
-            // A little "z" floating off the top corner.
-            val z = Offset(body.right - bw * .02f, body.top + h * .02f - b * h * .05f)
-            val s = bw * .1f
-            drawPath(Path().apply {
-                moveTo(z.x, z.y); lineTo(z.x + s, z.y); lineTo(z.x, z.y + s); lineTo(z.x + s, z.y + s)
-            }, ink, style = Stroke(s * .22f, cap = StrokeCap.Round))
         }
     }
 }
 
-private fun DrawScope.capsule(color: Color, center: Offset, width: Float, height: Float) {
-    val h = height.coerceAtLeast(width * .35f)
-    drawRoundRect(color, Offset(center.x - width / 2, center.y - h / 2), Size(width, h), CornerRadius(width / 2))
+/** The bot's silhouette from the expression sheet; [stretch] raises the dome, as when it thinks. */
+private fun body(stretch: Float) = Path().apply {
+    val top = 20f - 8f * stretch
+    val shoulder = 78f - 2f * stretch
+    val low = 110f + 2f * stretch
+    val base = 130f + 2f * stretch
+    moveTo(42f, low); lineTo(42f, shoulder)
+    cubicTo(42f, top, 138f, top, 138f, shoulder)
+    lineTo(138f, low); quadraticTo(138f, base, 118f, base)
+    lineTo(62f, base); quadraticTo(42f, base, 42f, low); close()
 }
 
-/** Closed, smiling eye (an upturned arc) or a sleeping one (downturned). */
-private fun DrawScope.arc(color: Color, center: Offset, width: Float, up: Boolean) {
-    val d = width * 1.7f
-    drawArc(color, if (up) 180f else 0f, 180f, false, Offset(center.x - d / 2, center.y - d / 2 + if (up) d * .25f else -d * .25f),
-        Size(d, d), style = Stroke(width * .5f, cap = StrokeCap.Round))
+/** An eye that can be an open capsule, a closed arc or an x, blending between them. */
+private fun DrawScope.eye(e: Eye, color: Color, blink: Float, shift: Offset) {
+    val x = e.x + shift.x
+    val y = e.y + shift.y
+    val open = e.open * blink
+    val shown = ((open - .12f) / .25f).coerceIn(0f, 1f)
+    val solid = shown * (1f - e.cross)
+    if (solid > 0f) {
+        val h = max(e.w * .45f, e.h * open)
+        drawRoundRect(color.copy(alpha = color.alpha * solid), Offset(x - e.w / 2, y - h / 2), Size(e.w, h), CornerRadius(e.w / 2))
+    }
+    val closed = (1f - shown) * (1f - e.cross)
+    if (closed > 0f) {
+        val half = e.w * .8f
+        // A blink closes onto a gentle downward lid; a smile or sleep uses the face's own bend.
+        val bend = if (e.open > .5f) -1.5f else e.curve
+        drawPath(Path().apply {
+            moveTo(x - half, y); quadraticTo(x, y - 2 * bend, x + half, y)
+        }, color.copy(alpha = color.alpha * closed), style = Stroke(e.stroke, cap = StrokeCap.Round))
+    }
+    if (e.cross > 0f) {
+        val s = 6f
+        val tint = color.copy(alpha = color.alpha * e.cross)
+        drawPath(Path().apply { moveTo(x - s, y - s); lineTo(x + s, y + s); moveTo(x + s, y - s); lineTo(x - s, y + s) },
+            tint, style = Stroke(5f, cap = StrokeCap.Round))
+    }
 }
 
-private fun DrawScope.heart(color: Color, center: Offset, size: Float) {
-    val s = size / 2
+/** A four-point twinkle. */
+private fun DrawScope.sparkle(color: Color, center: Offset, size: Float) {
+    val i = size * .3f
     drawPath(Path().apply {
-        moveTo(center.x, center.y + s * .9f)
-        cubicTo(center.x - s * 1.3f, center.y + s * .05f, center.x - s * .7f, center.y - s * 1.05f, center.x, center.y - s * .35f)
-        cubicTo(center.x + s * .7f, center.y - s * 1.05f, center.x + s * 1.3f, center.y + s * .05f, center.x, center.y + s * .9f)
-        close()
+        moveTo(center.x, center.y - size); lineTo(center.x + i, center.y - i); lineTo(center.x + size, center.y)
+        lineTo(center.x + i, center.y + i); lineTo(center.x, center.y + size); lineTo(center.x - i, center.y + i)
+        lineTo(center.x - size, center.y); lineTo(center.x - i, center.y - i); close()
     }, color)
 }

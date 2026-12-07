@@ -727,6 +727,13 @@ private fun ChatScreen(
         conversation?.messages.orEmpty().filterNot { it.id == state.streamingId }
     }
     val colors = MaterialTheme.colorScheme
+    // The last answer's measured stages: shown live while it is produced, then folded above it.
+    var trace by remember(conversation?.id) { mutableStateOf<Trace?>(null) }
+    LaunchedEffect(state.streamingId) {
+        val id = state.streamingId
+        if (id != null && trace?.messageId != id) trace = Trace(id)
+    }
+    TrackTrace(trace, state.generating, state.runtime, state.metrics)
     val list = key(conversation?.id) { rememberLazyListState() }
     val scope = rememberCoroutineScope()
     var followTail by remember(conversation?.id) { mutableStateOf(true) }
@@ -805,6 +812,9 @@ private fun ChatScreen(
             items(visibleMessages, key = { it.id }, contentType = { it.user }) { message ->
                 val canRetry = !state.generating && !state.modelBusy && !state.storageError &&
                     state.model != null && conversation.messages.lastOrNull()?.id == message.id
+                val done = trace?.takeIf { !state.generating && it.messageId == message.id && it.steps.isNotEmpty() }
+                Column {
+                if (done != null) ThinkingPanel(done, live = false, reducedMotion = state.preferences.reducedMotion)
                 MessageView(
                     message,
                     canRegenerate = canRetry,
@@ -816,10 +826,12 @@ private fun ChatScreen(
                     toggleBookmark = { vm.modify(conversation.id) { it.copy(bookmarked = !it.bookmarked) } },
                     manage = { go(Destination.Branches) },
                 )
+                }
             }
             if (state.generating) item("stream") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(state.runtime.label, color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
+                    trace?.let { ThinkingPanel(it, live = true, reducedMotion = state.preferences.reducedMotion) }
+                        ?: Text(state.runtime.label, color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
                     val preview by vm.streamingPreview.collectAsStateWithLifecycle()
                     RichText(preview)
                 }

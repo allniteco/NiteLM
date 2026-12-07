@@ -14,6 +14,14 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.res.stringArrayResource
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import java.util.Calendar
 import kotlin.random.Random
 import androidx.compose.ui.Alignment
@@ -60,15 +68,33 @@ internal fun EmptyHome(
     }
     val greeting = stringResource(greetingRes)
     val lines = stringArrayResource(linesRes)
-    BoxWithConstraints(modifier) {
+    // Where a finger is on the home screen, so the bot's eyes can follow it; observed without consuming touches.
+    var finger by remember { mutableStateOf<Offset?>(null) }
+    var origin by remember { mutableStateOf(Offset.Zero) }
+    BoxWithConstraints(modifier.onGloballyPositioned { origin = it.positionInRoot() }.pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                finger = event.changes.firstOrNull { it.pressed }?.let { origin + it.position }
+            }
+        }
+    }) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
                 .heightIn(min = maxHeight).padding(horizontal = 24.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            PeekBot(Modifier.size(104.dp, 92.dp), typing, state.preferences.reducedMotion)
-            Spacer(Modifier.height(18.dp))
+            PeekBot(
+                Modifier.size(144.dp, 128.dp),
+                when {
+                    state.modelBusy -> BotActivity.LoadingModel
+                    typing -> BotActivity.Typing
+                    else -> BotActivity.Idle
+                },
+                state.preferences.reducedMotion,
+            ) { finger }
+            Spacer(Modifier.height(14.dp))
             Text(
                 if (name.isEmpty()) greeting else stringResource(R.string.home_greeting_name, greeting, name),
                 Modifier.semantics { heading() }.testTag("home-greeting"),
