@@ -1,9 +1,41 @@
 <resources>
     <string name="app_name">NiteLM</string>
     <color name="launcher_black">#000000</color>
-    <string name="home_welcome">Welcome to NiteLM</string>
-    <string name="home_greeting_name">Hey, %1$s</string>
-    <string name="home_prompt">What would you like to explore?</string>
+    <!-- Home greeting: one line per time of day, then %1$s greeting with %2$s the user's name. -->
+    <string name="home_greeting_morning">Good morning</string>
+    <string name="home_greeting_afternoon">Good afternoon</string>
+    <string name="home_greeting_evening">Good evening</string>
+    <string name="home_greeting_night">Still up?</string>
+    <string name="home_greeting_name">%1$s, %2$s</string>
+    <!-- One is picked at random each time the empty home screen appears. -->
+    <string-array name="home_lines_morning">
+        <item>Coffee first, or straight to big ideas?</item>
+        <item>Fresh brain, fresh tokens. What\'s first?</item>
+        <item>Let\'s get something done before the emails find you.</item>
+        <item>Up early. Overachiever. What are we tackling?</item>
+        <item>The day is young and so is this chat.</item>
+    </string-array>
+    <string-array name="home_lines_afternoon">
+        <item>Post-lunch slump? I run on zero snacks.</item>
+        <item>Halfway through the day. What needs untangling?</item>
+        <item>Got a question, a plan, or a mild crisis?</item>
+        <item>Let\'s make this afternoon look productive.</item>
+        <item>What would you like to explore?</item>
+    </string-array>
+    <string-array name="home_lines_evening">
+        <item>Winding down or just warming up?</item>
+        <item>Dinner plans, side projects, existential questions?</item>
+        <item>The day\'s done. Your curiosity isn\'t.</item>
+        <item>Evening thoughts welcome. All of them.</item>
+        <item>What\'s on your mind tonight?</item>
+    </string-array>
+    <string-array name="home_lines_night">
+        <item>Midnight ideas hit different. Let\'s hear it.</item>
+        <item>I don\'t sleep either. What\'s up?</item>
+        <item>Nothing leaves this phone. Not even your 2 a.m. thoughts.</item>
+        <item>Officially the best hour for weird questions.</item>
+        <item>Can\'t sleep? Let\'s overthink something together.</item>
+    </string-array>
     <string name="home_get_model">Get a model</string>
     <string name="home_activate_model">Activate model</string>
     <string name="home_tab">Home</string>

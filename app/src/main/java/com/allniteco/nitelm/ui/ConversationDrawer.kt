@@ -23,10 +23,13 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.ui.graphics.BlurEffect
-import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.dismiss
 import androidx.compose.ui.semantics.paneTitle
@@ -39,13 +42,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.allniteco.nitelm.core.*
 
+/** Height over which the conversation list fades out under the bottom buttons. */
+private val DrawerListFade = 96.dp
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ConversationDrawer(
     state: UiState,
     open: Boolean,
     progress: () -> Float,
-    canBlur: Boolean,
     openChat: (String?) -> Unit,
     go: (Destination) -> Unit,
     manage: (String) -> Unit,
@@ -65,8 +70,10 @@ internal fun ConversationDrawer(
                 (item.title.contains(query, true) || item.messages.any { it.text.contains(query, true) })
         }.sortedWith(compareByDescending<Conversation> { it.pinned }.thenByDescending { it.updatedAt })
     }
-    val fade = MaterialTheme.colorScheme.background
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    // Landscape phones: large links and the header gap would leave no room for the list under the bottom buttons.
+    val windowHeight = LocalWindowInfo.current.containerSize.height
+    val compact = with(LocalDensity.current) { windowHeight.toDp() } < 480.dp
     var sheetWidth by remember { mutableIntStateOf(0) }
     // No sheet: the reference draws the drawer straight over the blurred app and fades it in from a soft blur.
     Box(
@@ -83,33 +90,39 @@ internal fun ConversationDrawer(
             Modifier.widthIn(max = NiteChrome.drawerMaxWidth).fillMaxSize()
                 .onSizeChanged { sheetWidth = it.width }
                 .graphicsLayer {
-                    // Reference: the content trails the finger by ~15% and fades in after the backdrop has blurred.
+                    // Content follows the finger and fades in once the backdrop has blurred. No per-frame blur on
+                    // the drawer itself: it costs a full-screen pass every frame and makes the slide stutter.
                     val progress = progress()
-                    val p = ((progress - .25f) / .65f).coerceIn(0f, 1f)
-                    alpha = p
-                    translationX = -DrawerTravel.toPx() * .85f * (1f - progress) * (if (rtl) -1 else 1)
-                    val blur = 6.dp.toPx() * (1f - p)
-                    renderEffect = if (canBlur && blur > .5f) BlurEffect(blur, blur, TileMode.Decal) else null
+                    alpha = ((progress - .15f) / .6f).coerceIn(0f, 1f)
+                    translationX = -DrawerTravel.toPx() * (1f - progress) * (if (rtl) -1 else 1)
                 }
                 .windowInsetsPadding(WindowInsets.safeDrawing)
                 .padding(horizontal = 16.dp),
         ) {
             // Clears the floating header buttons, which stay under the drawer as in the reference.
-            Spacer(Modifier.height(56.dp))
+            Spacer(Modifier.height(if (compact) 8.dp else 56.dp))
             if (searching) OutlinedTextField(
                 query, { query = it }, Modifier.fillMaxWidth().padding(vertical = 8.dp).focusRequester(searchFocus),
                 placeholder = { Text("Find a conversation") }, singleLine = true,
                 leadingIcon = { Icon(NiteIcons.Search, null) }, shape = NiteChrome.fieldShape, colors = niteFieldColors())
             Box(Modifier.weight(1f)) {
             Box(Modifier.fillMaxSize()) {
-            LazyColumn(Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 8.dp, bottom = 56.dp)) {
+            // The list dissolves under the bottom buttons through an alpha mask, so there is no scrim with edges.
+            LazyColumn(Modifier.fillMaxSize()
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .drawWithContent {
+                    drawContent()
+                    val fadeStart = ((size.height - (if (compact) DrawerListFade / 2 else DrawerListFade).toPx()) / size.height).coerceIn(0f, 1f)
+                    drawRect(Brush.verticalGradient(0f to Color.Black, fadeStart to Color.Black, 1f to Color.Transparent),
+                        blendMode = BlendMode.DstIn)
+                },
+                contentPadding = PaddingValues(top = 8.dp, bottom = 80.dp)) {
                 if (!searching) {
                     item("links") {
                         Column {
-                            DrawerLink("All conversations", NiteIcons.Chats, emphasized = true) { go(Destination.History) }
-                            DrawerLink("Projects", NiteIcons.Folder, emphasized = true) { go(Destination.Projects) }
-                            DrawerLink("Model Store", NiteIcons.Memory, emphasized = true) { go(Destination.Models) }
+                            DrawerLink("All conversations", NiteIcons.Chats, emphasized = !compact) { go(Destination.History) }
+                            DrawerLink("Projects", NiteIcons.Folder, emphasized = !compact) { go(Destination.Projects) }
+                            DrawerLink("Model Store", NiteIcons.Memory, emphasized = !compact) { go(Destination.Models) }
                             DrawerLink("Intelligence", NiteIcons.Tune) { go(Destination.Intelligence) }
                             DrawerLink("Customize appearance", NiteIcons.Palette) { go(Destination.Appearance) }
                         }
@@ -151,8 +164,8 @@ internal fun ConversationDrawer(
                 }
             }
             }
-            Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = 16.dp)
-                .background(Brush.verticalGradient(listOf(Color.Transparent, fade.copy(alpha = .72f)))), verticalAlignment = Alignment.CenterVertically,
+            Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
                 Button(
                     onClick = { openChat(null) },

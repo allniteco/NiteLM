@@ -12,6 +12,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.res.stringArrayResource
+import java.util.Calendar
+import kotlin.random.Random
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,6 +48,17 @@ internal fun EmptyHome(
     go: (Destination) -> Unit,
 ) {
     val name = state.preferences.localName.trim()
+    // Picked once per visit, so the text changes with each entry and the time of day but not on recomposition.
+    val hour = remember { Calendar.getInstance().get(Calendar.HOUR_OF_DAY) }
+    val pick = remember { Random.nextInt(Int.MAX_VALUE) }
+    val (greetingRes, linesRes) = when (hour) {
+        in 5..11 -> R.string.home_greeting_morning to R.array.home_lines_morning
+        in 12..16 -> R.string.home_greeting_afternoon to R.array.home_lines_afternoon
+        in 17..21 -> R.string.home_greeting_evening to R.array.home_lines_evening
+        else -> R.string.home_greeting_night to R.array.home_lines_night
+    }
+    val greeting = stringResource(greetingRes)
+    val lines = stringArrayResource(linesRes)
     BoxWithConstraints(modifier) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
@@ -52,8 +67,7 @@ internal fun EmptyHome(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(
-                if (name.isEmpty()) stringResource(R.string.home_welcome)
-                else stringResource(R.string.home_greeting_name, name),
+                if (name.isEmpty()) greeting else stringResource(R.string.home_greeting_name, greeting, name),
                 Modifier.semantics { heading() }.testTag("home-greeting"),
                 style = MaterialTheme.typography.titleLarge.copy(
                     fontWeight = FontWeight.Normal, textDirection = TextDirection.Content,
@@ -61,7 +75,7 @@ internal fun EmptyHome(
                 textAlign = TextAlign.Center,
             )
             Text(
-                stringResource(R.string.home_prompt),
+                lines[pick % lines.size],
                 Modifier.testTag("home-prompt"),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.titleLarge.copy(

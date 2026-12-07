@@ -53,7 +53,7 @@ class NavigationTest {
         compose.onNodeWithText("Search conversations").assertIsDisplayed()
         compose.onNodeWithContentDescription("Back").performClick()
         compose.onNodeWithContentDescription("New conversation").performClick()
-        compose.onNodeWithText("What would you like to explore?").assertExists()
+        compose.onNodeWithTag("home-prompt").assertExists()
     }
 
     @Test fun opensChatTools() {
@@ -73,7 +73,7 @@ class NavigationTest {
     }
 
     @Test fun drawerSettlesAfterReversalAndRespondsToFastSwipes() {
-        waitForText("What would you like to explore?")
+        waitForTag("home-prompt")
         val root = compose.onRoot()
         root.performTouchInput {
             val y = height * .38f
@@ -120,10 +120,10 @@ class NavigationTest {
         compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         compose.onNodeWithText("Appearance", substring = false).assertIsDisplayed()
         compose.onNodeWithContentDescription("Back").performClick()
-        compose.onNodeWithText("What would you like to explore?").assertIsDisplayed()
+        compose.onNodeWithTag("home-prompt").assertIsDisplayed()
     }
 
-    @Test fun homeComposerClearsTheKeyboardWithoutResizingAndKeepsItsDraft() {
+    @Test fun homeComposerExpandsAboveTheKeyboardAndKeepsItsDraft() {
         org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R)
         compose.waitUntil(10_000) {
             compose.onAllNodesWithContentDescription("Choose mode").fetchSemanticsNodes().isNotEmpty()
@@ -143,8 +143,10 @@ class NavigationTest {
         }
         compose.waitForIdle()
         val openBounds = bar.fetchSemanticsNode().boundsInRoot
-        check(kotlin.math.abs(openBounds.width - idleBounds.width) < 2f)
-        check(kotlin.math.abs(openBounds.height - idleBounds.height) < 2f)
+        // Reference: narrower margins and a second row for the tools while the keyboard is up; the greeting stays.
+        check(openBounds.width > idleBounds.width + 2f)
+        check(openBounds.height > idleBounds.height + 2f)
+        compose.onNodeWithTag("home-greeting").assertIsDisplayed()
         compose.onNodeWithTag("home-dock").assertDoesNotExist()
         val draft = "Keyboard geometry fixture"
         compose.onNode(hasSetTextAction()).performTextInput(draft)
@@ -156,7 +158,7 @@ class NavigationTest {
     }
 
     @Test fun floatingDestinationsRetainTheDraftAndHomeBackStack() {
-        waitForText("What would you like to explore?")
+        waitForTag("home-prompt")
         compose.onNodeWithContentDescription("Chat tools").performClick()
         waitForText("Plan something")
         compose.onNodeWithText("Plan something").performClick()
@@ -181,6 +183,12 @@ class NavigationTest {
             compose.onAllNodesWithContentDescription("Open navigation").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithContentDescription("Open navigation").performClick()
+    }
+
+    private fun waitForTag(tag: String) {
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
+        }
     }
 
     private fun waitForText(text: String) {

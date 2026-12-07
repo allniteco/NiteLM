@@ -15,6 +15,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.Spring
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
@@ -127,12 +128,13 @@ fun NiteApp(
     // 0 = closed, 1 = open. Follows the finger during a drag, as in the reference, then settles.
     val drawerProgress = remember { Animatable(if (drawerOpen) 1f else 0f) }
     val scope = rememberCoroutineScope()
-    fun settleDrawer(open: Boolean) {
+    // velocity is in progress units per second, so a fling hands off to the settle without a hitch.
+    fun settleDrawer(open: Boolean, velocity: Float = 0f) {
         drawerOpen = open
         val target = if (open) 1f else 0f
         scope.launch {
             if (state.preferences.reducedMotion) drawerProgress.snapTo(target)
-            else drawerProgress.animateTo(target, tween(if (open) 350 else 220, easing = FastOutSlowInEasing))
+            else drawerProgress.animateTo(target, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow), velocity)
         }
     }
     fun closeDrawer() = settleDrawer(false)
@@ -255,6 +257,14 @@ fun NiteApp(
         val drawerGestures = (route == Destination.Chat || drawerOpen) && (!imeVisible || drawerOpen)
         val headerInsets = WindowInsets.statusBars.union(WindowInsets.displayCutout)
         val headerHeight = headerInsets.asPaddingValues().calculateTopPadding() + NiteChrome.headerHeight
+        val homePadding = remember(headerHeight, density) {
+            object : PaddingValues {
+                override fun calculateLeftPadding(layoutDirection: LayoutDirection) = 0.dp
+                override fun calculateRightPadding(layoutDirection: LayoutDirection) = 0.dp
+                override fun calculateTopPadding() = headerHeight
+                override fun calculateBottomPadding() = with(density) { composerHeight.intValue.toDp() } + 8.dp
+            }
+        }
         Box(Modifier.fillMaxSize().background(colors.background)
             .then(if (!drawerGestures) Modifier else Modifier.pointerInput(rtl) {
                 val travel = DrawerTravel.toPx()
@@ -265,7 +275,7 @@ fun NiteApp(
                     onDragStart = { tracker.resetTracking(); progress = drawerProgress.value },
                     onDragEnd = {
                         val velocity = tracker.calculateVelocity().x * (if (rtl) -1 else 1)
-                        settleDrawer(if (abs(velocity) > fling) velocity > 0 else progress > .5f)
+                        settleDrawer(if (abs(velocity) > fling) velocity > 0 else progress > .5f, velocity / travel)
                     },
                     onDragCancel = { settleDrawer(progress > .5f) },
                 ) { change, amount ->
@@ -297,11 +307,12 @@ fun NiteApp(
                                     } else when (screen) {
                                         Destination.Chat -> {
                                             if (emptyChat) {
-                                                if (launchReleased && !imeVisible) {
+                                                if (launchReleased) {
+                                                    // Reference: the greeting stays while typing, re-centred above the composer.
                                                     EmptyHome(
                                                         state,
-                                                        Modifier.fillMaxSize().windowInsetsPadding(dockBottom)
-                                                            .padding(top = headerHeight, bottom = HomeDockClearance + NiteChrome.actionTarget + 8.dp),
+                                                        Modifier.fillMaxSize().windowInsetsPadding(composerBottom)
+                                                            .padding(homePadding),
                                                         onMode = { modeSheet = true },
                                                         go = ::go,
                                                     )
@@ -378,8 +389,7 @@ fun NiteApp(
                         }
                     }
                     AnimatedVisibility(conversation, Modifier.align(Alignment.BottomCenter), chromeEnter, chromeExit) {
-                        val margins = if (showEmptyHome) PaddingValues(horizontal = NiteChrome.composerMargin)
-                        else rememberComposerPadding(collapsed = NiteChrome.composerMargin, expanded = NiteChrome.composerFocusedMargin)
+                        val margins = rememberComposerPadding(collapsed = NiteChrome.composerMargin, expanded = NiteChrome.composerFocusedMargin)
                         Box(
                             Modifier.fillMaxWidth()
                                 // Reference: messages fade into the background over 40 dp from the composer's top edge.
@@ -406,7 +416,6 @@ fun NiteApp(
                                         else if (vm.send(draft.text.toString())) { draft.clearText() }
                                     },
                                     state.ready && !state.storageError && state.model != null && !state.modelBusy,
-                                    stableGeometry = showEmptyHome,
                                 )
                             }
                         }
@@ -430,7 +439,7 @@ fun NiteApp(
                     val stops = (if (dark) listOf(.15f, .08f, .05f) else listOf(.10f, .04f, 0f)).map { wash.copy(alpha = it * p) }
                     drawRect(Brush.horizontalGradient(if (rtl) stops.reversed() else stops))
                 })
-                ConversationDrawer(state, drawerOpen, { drawerProgress.value }, canBlur, ::openChat,
+                ConversationDrawer(state, drawerOpen, { drawerProgress.value }, ::openChat,
                     { dockTab = false; go(it) }, ::manage, ::closeDrawer)
             }
             if (legacyLaunch) {
@@ -535,23 +544,26 @@ private fun Composer(
     onTools: () -> Unit,
     onSend: () -> Unit,
     ready: Boolean,
-    stableGeometry: Boolean,
 ) {
     val colors = MaterialTheme.colorScheme
     val contentColor = colors.onSurface
     val surface = chromeSurface()
-    val inputPadding = if (stableGeometry) PaddingValues(horizontal = 56.dp)
-    else rememberComposerPadding(collapsed = 56.dp, expanded = 14.dp, expandedBottom = 48.dp)
+    // Reference: as the keyboard rises the field moves above a tools row, so the composer grows to two rows.
+    val inputPadding = rememberComposerPadding(collapsed = 56.dp, expanded = 14.dp, expandedBottom = 48.dp)
     val empty by remember(draft) { derivedStateOf { draft.text.isEmpty() } }
     val canSend by remember(draft) { derivedStateOf { draft.text.isNotBlank() } }
     val shape = NiteChrome.composerShape
+    // Reference: closing the keyboard also drops focus, so no cursor is left beside the re-centred hint.
+    val focusManager = LocalFocusManager.current
+    val imeVisible = WindowInsets.isImeVisible
+    LaunchedEffect(imeVisible) { if (!imeVisible) focusManager.clearFocus() }
     Surface(
         modifier = Modifier.testTag("floating-composer").clip(shape),
         shape = shape,
         border = colors.chromeBorder(),
         color = surface,
     ) {
-        Box(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = if (stableGeometry) 1.dp else 4.dp)) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp)) {
             BasicTextField(
                 state = draft,
                 modifier = Modifier.fillMaxWidth().padding(inputPadding),
