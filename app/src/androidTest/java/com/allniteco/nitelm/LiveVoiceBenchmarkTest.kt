@@ -19,7 +19,6 @@ import com.allniteco.nitelm.core.RuntimeState
 import com.allniteco.nitelm.core.liveStyle
 import com.allniteco.nitelm.core.nextUtterance
 import java.io.File
-import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -76,21 +75,26 @@ class LiveVoiceBenchmarkTest {
                 var promptMs = -1L
                 var firstTokenMs = -1L
                 var deltas = 0
+                var llmMs = -1L
                 started = SystemClock.elapsedRealtime()
+                // Stopped the way the Live screen stops an answer (engine.cancel), so the model's memory is kept between
+                // rounds as in the app; abandoning the flow instead would drop it.
                 engine.generate(GenerationRequest(history.last().text, Mode.Adaptive, history, prefs, thinking = false))
-                    .takeWhile { sentence == null }
                     .collect { event ->
                         if (event is GenerationEvent.Phase && event.state == RuntimeState.Generating)
                             promptMs = SystemClock.elapsedRealtime() - started
-                        if (event is GenerationEvent.Delta) {
+                        if (event is GenerationEvent.Delta && sentence == null) {
                             if (firstTokenMs < 0) firstTokenMs = SystemClock.elapsedRealtime() - started
                             deltas++
                             text.append(event.text)
                             sentence = nextUtterance(text.toString(), 0, final = false)?.first
+                            if (sentence != null) {
+                                llmMs = SystemClock.elapsedRealtime() - started
+                                engine.cancel()
+                            }
                         }
                     }
-                engine.cancel()
-                val llmMs = SystemClock.elapsedRealtime() - started
+                if (llmMs < 0) llmMs = SystemClock.elapsedRealtime() - started
                 val first = sentence ?: nextUtterance(text.toString(), 0, final = true)?.first.orEmpty()
 
                 var ttsMs = -1L

@@ -306,8 +306,12 @@ extern "C" JNIEXPORT jbyteArray JNICALL JNI_METHOD(next)(JNIEnv * env, jobject, 
         if (s.cancelled || s.remaining <= 0) return nullptr;
         if (s.pending_token != LLAMA_TOKEN_NULL) {
             if (llama_decode(s.context.get(), llama_batch_get_one(&s.pending_token, 1)) != 0) {
-                forget(s);
-                if (!s.cancelled) fail(env, "Model token evaluation failed");
+                // A stop aborts this decode: what [past] and the checkpoint hold is still in memory, so the next
+                // prompt can reuse it (reuse_memory cuts away the aborted token). Only a real failure forgets it.
+                if (!s.cancelled) {
+                    forget(s);
+                    fail(env, "Model token evaluation failed");
+                }
                 return nullptr;
             }
             s.past.push_back(s.pending_token);
