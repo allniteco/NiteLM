@@ -57,7 +57,9 @@ sealed interface GenerationEvent {
     data object OutputLimit : GenerationEvent
     data object Completed : GenerationEvent
 }
-data class GenerationRequest(val prompt: String, val mode: Mode, val conversation: List<Message>, val configuration: Preferences = Preferences(), val continuing: Boolean = false, val thinking: Boolean = false, val model: String? = null)
+data class GenerationRequest(val prompt: String, val mode: Mode, val conversation: List<Message>, val configuration: Preferences = Preferences(), val continuing: Boolean = false, val thinking: Boolean = false, val model: String? = null,
+    /** Fixed style for every turn (NiteLM Live): part of the system message, so it is read once and then reused. */
+    val style: String? = null)
 interface IntelligenceEngine {
     val isDemo: Boolean
     fun generate(request: GenerationRequest): Flow<GenerationEvent>

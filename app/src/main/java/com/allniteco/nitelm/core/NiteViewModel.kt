@@ -419,8 +419,7 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         messageId: String? = null, voice: String? = null) {
         val p = mutable.value.preferences.let { base ->
             if (voice == null) base
-            else base.copy(customInstructions = listOf(base.customInstructions, voice).filter { it.isNotBlank() }.joinToString("\n"),
-                outputTokens = minOf(base.outputTokens, LIVE_OUTPUT_TOKENS))
+            else base.copy(outputTokens = minOf(base.outputTokens, LIVE_OUTPUT_TOKENS))
         }
         if ((replace || continuing) && !allowsGeneration(c, prompt, p)) {
             if (round > 0) {
@@ -466,7 +465,7 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
             }
             try {
                 var lastReveal = 0L
-                engine.generate(GenerationRequest(prompt, p.mode, c.messages, p, continuing, think, mutable.value.model?.name))
+                engine.generate(GenerationRequest(prompt, p.mode, c.messages, p, continuing, think, mutable.value.model?.name, style = voice))
                     .transform<GenerationEvent, Any> { event ->
                         if (event !is GenerationEvent.Delta) { emit(event); return@transform }
                         val answer = split.feed(event.text)

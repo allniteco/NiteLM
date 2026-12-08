@@ -58,7 +58,7 @@ class PromptReuseTest {
     /** Each answer and how long its prompt took to read. */
     private suspend fun converse(engine: NativeEngine, reuse: Boolean, script: List<String>? = null): List<Pair<String, Long>> {
         engine.releaseContext()
-        val prefs = Preferences(context = 2048, outputTokens = 48, threads = 4, temperature = 0f, customInstructions = liveStyle(false))
+        val prefs = Preferences(context = 2048, outputTokens = 48, threads = 4, temperature = 0f)
         val history = mutableListOf<Message>()
         return questions.mapIndexed { turn, question ->
             if (!reuse) engine.releaseContext()
@@ -66,7 +66,7 @@ class PromptReuseTest {
             engine.arm()
             val text = StringBuilder()
             var readMs = -1L
-            engine.generate(GenerationRequest(question, Mode.Adaptive, history.toList(), prefs, thinking = false)).collect { event ->
+            engine.generate(GenerationRequest(question, Mode.Adaptive, history.toList(), prefs, thinking = false, style = liveStyle(false))).collect { event ->
                 if (event is GenerationEvent.Delta) text.append(event.text)
                 if (event is GenerationEvent.Metrics) readMs = event.value.evaluationMs
             }

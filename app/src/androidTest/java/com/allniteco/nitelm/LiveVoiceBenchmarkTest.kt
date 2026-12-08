@@ -67,8 +67,7 @@ class LiveVoiceBenchmarkTest {
                 val asrMs = SystemClock.elapsedRealtime() - started
 
                 engine.arm()
-                val prefs = Preferences(context = 2048, outputTokens = 160, threads = 4, temperature = 0f,
-                    customInstructions = liveStyle(bangla))
+                val prefs = Preferences(context = 2048, outputTokens = 160, threads = 4, temperature = 0f)
                 val history = listOf(Message(user = true, text = heard.ifBlank { question }))
                 val text = StringBuilder()
                 var sentence: String? = null
@@ -79,7 +78,7 @@ class LiveVoiceBenchmarkTest {
                 started = SystemClock.elapsedRealtime()
                 // Stopped the way the Live screen stops an answer (engine.cancel), so the model's memory is kept between
                 // rounds as in the app; abandoning the flow instead would drop it.
-                engine.generate(GenerationRequest(history.last().text, Mode.Adaptive, history, prefs, thinking = false))
+                engine.generate(GenerationRequest(history.last().text, Mode.Adaptive, history, prefs, thinking = false, style = liveStyle(bangla)))
                     .collect { event ->
                         if (event is GenerationEvent.Phase && event.state == RuntimeState.Generating)
                             promptMs = SystemClock.elapsedRealtime() - started
@@ -98,11 +97,19 @@ class LiveVoiceBenchmarkTest {
                 val first = sentence ?: nextUtterance(text.toString(), 0, final = true)?.first.orEmpty()
 
                 var ttsMs = -1L
-                if (first.isNotEmpty()) voice.synthesize(first) { ttsMs = it }
+                var ttsRtf = -1.0
+                if (first.isNotEmpty()) {
+                    val ttsStarted = SystemClock.elapsedRealtime()
+                    voice.synthesize(first) { ttsMs = it }?.let { (samples, rate) ->
+                        ttsRtf = (SystemClock.elapsedRealtime() - ttsStarted) / (samples.size * 1000.0 / rate)
+                    }
+                }
                 val row = JSONObject().put("round", round).put("heard", heard).put("firstSentence", first)
                     .put("asrMs", asrMs).put("llmFirstSentenceMs", llmMs)
                     .put("promptMs", promptMs).put("firstTokenMs", firstTokenMs).put("deltas", deltas).put("ttsFirstChunkMs", ttsMs)
-                    .put("firstAudioMs", asrMs + llmMs + ttsMs).put("thermal", thermal()).put("pssKiB", Debug.getPss())
+                    .put("firstAudioMs", asrMs + llmMs + ttsMs).put("ttsRtf", ttsRtf)
+                    // The Live screen also waits this long in silence before it calls the turn over.
+                    .put("speechEndToFirstAudioMs", LiveVoice.END_OF_TURN_MS + asrMs + llmMs + ttsMs).put("thermal", thermal()).put("pssKiB", Debug.getPss())
                 Log.i(TAG, row.toString())
                 rows.put(row)
             }

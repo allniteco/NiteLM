@@ -410,7 +410,8 @@ class LiveVoice(
         private const val WINDOW = 512 // 32 ms, Silero's frame
         /** Speech this long counts (and interrupts); silence this long ends a turn. */
         private const val SPEECH_ONSET_S = .064f
-        private const val END_OF_TURN_S = .5f
+        internal const val END_OF_TURN_MS = 500L
+        private const val END_OF_TURN_S = END_OF_TURN_MS / 1000f
         private val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
 

@@ -162,7 +162,8 @@ class NativeEngine(context: Context) : IntelligenceEngine {
                         message.text.takeLast(budget.context * 3 / 2).let { if (it.firstOrNull()?.isLowSurrogate() == true) it.drop(1) else it }
                     } else message.text
                     (role + content).encodeToByteArray()
-                }.let { listOf("s${identityPrompt(request.model)}".encodeToByteArray()) + it }.toTypedArray()
+                }.let { listOf("s${identityPrompt(request.model)}${request.style?.let { "\n\n$it" }.orEmpty()}".encodeToByteArray()) + it }
+                .toTypedArray()
             var keepContext = false
             try {
                 emit(GenerationEvent.Phase(RuntimeState.Evaluating))
