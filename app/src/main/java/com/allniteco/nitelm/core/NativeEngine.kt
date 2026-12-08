@@ -121,6 +121,13 @@ class NativeEngine(context: Context) : IntelligenceEngine {
     }
 
     override fun generate(request: GenerationRequest) = flow {
+        // "Who are you?" always gets NiteLM's own answer, whichever model is loaded.
+        if (!request.continuing) identityAnswer(request.prompt, request.model)?.let { answer ->
+            emit(GenerationEvent.Phase(RuntimeState.Generating))
+            emit(GenerationEvent.Delta(answer))
+            emit(GenerationEvent.Completed)
+            return@flow
+        }
         operations.withLock {
             val id = synchronized(ownership) { handle }
             if (id == 0L) throw IOException("Activate a model before sending a message")
@@ -155,7 +162,7 @@ class NativeEngine(context: Context) : IntelligenceEngine {
                         message.text.takeLast(budget.context * 3 / 2).let { if (it.firstOrNull()?.isLowSurrogate() == true) it.drop(1) else it }
                     } else message.text
                     (role + content).encodeToByteArray()
-                }.toTypedArray()
+                }.let { listOf("s${identityPrompt(request.model)}".encodeToByteArray()) + it }.toTypedArray()
             var keepContext = false
             try {
                 emit(GenerationEvent.Phase(RuntimeState.Evaluating))
@@ -212,14 +219,15 @@ class NativeEngine(context: Context) : IntelligenceEngine {
                 emit(GenerationEvent.Metrics(InferenceMetrics(promptTokens, tokens, evaluated - start, first,
                     SystemClock.elapsedRealtime() - start)))
                 restriction?.let { throw it }
+                // Kept after an interruption too (a spoken turn talked over): the next prompt reuses what was read.
+                keepContext = budget.keepContext && thermalStatus() < PowerManager.THERMAL_STATUS_MODERATE &&
+                    !power.isPowerSaveMode
                 if (!cancelled()) {
-                    keepContext = budget.keepContext && thermalStatus() < PowerManager.THERMAL_STATUS_MODERATE &&
-                        !power.isPowerSaveMode
                     if (tokens >= NativeBridge.outputLimit(id)) emit(GenerationEvent.OutputLimit)
                     emit(GenerationEvent.Completed)
                 }
             } finally {
-                NativeBridge.end(id, keepContext && !cancelled())
+                NativeBridge.end(id, keepContext)
             }
         }
     }.flowOn(Dispatchers.Default)

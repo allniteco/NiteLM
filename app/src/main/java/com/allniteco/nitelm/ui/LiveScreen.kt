@@ -46,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -62,7 +63,7 @@ import com.allniteco.nitelm.core.UiState
 import com.allniteco.nitelm.core.nextUtterance
 
 /**
- * NiteLM Live: a spoken conversation with the bot, entirely on the device. It listens all the time, answers when you
+ * NiteLM Live: a spoken conversation with the voice orb, entirely on the device. It listens all the time, answers when you
  * pause, and stops the moment you talk over it. Turns are saved in the current conversation like typed messages.
  * The microphone runs only while this screen is in front.
  */
@@ -143,11 +144,11 @@ internal fun LiveScreen(state: UiState, vm: NiteViewModel, onClose: () -> Unit) 
         }
     }
     var muted by remember(voice) { mutableStateOf(false) }
-    val activity = when (live) {
-        LiveState.Loading -> BotActivity.LoadingModel
-        LiveState.Listening, LiveState.Hearing -> BotActivity.Listening
-        LiveState.Thinking -> BotActivity.Processing
-        LiveState.Speaking -> BotActivity.Generating
+    val mood = when (live) {
+        LiveState.Loading -> OrbMood.Resting
+        LiveState.Listening, LiveState.Hearing -> OrbMood.Listening
+        LiveState.Thinking -> OrbMood.Thinking
+        LiveState.Speaking -> OrbMood.Speaking
     }
     val status = when {
         !granted -> "NiteLM Live needs the microphone"
@@ -168,9 +169,9 @@ internal fun LiveScreen(state: UiState, vm: NiteViewModel, onClose: () -> Unit) 
     Box(Modifier.fillMaxSize().background(colors.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
         Column(Modifier.fillMaxSize().padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Spacer(Modifier.weight(1f))
-            PeekBot(
-                Modifier.size(220.dp).clickable(onClickLabel = "Interrupt") { voice?.interrupt() },
-                activity, state.preferences.reducedMotion, interactive = false, voice = { level },
+            LiveOrb(
+                Modifier.size(240.dp).clip(CircleShape).clickable(onClickLabel = "Interrupt") { voice?.interrupt() },
+                if (muted) OrbMood.Resting else mood, { level }, state.preferences.reducedMotion, OrbTint.named(state.orbColor),
             )
             Text(status, Modifier.padding(top = 20.dp).semantics { liveRegion = LiveRegionMode.Polite },
                 style = MaterialTheme.typography.titleMedium, color = colors.onSurfaceVariant, textAlign = TextAlign.Center)

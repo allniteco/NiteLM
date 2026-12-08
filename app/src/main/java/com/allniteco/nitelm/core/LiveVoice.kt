@@ -89,6 +89,8 @@ class LiveVoice(
     private val lock = Any()
     private val asrThread = Executors.newSingleThreadExecutor { Thread(it, "live-asr") }
     private val ttsThread = Executors.newSingleThreadExecutor { Thread(it, "live-tts") }
+    /** Playback has its own thread, so the next sentence is made while this one is heard: no gaps between them. */
+    private val playThread = Executors.newSingleThreadExecutor { Thread(it, "live-play") }
     private var mic: Thread? = null
     private var vad: Vad? = null
     private var recognizer: OfflineRecognizer? = null
@@ -114,6 +116,8 @@ class LiveVoice(
                 load()
                 _metrics.update { it.copy(loadMs = SystemClock.elapsedRealtime() - started) }
                 if (!running) return@thread
+                // The voice's first sentence is about twice as slow as later ones: warm it up while the person speaks.
+                ttsThread.execute { tts?.let { if (running) say(it, "Hello.") { running } } }
                 audio.requestAudioFocus(focus)
                 mic = thread(name = "live-mic", priority = Thread.MAX_PRIORITY) { listen() }
             } catch (e: Throwable) {
@@ -278,6 +282,13 @@ class LiveVoice(
         return reference?.let { tts.generateWithConfigAndCallback(text, it, callback) } ?: tts.generateWithCallback(text, 0, 1f, callback)
     }
 
+    /** Starts an answer with no heard turn before it, so the voice can be tested on its own. */
+    internal fun beginAnswer() = synchronized(lock) {
+        answering = true
+        turnEndedAt = SystemClock.elapsedRealtime()
+        firstAudioPending = true
+    }
+
     /** Says one piece of the current answer; ignored once the answer was interrupted. */
     fun speak(text: String) {
         val answer = epoch.get()
@@ -288,7 +299,12 @@ class LiveVoice(
             if (answer != epoch.get() || !running) return@execute
             try {
                 val started = SystemClock.elapsedRealtime()
-                val audio = say(tts, text) { chunk -> play(chunk, answer, tts.sampleRate()) }
+                val rate = tts.sampleRate()
+                val audio = say(tts, text) { chunk ->
+                    val samples = chunk.copyOf()
+                    playThread.execute { play(samples, answer, rate) }
+                    answer == epoch.get() && running
+                }
                 Log.i(TAG, "tts ${audio.samples.size} samples at ${audio.sampleRate} Hz in ${SystemClock.elapsedRealtime() - started} ms")
             } catch (e: Throwable) {
                 Log.e(TAG, "speech output failed", e)
@@ -300,12 +316,15 @@ class LiveVoice(
     /** The answer is complete: once everything queued has been said, the session listens again. */
     fun finishAnswer() {
         val answer = epoch.get()
+        // After everything queued has been made (tts) and then heard (play).
         ttsThread.execute {
-            synchronized(lock) {
-                if (answer != epoch.get()) return@execute
-                answering = false
-                outputLevel = 0f
-                if (_state.value != LiveState.Hearing) _state.value = LiveState.Listening
+            playThread.execute {
+                synchronized(lock) {
+                    if (answer != epoch.get()) return@execute
+                    answering = false
+                    outputLevel = 0f
+                    if (_state.value != LiveState.Hearing) _state.value = LiveState.Listening
+                }
             }
         }
     }
@@ -377,6 +396,8 @@ class LiveVoice(
             ttsThread.shutdown()
             asrThread.awaitTermination(5, TimeUnit.SECONDS)
             ttsThread.awaitTermination(5, TimeUnit.SECONDS)
+            playThread.shutdown()
+            playThread.awaitTermination(5, TimeUnit.SECONDS)
             track?.run { pause(); flush(); release() }
             vad?.release(); recognizer?.release(); tts?.release()
         }

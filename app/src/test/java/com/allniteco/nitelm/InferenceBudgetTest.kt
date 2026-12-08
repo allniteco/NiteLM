@@ -19,6 +19,11 @@ class InferenceBudgetTest {
         assertFalse(phone.budget(8192, 1024, 4).keepContext)
     }
 
+    @Test fun contextIsKeptWhileAGigabyteIsFree() {
+        assertTrue(phone.copy(availableBytes = gib + gib / 2).budget(2048, 512, 4).keepContext)
+        assertFalse(phone.copy(availableBytes = gib - 1).budget(2048, 512, 4).keepContext)
+    }
+
     @Test fun heatAndBatterySaverReduceComputeAndReleaseContext() {
         for (conditions in listOf(phone.copy(warm = true), phone.copy(powerSaver = true))) {
             val budget = conditions.budget(2048, 512, 4)

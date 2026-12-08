@@ -15,6 +15,7 @@ import com.allniteco.nitelm.core.Message
 import com.allniteco.nitelm.core.Mode
 import com.allniteco.nitelm.core.NativeEngine
 import com.allniteco.nitelm.core.Preferences
+import com.allniteco.nitelm.core.RuntimeState
 import com.allniteco.nitelm.core.liveStyle
 import com.allniteco.nitelm.core.nextUtterance
 import java.io.File
@@ -61,7 +62,7 @@ class LiveVoiceBenchmarkTest {
             val (spoken, rate) = requireNotNull(voice.synthesize(question))
             val speech = resample(spoken, rate, 16_000)
             val thermalBefore = thermal()
-            repeat(ROUNDS) { round ->
+            repeat(InstrumentationRegistry.getArguments().getString("rounds")?.toInt() ?: ROUNDS) { round ->
                 started = SystemClock.elapsedRealtime()
                 val heard = requireNotNull(voice.transcribe(speech))
                 val asrMs = SystemClock.elapsedRealtime() - started
@@ -72,11 +73,18 @@ class LiveVoiceBenchmarkTest {
                 val history = listOf(Message(user = true, text = heard.ifBlank { question }))
                 val text = StringBuilder()
                 var sentence: String? = null
+                var promptMs = -1L
+                var firstTokenMs = -1L
+                var deltas = 0
                 started = SystemClock.elapsedRealtime()
                 engine.generate(GenerationRequest(history.last().text, Mode.Adaptive, history, prefs, thinking = false))
                     .takeWhile { sentence == null }
                     .collect { event ->
+                        if (event is GenerationEvent.Phase && event.state == RuntimeState.Generating)
+                            promptMs = SystemClock.elapsedRealtime() - started
                         if (event is GenerationEvent.Delta) {
+                            if (firstTokenMs < 0) firstTokenMs = SystemClock.elapsedRealtime() - started
+                            deltas++
                             text.append(event.text)
                             sentence = nextUtterance(text.toString(), 0, final = false)?.first
                         }
@@ -88,7 +96,8 @@ class LiveVoiceBenchmarkTest {
                 var ttsMs = -1L
                 if (first.isNotEmpty()) voice.synthesize(first) { ttsMs = it }
                 val row = JSONObject().put("round", round).put("heard", heard).put("firstSentence", first)
-                    .put("asrMs", asrMs).put("llmFirstSentenceMs", llmMs).put("ttsFirstChunkMs", ttsMs)
+                    .put("asrMs", asrMs).put("llmFirstSentenceMs", llmMs)
+                    .put("promptMs", promptMs).put("firstTokenMs", firstTokenMs).put("deltas", deltas).put("ttsFirstChunkMs", ttsMs)
                     .put("firstAudioMs", asrMs + llmMs + ttsMs).put("thermal", thermal()).put("pssKiB", Debug.getPss())
                 Log.i(TAG, row.toString())
                 rows.put(row)

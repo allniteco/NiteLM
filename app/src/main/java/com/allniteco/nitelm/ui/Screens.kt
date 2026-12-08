@@ -21,6 +21,13 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -541,6 +548,10 @@ private fun SettingsSearchBar(query: String, onQuery: (String) -> Unit, modifier
                 RowItem("Reduced motion", "Disable optional animation", NiteIcons.MotionPhotosOff,
                     trailing = { Switch(s.preferences.reducedMotion, { value -> vm.preferences { it.copy(reducedMotion = value) } }) })
             }
+            if (BuildConfig.DEBUG) {
+                Section("Live orb colour")
+                Panel { OrbColors(OrbTint.named(s.orbColor)) { vm.setOrbColor(it.name) } }
+            }
         }
         Destination.Accessibility->{Heading("Language & Accessibility","Readable, comfortable interaction.");RowItem("Language","English",NiteIcons.Language);SettingSlider("Text size",s.preferences.textScale,.85f..1.4f,10,"${(s.preferences.textScale*100).toInt()}%"){v->vm.preferences{it.copy(textScale=v)}};RowItem("Reduced motion","Saved accessibility preference",NiteIcons.MotionPhotosOff,trailing={Switch(s.preferences.reducedMotion,{v->vm.preferences{it.copy(reducedMotion=v)}})});Note("Android system font scaling is respected. Icon actions have accessibility labels.")}
         Destination.Privacy -> {
@@ -589,5 +600,23 @@ private fun thermalLabel(context: Context): String {
         5 -> "Emergency"
         6 -> "Shutdown"
         else -> "Unavailable"
+    }
+}
+
+/** A row of colour swatches for NiteLM Live's orb; the chosen one carries a ring. */
+@Composable
+private fun OrbColors(selected: OrbTint, onSelect: (OrbTint) -> Unit) {
+    val dark = LocalDarkAppearance.current
+    Row(Modifier.fillMaxWidth().selectableGroup()) {
+        OrbTint.entries.forEach { tint ->
+            val on = tint == selected
+            val color = if (dark) tint.dark else tint.light
+            // Each swatch gets an equal share of the row as its touch target, so all fit on narrow screens.
+            Box(Modifier.weight(1f).height(48.dp).selectable(on, role = Role.RadioButton) { onSelect(tint) }
+                .semantics { contentDescription = tint.name }, contentAlignment = Alignment.Center) {
+                Box(Modifier.size(40.dp).then(if (on) Modifier.border(2.dp, color, CircleShape) else Modifier)
+                    .padding(5.dp).clip(CircleShape).background(color))
+            }
+        }
     }
 }

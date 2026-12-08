@@ -22,7 +22,7 @@ data class UiState(val ready: Boolean = false, val conversations: List<Conversat
     val metrics: InferenceMetrics? = null, val loadMs: Long? = null,
     val streamingId: String? = null, val saveFailed: Boolean = false,
     /** The model last activated by the person; it is loaded again by itself whenever none is loaded. */
-    val rememberedModel: String? = null, val thinking: Boolean = true) {
+    val rememberedModel: String? = null, val thinking: Boolean = true, val orbColor: String = "Blue") {
     val active get() = conversations.firstOrNull { it.id == activeId }
     /** A message can be sent now: the remembered model is loaded first if it is not already. */
     val canSend get() = ready && !storageError && !generating &&
@@ -68,7 +68,8 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
     private var pendingVoice: String? = null
     init {
         mutable.update { it.copy(rememberedModel = runtimePrefs.getString(LAST_MODEL, null),
-            thinking = runtimePrefs.getBoolean(THINKING, true)) }
+            thinking = runtimePrefs.getBoolean(THINKING, true),
+            orbColor = runtimePrefs.getString(ORB_COLOR, null) ?: "Blue") }
         app.registerComponentCallbacks(memoryListener)
         if (Build.VERSION.SDK_INT >= 29 && thermalListener != null)
             power.addThermalStatusListener(mainExecutor, thermalListener)
@@ -233,6 +234,12 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
     fun setThinking(on: Boolean) {
         runtimePrefs.edit().putBoolean(THINKING, on).apply()
         mutable.update { it.copy(thinking = on) }
+    }
+
+    /** The Live orb's colour, by name; kept with the runtime settings, outside the saved preferences. */
+    fun setOrbColor(name: String) {
+        runtimePrefs.edit().putString(ORB_COLOR, name).apply()
+        mutable.update { it.copy(orbColor = name) }
     }
 
     fun unload() = modelOperation(RuntimeState.Unloading) {
@@ -459,7 +466,7 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
             }
             try {
                 var lastReveal = 0L
-                engine.generate(GenerationRequest(prompt, p.mode, c.messages, p, continuing, think))
+                engine.generate(GenerationRequest(prompt, p.mode, c.messages, p, continuing, think, mutable.value.model?.name))
                     .transform<GenerationEvent, Any> { event ->
                         if (event !is GenerationEvent.Delta) { emit(event); return@transform }
                         val answer = split.feed(event.text)
@@ -593,6 +600,7 @@ private const val MAX_AUTO_ROUNDS = 12
 private const val LIVE_OUTPUT_TOKENS = 160
 private const val LAST_MODEL = "lastModel"
 private const val THINKING = "thinking"
+private const val ORB_COLOR = "orbColor"
 
 /** Reviewed text that may be shown while the answer is still being written. */
 private class Shown(val thought: String, val answer: String, val answering: Boolean)
