@@ -1,6 +1,7 @@
 #include <jni.h>
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -30,6 +31,11 @@ struct Session {
     llama_token pending_token = LLAMA_TOKEN_NULL;
     int remaining = 0;
     int output_limit = 0;
+    /** Tests only: each generated token with its top logit and its lead over the runner-up, since the last prompt. */
+    bool trace = false;
+    std::vector<float> traced;
+    /** Tests only: extra positions where prompt reading starts a new batch, to reproduce another run's batches. */
+    std::vector<size_t> splits;
 };
 Session & session(jlong id) { return *reinterpret_cast<Session *>(id); }
 void forget(Session & s) {
@@ -256,6 +262,7 @@ extern "C" JNIEXPORT jint JNICALL JNI_METHOD(prepare)(JNIEnv * env, jobject, jlo
             llama_sampler_chain_add(s.sampler.get(), llama_sampler_init_dist(static_cast<uint32_t>(seed)));
         }
         s.output_limit = std::min<int>(limit, context - static_cast<int>(tokens.size()));
+        s.traced.clear();
         s.remaining = s.output_limit;
         s.pending_token = LLAMA_TOKEN_NULL;
         const int total = tokens.size();
@@ -264,9 +271,11 @@ extern "C" JNIEXPORT jint JNICALL JNI_METHOD(prepare)(JNIEnv * env, jobject, jlo
         const auto checkpoint_tokens = s.checkpoint_tokens;
         forget(s);
         auto read = [&](size_t from, size_t to) {
-            for (size_t offset = from; offset < to; offset += 128) {
+            for (size_t offset = from, end; offset < to; offset = end) {
                 if (s.cancelled) return false;
-                const auto batch = llama_batch_get_one(tokens.data() + offset, std::min<size_t>(128, to - offset));
+                end = std::min<size_t>(offset + 128, to);
+                for (const auto split : s.splits) if (split > offset && split < end) end = split;
+                const auto batch = llama_batch_get_one(tokens.data() + offset, end - offset);
                 if (llama_decode(s.context.get(), batch) != 0) {
                     if (!s.cancelled) fail(env, "Model prompt evaluation failed");
                     return false;
@@ -297,6 +306,21 @@ extern "C" JNIEXPORT jint JNICALL JNI_METHOD(prepare)(JNIEnv * env, jobject, jlo
         return total;
     } catch (...) { fail(env, "Could not format or evaluate the model prompt"); return 0; }
 }
+extern "C" JNIEXPORT void JNICALL JNI_METHOD(setTrace)(JNIEnv *, jobject, jlong id, jboolean on) { session(id).trace = on; }
+extern "C" JNIEXPORT jint JNICALL JNI_METHOD(checkpointTokens)(JNIEnv *, jobject, jlong id) {
+    return static_cast<jint>(session(id).checkpoint_tokens);
+}
+extern "C" JNIEXPORT void JNICALL JNI_METHOD(setSplits)(JNIEnv * env, jobject, jlong id, jintArray splits) {
+    std::vector<jint> values(env->GetArrayLength(splits));
+    env->GetIntArrayRegion(splits, 0, values.size(), values.data());
+    session(id).splits.assign(values.begin(), values.end());
+}
+extern "C" JNIEXPORT jfloatArray JNICALL JNI_METHOD(traced)(JNIEnv * env, jobject, jlong id) {
+    const auto & traced = session(id).traced;
+    auto array = env->NewFloatArray(traced.size());
+    if (array && !traced.empty()) env->SetFloatArrayRegion(array, 0, traced.size(), traced.data());
+    return array;
+}
 extern "C" JNIEXPORT jint JNICALL JNI_METHOD(outputLimit)(JNIEnv *, jobject, jlong id) {
     return session(id).output_limit;
 }
@@ -318,6 +342,15 @@ extern "C" JNIEXPORT jbyteArray JNICALL JNI_METHOD(next)(JNIEnv * env, jobject, 
         }
         if (s.cancelled) return nullptr;
         auto token = llama_sampler_sample(s.sampler.get(), s.context.get(), -1);
+        if (s.trace) {
+            const auto * logits = llama_get_logits_ith(s.context.get(), -1);
+            const int n = llama_vocab_n_tokens(llama_model_get_vocab(s.model.get()));
+            float first = -INFINITY, second = -INFINITY;
+            for (int i = 0; i < n; ++i) {
+                if (logits[i] > first) { second = first; first = logits[i]; } else if (logits[i] > second) second = logits[i];
+            }
+            s.traced.insert(s.traced.end(), {static_cast<float>(token), first, first - second});
+        }
         const auto * vocab = llama_model_get_vocab(s.model.get());
         if (llama_vocab_is_eog(vocab, token)) return nullptr;
         std::string piece(64, '\0');

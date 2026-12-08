@@ -40,7 +40,8 @@ Verified by reading code (V), or a hypothesis still to be checked on the device 
 | --- | --- | --- | --- |
 | C0 | 2B/4B allowed in release; 0.8B is the reference | `a6130fd` (main) | Owner imported 2B on device |
 | C1 | `inference.cpp`: an aborted decode (stop) keeps past tokens and the checkpoint; the benchmark now stops like the app (`engine.cancel`) | `fc581bd` | Prompt read p50 1.1-2.9 s to 0.4-0.9 s, 79/138 tokens reused |
-| C2 | `GenerationRequest.style`: the Live style is part of the system message, read once and reused | this phase | Baseline vs after below |
+| C2 | `GenerationRequest.style`: the Live style is part of the system message, read once and reused | `570f245` | Baseline vs after below |
+| C3 | Test-only native hooks (token trace, forced batch splits, checkpoint position); PromptReuseTest asserts exact restored state | P1 commit | P1 section |
 
 ## Benchmarks (0.8B, English, 20 warm rounds each)
 
@@ -67,12 +68,25 @@ battery saver off. Earlier 2B run for reference (5 rounds, before C1): first aud
 | No underruns, duplicate speech, self-triggered turns, crashes, deadlocks | Not measured |
 | 60-minute session | Not run |
 
-## Open issues
+## P1: PromptReuseTest (resolved, C3)
 
-- `PromptReuseTest` fails after C2 on 0.8B: turn 3 says "Sheruan" with reused memory and "Sherpa" without, in the 6th
-  word (deterministic over 3 runs; turns 1, 2 and 4 are identical). The two runs read the same tokens in different
-  batch splits, and a near-tie flips; a wrong memory read would derail from the first word. The test was not weakened.
-  Next: confirm by comparing two fresh runs with different batch splits, or with the 2B model.
+After C2 the test failed on turn 3: "Sheruan" with reused memory, "Sherpa" without (6th word, every run). Evidence from
+per-token traces (token id, top logit, lead over the runner-up; test-only hooks `trace`, `splits`, `checkpointTokens`):
+
+| Comparison (4 turns, 0.8B, greedy) | Tokens | Max top-logit difference |
+| --- | --- | --- |
+| Fresh vs fresh again | identical | 0.0000 |
+| Fresh vs reused | turn 3 diverges at token 6, where fresh's lead was 0.239 | up to 0.2208 before divergence |
+| Reused vs fresh read **in the reused run's batches** | identical | **0.0000** on every turn |
+
+So restoring memory is exact, and the engine is deterministic for a given batching. Qwen3.5's output depends on how
+the prompt is split into batches (up to ~0.2 logits), enough to flip near-ties. The old assertion (same text as a
+differently batched run) tested batch invariance, which the engine never had. The new one is stricter on what reuse
+must guarantee: bit-identical tokens and logits against the matched-batch run, plus fresh = fresh again. It passes
+twice; reused prompt reads 371-453 ms vs 1296-1889 ms fresh on turns 2-4.
+
+Consequence: whether the phone kept the memory (it does not when warm or short on memory) can change a near-tie word.
+Option, not done: always split prompt reading at every message start, so answers no longer depend on it.
 
 ## Next actions
 
