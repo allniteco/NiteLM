@@ -8,6 +8,9 @@ turn came out: VAD, endpointing or recognizer). If no clip is audible the run is
 
 Usage:
   mic_accuracy.py <set dir> <label> [n=30] [--bangla]        play and listen (needs a working PC speaker)
+  mic_accuracy.py --spoken <prompts.tsv> <label> [n=30]       a person reads each prompt (id<TAB>text) aloud to the phone
+                                                              within its timed window; scored the same way
+  --offline                                                   airplane mode on the phone for the run (verified), restored after
   mic_accuracy.py --replay <label> [tag]                      feed the saved capture of <label> through the same
                                                               listening path on the phone, scored the same way
 Writes NiteLM-assets/bench/mic-<label>.json (or mic-<label>-replay.json). Serial/package: NITELM_SERIAL, NITELM_PKG."""
@@ -108,7 +111,65 @@ def pull(label):
     return got
 
 
+def airplane(on):
+    adb("shell", "cmd", "connectivity", "airplane-mode", "enable" if on else "disable")
+    time.sleep(3)
+    active = adb("shell", "dumpsys", "connectivity").decode(errors="replace")
+    default = next((l.strip() for l in active.splitlines() if "Active default network" in l), "?")
+    print(f"airplane mode {'on' if on else 'off'}: {default}")
+    if on and "none" not in default:
+        raise SystemExit("network still active: not an offline run")
+    return default
+
+
+def listen(label, seconds, bangla=False):
+    inst = subprocess.Popen(["adb", "-s", SERIAL, "shell", "am", "instrument", "-w", "-e", "class",
+                             "com.allniteco.nitelm.LiveEchoTest#micTranscripts", "-e", "seconds", str(seconds), "-e", "label",
+                             label, "-e", "bangla", str(bangla).lower(), RUNNER], stdout=subprocess.PIPE, text=True)
+    time.sleep(30)  # models load and the microphone opens
+    return inst
+
+
+def finish(inst, label, rows, plays, extra):
+    print(inst.communicate()[0][-300:])
+    pcm = adb("exec-out", "run-as", PKG, "cat", f"files/live-mic-{label}.pcm")
+    (OUT / f"mic-{label}.pcm").write_bytes(pcm)
+    got = pull(label)
+    (OUT / f"mic-{label}-raw.json").write_text(json.dumps({"plays": plays, "phone": got}), encoding="utf-8")  # kept if scoring fails
+    return score(rows, plays, got, pcm, label, {**extra, "plays": plays})
+
+
 def main():
+    offline = "--offline" in sys.argv
+    if offline: airplane(True)
+    try:
+        run()
+    finally:
+        if offline: airplane(False)
+
+
+def run():
+    offline = "--offline" in sys.argv
+    if sys.argv[1] == "--spoken":
+        args = [a for a in sys.argv[2:] if not a.startswith("--")]
+        rows = [l.split("\t") for l in Path(args[0]).read_text(encoding="utf-8").splitlines() if l.strip()]
+        label = args[1]
+        rows = rows[:int(args[2]) if len(args) > 2 else 30]
+        windows = [3 + 0.5 * len(r[1].split()) for r in rows]  # seconds to read each prompt
+        inst = listen(label, int(sum(windows) + GAP_S * len(rows) + 60))
+        off = offset_ms()
+        plays = []
+        print("\nRead each line aloud, at a normal pace, when it says READ NOW. Stay quiet during WAIT.\n", flush=True)
+        for (pid, text), w in zip(rows, windows):
+            start = time.time() * 1000 + off
+            print(f"READ NOW  [{pid}]  {text}", flush=True)
+            time.sleep(w)
+            plays.append((start, time.time() * 1000 + off))
+            print("   WAIT", flush=True)
+            time.sleep(GAP_S)
+        finish(inst, label, rows, plays, {"method": "owner-spoken prompts, read aloud to the phone (not loudspeaker playback)",
+                                          "prompts": args[0], "offline": offline})
+        return
     if sys.argv[1] == "--replay":
         src = sys.argv[2]
         prev = json.loads((OUT / f"mic-{src}.json").read_text(encoding="utf-8"))
@@ -126,11 +187,7 @@ def main():
     bangla = "--bangla" in sys.argv
     rows = [l.split("\t") for l in (setdir / "list.tsv").read_text(encoding="utf-8").splitlines() if l.strip()][:n]
     import winsound
-    seconds = int(sum(len(Path(setdir / r[0]).read_bytes()) / 32000 + GAP_S for r in rows) + 60)
-    inst = subprocess.Popen(["adb", "-s", SERIAL, "shell", "am", "instrument", "-w", "-e", "class",
-                             "com.allniteco.nitelm.LiveEchoTest#micTranscripts", "-e", "seconds", str(seconds), "-e", "label",
-                             label, "-e", "bangla", str(bangla).lower(), RUNNER], stdout=subprocess.PIPE, text=True)
-    time.sleep(30)  # models load and the microphone opens
+    inst = listen(label, int(sum(len(Path(setdir / r[0]).read_bytes()) / 32000 + GAP_S for r in rows) + 60), bangla)
     off = offset_ms()
     plays = []
     for r in rows:
@@ -138,12 +195,7 @@ def main():
         winsound.PlaySound(str(setdir / r[0]), winsound.SND_FILENAME)
         plays.append((start, time.time() * 1000 + off))
         time.sleep(GAP_S)
-    print(inst.communicate()[0][-300:])
-    pcm = adb("exec-out", "run-as", PKG, "cat", f"files/live-mic-{label}.pcm")
-    (OUT / f"mic-{label}.pcm").write_bytes(pcm)
-    got = pull(label)
-    (OUT / f"mic-{label}-raw.json").write_text(json.dumps({"plays": plays, "phone": got}), encoding="utf-8")  # kept if scoring fails
-    score(rows, plays, got, pcm, label, {"set": str(setdir), "plays": plays})
+    finish(inst, label, rows, plays, {"set": str(setdir), "method": "loudspeaker playback", "offline": offline})
 
 
 if __name__ == "__main__":

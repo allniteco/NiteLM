@@ -119,6 +119,11 @@ class LiveVoice(
     private var stream: OnlineStream? = null
     /** The last delivered turn while none of its answer has been heard yet: the start of a continued turn. */
     @Volatile private var unanswered: String? = null
+    /**
+     * [asrThread]: what the open [stream] has delivered. A turn ends without closing its stream, so a continued turn decodes
+     * on in it with all its context: a fresh stream misses short first words ("and", "the") after the pause.
+     */
+    private var kept: String? = null
     /** The current turn's words so far, for the end-of-turn decision. */
     @Volatile private var partial = ""
     internal val partialText get() = partial
@@ -324,9 +329,12 @@ class LiveVoice(
             val audio = preRoll.toList()
             preRoll.clear()
             asrThread.execute {
-                stream?.release()
                 partial = ""
-                stream = online?.createStream("")
+                if (onContinued == null || unanswered == null || kept == null) {
+                    stream?.release()
+                    stream = online?.createStream("")
+                    kept = null
+                }
                 audio.forEach(::decode)
             }
             return
@@ -343,10 +351,10 @@ class LiveVoice(
         turnEnded(SystemClock.elapsedRealtime(), heldMs) {
             val stream = stream ?: return@turnEnded null
             // The model looks ahead (480 ms): without trailing silence its last chunk, the turn's last words, never decodes.
+            // No inputFinished(): the stream stays open in case the turn continues.
             stream.acceptWaveform(FloatArray(TAIL_SAMPLES), RATE)
-            stream.inputFinished()
             decode(null)
-            online?.getResult(stream)?.text?.trim().also { stream.release(); this.stream = null }
+            online?.getResult(stream)?.text?.trim()
         }
     }
 
@@ -365,14 +373,14 @@ class LiveVoice(
         preRoll.clear() // what was heard before muting is not the next turn's start
         if (!inTurn) return
         inTurn = false
-        asrThread.execute { stream?.release(); stream = null }
+        asrThread.execute { stream?.release(); stream = null; kept = null }
     }
 
     /** The turn is over [heldMs] after speech ended; [text] (on [asrThread]) is what was said. */
     private fun turnEnded(ended: Long, heldMs: Long, text: () -> String?) {
         if (Build.VERSION.SDK_INT >= 29 && power.currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) {
             onError(RuntimeState.ThermalRestricted.label)
-            asrThread.execute { stream?.release(); stream = null }
+            asrThread.execute { stream?.release(); stream = null; kept = null }
             return
         }
         _state.value = LiveState.Thinking
@@ -382,23 +390,29 @@ class LiveVoice(
             Log.i(TAG, "asr ${SystemClock.elapsedRealtime() - ended} ms after $heldMs ms of silence")
             // Whisper writes noise and silence as "[BLANK_AUDIO]", "(music)" and the like: those are not a turn.
             val spoken = heard.replace(Regex("""[\[(][^\])]*[\])]"""), "").trim()
+            // An open stream's text starts with what it already delivered; only the rest was said in this turn.
+            val prior = kept
+            val said = if (prior == null) spoken else spoken.split(' ').drop(prior.split(' ').size).joinToString(" ")
             // Decided under the lock the answer's first audio takes: either some of it has been heard (a new turn) or it is
             // stopped here before any of it plays (a continued turn), never both. Speech that began just before the turn
             // was delivered has not stopped it yet.
             val before = synchronized(lock) {
                 unanswered?.takeIf { onContinued != null }
-                    ?.also { if (answering && spoken.any { c -> c.isLetterOrDigit() }) interrupt(continuing = true) }
+                    ?.also { if (answering && said.any { c -> c.isLetterOrDigit() }) interrupt(continuing = true) }
             }
-            if (!running || spoken.none { it.isLetterOrDigit() }) {
-                Log.i(TAG, "turn dropped: no words in \"$heard\"")
+            if (!running || said.none { it.isLetterOrDigit() }) {
+                Log.i(TAG, "turn dropped: no words in \"$said\"")
                 // A noise stopped the answer to the previous turn: ask it again rather than leave it unanswered.
                 if (running && before != null && !answering) deliver(before, continued = true)
                 else if (!answering) _state.value = LiveState.Listening
                 return@execute
             }
-            // shortcut: the turns are joined as text, and a fresh stream can miss a short first word after the pause ("and");
-            // re-decoding the whole turn in one stream fixed that but backed the recognizer up by seconds (ledger, run D).
-            deliver(if (before != null) "$before $spoken" else spoken, before != null, ended - heldMs)
+            // Continued in its own open stream: the stream's text is the whole turn. Otherwise joined as text (Whisper).
+            val whole = prior != null && before == prior && spoken.startsWith(prior)
+            val turn = when { before == null -> said; whole -> spoken; else -> "$before $said" }
+            deliver(turn, before != null, ended - heldMs)
+            // The stream carries on only from text that is exactly its own; otherwise the next turn starts a fresh one.
+            kept = spoken.takeIf { online != null && turn == spoken }
         }
     }
 

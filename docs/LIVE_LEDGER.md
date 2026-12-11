@@ -160,7 +160,8 @@ digital-silence gaps, fed through `hear()` in real time on CPH2719; **injected, 
 | A | 300 ms tail flush, 800 ms pre-roll | 9.3% | 0 | 11 | 0 | |
 | C | + continued turns (below) | **5.1%** | **0** | **0** | **0** | 85 / 180 / 196 ms |
 | D | + re-decode the whole continued turn | 25.4% | 2 | 0 | 0 | 95 / 3910 / 8516 ms (rejected) |
-| E | final build (= C), CPU 85 C at start | **5.2%** | **0** | **0** | **0** | 99 / 284 / 793 ms |
+| E | (= C), CPU 85 C at start | 5.2% | 0 | 0 | 0 | 99 / 284 / 793 ms |
+| F | + continued turn decodes on in its still-open stream; merge race fixes | **2.7%** | **0** | **0** | **0** | 94 / 185 / 217 ms |
 
 Baseline JSON was overwritten by run A (the replay label had no tag; fixed); its figures are from the session output.
 Files: `NiteLM-assets\bench\mic-inject30-replay-{A,B,C,D,E}.json` and `.log` (B is invalid: the test let an interrupted
@@ -189,6 +190,18 @@ latency 72 / 146 ms, RTF 0.12, 0 cut. The earlier 4.55% (96/2111) had the last w
 live 5.25% vs offline 2.37%; of the live-only errors, **15 words (2.54% of 591) are deletions**, nearly all the first
 word after a pause ("and", "the", "like", "august", "oh"), plus 5 other errors. Open defect: a fresh stream after the pause
 misses it (re-decoding the whole turn fixed it but backed the recognizer up by seconds, run D).
+
+**Merge-joint loss fixed (run F, 2026-12-12, thermal status 0, CPU 54 C before / 65 C after):** cause: every continued
+turn opened a fresh recognizer stream (the fragment's was closed with `inputFinished()`), and the cache-aware encoder
+starting from an empty cache drops short words in its first chunk; the pre-roll audio was there, the left context was
+not. Now a turn ends by flushing with the 700 ms of silence but without `inputFinished()`, and the stream stays open while
+the turn may still continue; a continued turn decodes on in it, and its text (greedy transducer output only grows) is the
+whole turn: no re-decoding, no text joining. Any other turn starts a fresh stream as before. Same 30 clips:
+live-only deletions **15 -> 2 words (2.54% -> 0.34%)**, live WER 2.71% vs 2.37% offline, 0 duplicated n-grams in E and F,
+30 turns each; final decode p50/p95 94/185 ms vs 99/284 ms (E). The 2 left: "oh" said alone before a ~600 ms pause (NeMo
+emits nothing for it; that fragment is dropped as empty) and "a" mid-stream. Files: `joint-E.txt`, `joint-F.txt`,
+`joint.py` in `NiteLM-assets\bench`. Rejected alternatives: re-decoding the whole turn (run D: seconds of backlog);
+overlapping previous audio into a fresh stream (needs text de-duplication at the seam, a duplicate risk).
 
 **Merge audit** (2026-12-12): KV state cannot go stale: `reuse_memory` keeps only the token prefix the new prompt shares
 (`shared_prefix`), so the merged prompt re-reads from the fragment on (exactness: `PromptReuseTest`). The interrupted
