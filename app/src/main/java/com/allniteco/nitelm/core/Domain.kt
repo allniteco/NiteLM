@@ -79,6 +79,16 @@ class UnavailableEngine : IntelligenceEngine {
     override fun generate(request: GenerationRequest): Flow<GenerationEvent> = flow { error("No verified inference runtime is installed.") }
 }
 fun Conversation.appendUser(text: String): Conversation = copy(title = if (messages.isEmpty()) text.take(64) else title, messages = messages + Message(user = true,text = text), updatedAt = System.currentTimeMillis())
+/**
+ * The spoken turn [text] continues the last user message (the person had only paused): that message and everything after
+ * it (an unheard, partial answer) give way to [text]. Null unless the last user message is where [text] starts, so an
+ * earlier turn is never replaced.
+ */
+fun Conversation.continueTurn(text: String): Conversation? {
+    val last = messages.indexOfLast { it.user }
+    if (last < 0 || !text.trim().startsWith(messages[last].text)) return null
+    return copy(messages = messages.take(last)).appendUser(text.trim())
+}
 fun Conversation.branch(): Conversation = copy(id = UUID.randomUUID().toString(), title = "$title (branch)", parentId = id, pinned = false, updatedAt = System.currentTimeMillis())
 
 internal fun inferenceHistory(messages: List<Message>, includeEarlier: Boolean, context: Int): List<Message> {

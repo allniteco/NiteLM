@@ -89,13 +89,17 @@ internal fun LiveScreen(state: UiState, vm: NiteViewModel, onClose: () -> Unit) 
     var spoken by remember { mutableIntStateOf(0) }
     var heard by remember { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf<String?>(null) }
+    /** [pending] continues the turn already sent, and takes its place. */
+    var replacing by remember { mutableStateOf(false) }
     val main = remember { Handler(Looper.getMainLooper()) }
 
     val voice = remember(bangla, granted, missing) {
         if (!granted || missing != null) null else LiveVoice(context, bangla,
-            onHeard = { text -> main.post { pending = text; heard = text } },
+            onHeard = { text -> main.post { pending = text; replacing = false; heard = text } },
             onInterrupt = { main.post { answerId = null; awaitingAnswer = false; vm.stop() } },
-            onError = { message -> main.post { problem = message } })
+            onError = { message -> main.post { problem = message } },
+            // Not sent yet: the continuation simply grows the waiting turn.
+            onContinued = { text -> main.post { if (pending == null) replacing = true; pending = text; heard = text } })
     }
     DisposableEffect(voice) {
         problem = null
@@ -111,7 +115,7 @@ internal fun LiveScreen(state: UiState, vm: NiteViewModel, onClose: () -> Unit) 
         val text = pending ?: return@LaunchedEffect
         if (state.generating) return@LaunchedEffect
         pending = null
-        if (vm.sendLive(text, bangla)) { awaitingAnswer = true; spoken = 0 } else voice?.finishAnswer()
+        if (vm.sendLive(text, bangla, replacing)) { awaitingAnswer = true; spoken = 0 } else voice?.finishAnswer()
     }
     LaunchedEffect(state.streamingId) {
         if (awaitingAnswer && state.streamingId != null) { answerId = state.streamingId; awaitingAnswer = false; spoken = 0 }

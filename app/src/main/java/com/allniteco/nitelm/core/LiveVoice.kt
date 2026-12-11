@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.ActivityManager
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -27,6 +28,11 @@ import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsPocketModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
+import com.k2fsa.sherpa.onnx.OnlineModelConfig
+import com.k2fsa.sherpa.onnx.OnlineRecognizer
+import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OnlineStream
+import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import com.k2fsa.sherpa.onnx.SileroVadModelConfig
 import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
@@ -53,11 +59,14 @@ private class AudioSink(private val sink: (FloatArray) -> Boolean) : (FloatArray
 enum class LiveState { Loading, Listening, Hearing, Thinking, Speaking }
 
 /** Timings of the latest turn, in milliseconds. [interruptMs] runs from the moment speech is detected to silence. */
-data class LiveMetrics(val loadMs: Long? = null, val asrMs: Long? = null, val firstAudioMs: Long? = null, val interruptMs: Long? = null)
+data class LiveMetrics(val loadMs: Long? = null, val asrMs: Long? = null, val firstAudioMs: Long? = null, val interruptMs: Long? = null, val firstAudioAt: Long? = null,
+    /** Barge-in from the start of the speech in the microphone signal to the voice stopped. */
+    val bargeInMs: Long? = null)
 
 /**
  * NiteLM Live's audio side: the microphone (with the platform's echo canceller and noise suppressor), Silero VAD for
- * turn detection and barge-in, Whisper for speech recognition and a local voice for speech, all through sherpa-onnx
+ * turn detection and barge-in, a streaming recognizer that transcribes while the person is still speaking (Whisper
+ * after the turn when no streaming model is installed) and a local voice for speech, all through sherpa-onnx
  * and all on the device. The answer itself comes from the active NiteLM model: [onHeard] hands over each finished
  * turn, the caller streams the answer back with [speak] and ends it with [finishAnswer]. Speech while an answer is
  * being prepared or spoken interrupts it at once ([onInterrupt]).
@@ -70,6 +79,17 @@ class LiveVoice(
     private val onHeard: (String) -> Unit,
     private val onInterrupt: () -> Unit,
     private val onError: (String) -> Unit,
+    /** Echo-cancellation candidate (ledger A6): play as a voice call (IN_COMMUNICATION mode, voice-communication usage,
+     *  loudspeaker), so the platform echo canceller has the voice as its reference. Off until the speaker test decides. */
+    internal val communication: Boolean = false,
+    /** Benchmarks: a streaming model folder other than `voice/asr-<lang>-stream`. */
+    internal val streamingModel: File? = null,
+    /**
+     * A pause is not always the end of what someone means to say. When speech resumes before any of the answer to the
+     * previous turn has been heard, that answer is stopped and the turn continues: this gets the whole turn, previous
+     * words included, to send in place of the previous one. Null: every turn is separate ([onHeard]).
+     */
+    private val onContinued: ((String) -> Unit)? = null,
 ) {
     private val _state = MutableStateFlow(LiveState.Loading)
     val state = _state.asStateFlow()
@@ -94,11 +114,36 @@ class LiveVoice(
     private var mic: Thread? = null
     private var vad: Vad? = null
     private var recognizer: OfflineRecognizer? = null
+    /** Streaming recognition: [stream] is the current turn's, used only on [asrThread]. */
+    private var online: OnlineRecognizer? = null
+    private var stream: OnlineStream? = null
+    /** The last delivered turn while none of its answer has been heard yet: the start of a continued turn. */
+    @Volatile private var unanswered: String? = null
+    /** The current turn's words so far, for the end-of-turn decision. */
+    @Volatile private var partial = ""
+    internal val partialText get() = partial
+    /** Tests: every microphone frame exactly as captured, before mute and VAD, so a missed turn can be replayed. */
+    @Volatile internal var tap: ((ShortArray) -> Unit)? = null
+    /** Playback underruns so far (gaps the listener hears). */
+    internal fun underruns() = track?.underrunCount ?: 0
+    /** Mic-thread turn state for streaming: audio from just before speech was detected, and silence since. */
+    private val preRoll = ArrayDeque<FloatArray>()
+    private var inTurn = false
+    private var quietFrames = 0
+    private var turnFrames = 0
+    /** Mic-thread loudness of the last [LEVELS] frames and when each arrived, for timing barge-in from speech onset. */
+    private val levels = FloatArray(LEVELS)
+    private val levelTimes = LongArray(LEVELS)
+    private var level = 0
     private var tts: OfflineTts? = null
     /** English voice (Pocket TTS): the reference recording it speaks like. */
     private var reference: GenerationConfig? = null
     @Volatile private var track: AudioTrack? = null
     private val audio = context.getSystemService(AudioManager::class.java)
+    private val attributes = AudioAttributes.Builder()
+        .setUsage(if (communication) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_ASSISTANT)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+    private var modeBefore = AudioManager.MODE_NORMAL
     private val power = context.getSystemService(PowerManager::class.java)
     private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
         .setAudioAttributes(attributes)
@@ -119,6 +164,14 @@ class LiveVoice(
                 // The voice's first sentence is about twice as slow as later ones: warm it up while the person speaks.
                 ttsThread.execute { tts?.let { if (running) say(it, "Hello.") { running } } }
                 audio.requestAudioFocus(focus)
+                if (communication) {
+                    modeBefore = audio.mode
+                    audio.mode = AudioManager.MODE_IN_COMMUNICATION
+                    // A call defaults to the earpiece; Live talks out loud.
+                    if (Build.VERSION.SDK_INT >= 31) audio.availableCommunicationDevices
+                        .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }?.let(audio::setCommunicationDevice)
+                    else @Suppress("DEPRECATION") audio.setSpeakerphoneOn(true)
+                }
                 mic = thread(name = "live-mic", priority = Thread.MAX_PRIORITY) { listen() }
             } catch (e: Throwable) {
                 Log.e(TAG, "Live voice failed to start", e)
@@ -131,20 +184,18 @@ class LiveVoice(
         val root = File(context.filesDir, VOICE_DIR)
         // Hardware-aware: speech work shares the CPU with the language model, so it takes at most half the cores.
         val threads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
-        vad = Vad(config = VadModelConfig().apply {
-            sileroVadModelConfig = SileroVadModelConfig().apply {
-                model = pick(File(root, "vad"), "silero_vad")
-                threshold = .5f
-                minSilenceDuration = END_OF_TURN_S
-                minSpeechDuration = SPEECH_ONSET_S
-                windowSize = WINDOW
-                maxSpeechDuration = 20f
-            }
-            sampleRate = RATE
-            numThreads = 1
-        })
         val asr = File(root, if (bangla) "asr-bn" else "asr-en")
-        recognizer = OfflineRecognizer(config = OfflineRecognizerConfig().apply {
+        val streaming = streamingModel ?: File(root, if (bangla) "asr-bn-stream" else "asr-en-stream")
+        if (complete(streaming)) online = OnlineRecognizer(null, OnlineRecognizerConfig().apply {
+            modelConfig = OnlineModelConfig().apply {
+                transducer = OnlineTransducerModelConfig().apply {
+                    encoder = pick(streaming, "encoder"); decoder = pick(streaming, "decoder"); joiner = pick(streaming, "joiner")
+                }
+                tokens = pick(streaming, "tokens.txt")
+                numThreads = threads
+            }
+            decodingMethod = "greedy_search"
+        }) else recognizer = OfflineRecognizer(config = OfflineRecognizerConfig().apply {
             modelConfig = OfflineModelConfig().apply {
                 whisper = OfflineWhisperModelConfig().apply {
                     encoder = pick(asr, "encoder")
@@ -155,6 +206,19 @@ class LiveVoice(
                 tokens = pick(asr, "tokens.txt")
                 numThreads = threads
             }
+        })
+        vad = Vad(config = VadModelConfig().apply {
+            sileroVadModelConfig = SileroVadModelConfig().apply {
+                model = pick(File(root, "vad"), "silero_vad")
+                threshold = .5f
+                // Streaming decides the end of a turn itself (see [hear]); Whisper takes the VAD's segment as the turn.
+                minSilenceDuration = if (online != null) QUIET_S else END_OF_TURN_S
+                minSpeechDuration = SPEECH_ONSET_S
+                windowSize = WINDOW
+                maxSpeechDuration = 20f
+            }
+            sampleRate = RATE
+            numThreads = 1
         })
         val voice = File(root, if (bangla) "tts-bn" else "tts-en")
         // sherpa-onnx 2 has no built-in phonemizer, so the voices read text directly: Pocket TTS (English) through its
@@ -194,7 +258,7 @@ class LiveVoice(
             if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(recorder.audioSessionId) else null,
         ).onEach { it.enabled = true }
         Log.i(TAG, "effects: ${effects.joinToString { it.descriptor.name }}")
-        val vad = vad ?: return
+        if (vad == null) return
         val pcm = ShortArray(WINDOW)
         val frame = FloatArray(WINDOW)
         _state.value = LiveState.Listening
@@ -203,24 +267,16 @@ class LiveVoice(
             while (running) {
                 val n = recorder.read(pcm, 0, WINDOW)
                 if (n < WINDOW) { if (n < 0) break else continue }
+                tap?.invoke(pcm)
                 var energy = 0.0
                 for (i in 0 until WINDOW) {
                     val v = pcm[i] / 32768f
                     frame[i] = v
                     energy += v * v
                 }
-                if (muted) { inputLevel = 0f; vad.reset(); continue }
+                if (muted) { inputLevel = 0f; vad?.reset(); dropTurn(); continue }
                 inputLevel = min(1f, sqrt(energy / WINDOW).toFloat() * 10f)
-                vad.acceptWaveform(frame)
-                if (vad.isSpeechDetected()) {
-                    if (answering) interrupt(SystemClock.elapsedRealtime())
-                    if (_state.value == LiveState.Listening) _state.value = LiveState.Hearing
-                }
-                while (!vad.empty()) {
-                    val samples = vad.front().samples
-                    vad.pop()
-                    turnEnded(samples)
-                }
+                hear(frame)
             }
         } finally {
             recorder.stop()
@@ -229,36 +285,148 @@ class LiveVoice(
         }
     }
 
-    private fun turnEnded(samples: FloatArray) {
-        val ended = SystemClock.elapsedRealtime()
+    /**
+     * One 32 ms microphone frame (tests feed recorded speech here). With a streaming recognizer, speech is transcribed
+     * as it arrives, and the turn ends after [QUIET_S] of silence if the words so far sound finished, or after
+     * [HESITATION_MS] more if they end on a word that needs a continuation ("and", "the", "um"). With Whisper, the
+     * VAD's segment (after [END_OF_TURN_MS] of silence) is the turn.
+     */
+    internal fun hear(frame: FloatArray) {
+        val vad = vad ?: return
+        val heardAt = SystemClock.elapsedRealtime()
+        levels[level % LEVELS] = sqrt(frame.fold(0.0) { sum, v -> sum + v * v } / frame.size).toFloat()
+        levelTimes[level++ % LEVELS] = heardAt
+        vad.acceptWaveform(frame)
+        val speaking = vad.isSpeechDetected()
+        if (speaking) {
+            if (answering) interrupt(heardAt, speechOnset(), continuing = true)
+            if (_state.value == LiveState.Listening) _state.value = LiveState.Hearing
+        }
+        if (online == null) {
+            while (!vad.empty()) {
+                val samples = vad.front().samples
+                vad.pop()
+                turnEnded(SystemClock.elapsedRealtime(), END_OF_TURN_MS) { transcribe(samples) }
+            }
+            return
+        }
+        while (!vad.empty()) vad.pop() // only its speech/silence decision is used
+        val copy = frame.copyOf()
+        if (!inTurn) {
+            preRoll.addLast(copy)
+            if (preRoll.size > PRE_ROLL_FRAMES) preRoll.removeFirst()
+            if (!speaking) return
+            Log.i(TAG, "turn started")
+            inTurn = true
+            quietFrames = 0
+            turnFrames = 0
+            partial = "" // the end-of-turn check must not read the previous turn's words before asrThread catches up
+            val audio = preRoll.toList()
+            preRoll.clear()
+            asrThread.execute {
+                stream?.release()
+                partial = ""
+                stream = online?.createStream("")
+                audio.forEach(::decode)
+            }
+            return
+        }
+        asrThread.execute { decode(copy) }
+        quietFrames = if (speaking) 0 else quietFrames + 1
+        // The VAD reports silence only after QUIET_S of it; then wait longer if the sentence sounds unfinished. Constant
+        // speech-like noise (a TV) never goes quiet: a turn is cut at the VAD's own limit, as Whisper's segments are.
+        val waitFrames = if (unfinished(partial)) HESITATION_MS * RATE / 1000 / WINDOW else 0
+        val tooLong = ++turnFrames >= MAX_TURN_S * RATE / WINDOW
+        if (!tooLong && (speaking || quietFrames <= waitFrames)) return
+        inTurn = false
+        val heldMs = (QUIET_S * 1000).toLong() + quietFrames * WINDOW * 1000L / RATE
+        turnEnded(SystemClock.elapsedRealtime(), heldMs) {
+            val stream = stream ?: return@turnEnded null
+            // The model looks ahead (480 ms): without trailing silence its last chunk, the turn's last words, never decodes.
+            stream.acceptWaveform(FloatArray(TAIL_SAMPLES), RATE)
+            stream.inputFinished()
+            decode(null)
+            online?.getResult(stream)?.text?.trim().also { stream.release(); this.stream = null }
+        }
+    }
+
+    /** Adds [frame] (if any) to the current turn's stream and decodes what is ready; on [asrThread]. */
+    private fun decode(frame: FloatArray?) {
+        val online = online ?: return
+        val stream = stream ?: return
+        frame?.let { stream.acceptWaveform(it, RATE) }
+        var decoded = false
+        while (online.isReady(stream)) { online.decode(stream); decoded = true }
+        if (decoded) partial = online.getResult(stream).text
+    }
+
+    /** The muted microphone ends a streaming turn unheard. */
+    private fun dropTurn() {
+        preRoll.clear() // what was heard before muting is not the next turn's start
+        if (!inTurn) return
+        inTurn = false
+        asrThread.execute { stream?.release(); stream = null }
+    }
+
+    /** The turn is over [heldMs] after speech ended; [text] (on [asrThread]) is what was said. */
+    private fun turnEnded(ended: Long, heldMs: Long, text: () -> String?) {
         if (Build.VERSION.SDK_INT >= 29 && power.currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) {
             onError(RuntimeState.ThermalRestricted.label)
+            asrThread.execute { stream?.release(); stream = null }
             return
         }
         _state.value = LiveState.Thinking
         asrThread.execute {
-            val text = transcribe(samples) ?: return@execute
+            val heard = text() ?: return@execute
             _metrics.update { it.copy(asrMs = SystemClock.elapsedRealtime() - ended) }
-            Log.i(TAG, "asr ${SystemClock.elapsedRealtime() - ended} ms for ${samples.size * 1000L / RATE} ms of speech")
+            Log.i(TAG, "asr ${SystemClock.elapsedRealtime() - ended} ms after $heldMs ms of silence")
             // Whisper writes noise and silence as "[BLANK_AUDIO]", "(music)" and the like: those are not a turn.
-            val spoken = text.replace(Regex("""[\[(][^\])]*[\])]"""), "").trim()
+            val spoken = heard.replace(Regex("""[\[(][^\])]*[\])]"""), "").trim()
+            // Decided under the lock the answer's first audio takes: either some of it has been heard (a new turn) or it is
+            // stopped here before any of it plays (a continued turn), never both. Speech that began just before the turn
+            // was delivered has not stopped it yet.
+            val before = synchronized(lock) {
+                unanswered?.takeIf { onContinued != null }
+                    ?.also { if (answering && spoken.any { c -> c.isLetterOrDigit() }) interrupt(continuing = true) }
+            }
             if (!running || spoken.none { it.isLetterOrDigit() }) {
-                if (!answering) _state.value = LiveState.Listening
+                Log.i(TAG, "turn dropped: no words in \"$heard\"")
+                // A noise stopped the answer to the previous turn: ask it again rather than leave it unanswered.
+                if (running && before != null && !answering) deliver(before, continued = true)
+                else if (!answering) _state.value = LiveState.Listening
                 return@execute
             }
-            synchronized(lock) {
-                answering = true
-                // Measured from the end of speech, not from when the silence that follows it was long enough.
-                turnEndedAt = ended - (END_OF_TURN_S * 1000).toLong()
-                firstAudioPending = true
-            }
-            onHeard(spoken)
+            // shortcut: the turns are joined as text, and a fresh stream can miss a short first word after the pause ("and");
+            // re-decoding the whole turn in one stream fixed that but backed the recognizer up by seconds (ledger, run D).
+            deliver(if (before != null) "$before $spoken" else spoken, before != null, ended - heldMs)
         }
     }
 
-    /** Whisper's text for 16 kHz [samples]; null if the models are not loaded. */
+    /** Hands a turn to the caller; [spokeUntil] is when its speech ended. On [asrThread]. */
+    private fun deliver(text: String, continued: Boolean, spokeUntil: Long = SystemClock.elapsedRealtime()) {
+        if (continued) Log.i(TAG, "turn continued")
+        synchronized(lock) {
+            answering = true
+            // Measured from the end of speech, not from when the silence that follows it was long enough.
+            turnEndedAt = spokeUntil
+            firstAudioPending = true
+            unanswered = text
+        }
+        if (continued) onContinued?.invoke(text) else onHeard(text)
+    }
+
+    /** The recognizer's text for a whole 16 kHz recording; null if the models are not loaded. */
     internal fun transcribe(samples: FloatArray): String? {
-        val recognizer = recognizer ?: return null
+        val recognizer = recognizer ?: return online?.let { online ->
+            val stream = online.createStream("")
+            try {
+                stream.acceptWaveform(samples, RATE)
+                stream.acceptWaveform(FloatArray(TAIL_SAMPLES), RATE) // the silence a turn ends with
+                stream.inputFinished()
+                while (online.isReady(stream)) online.decode(stream)
+                online.getResult(stream).text.trim()
+            } finally { stream.release() }
+        }
         val stream = recognizer.createStream()
         return try {
             stream.acceptWaveform(samples, RATE)
@@ -322,6 +490,7 @@ class LiveVoice(
                 synchronized(lock) {
                     if (answer != epoch.get()) return@execute
                     answering = false
+                    unanswered = null
                     outputLevel = 0f
                     if (_state.value != LiveState.Hearing) _state.value = LiveState.Listening
                 }
@@ -356,8 +525,10 @@ class LiveVoice(
                 if (out.playState != AudioTrack.PLAYSTATE_PLAYING) out.play()
                 if (firstAudioPending) {
                     firstAudioPending = false
-                    val first = SystemClock.elapsedRealtime() - turnEndedAt
-                    _metrics.update { it.copy(firstAudioMs = first) }
+                    unanswered = null // heard: speech from now on interrupts it, as a new turn
+                    val now = SystemClock.elapsedRealtime()
+                    val first = now - turnEndedAt
+                    _metrics.update { it.copy(firstAudioMs = first, firstAudioAt = now) }
                     Log.i(TAG, "first audio $first ms after end of speech")
                 }
                 _state.value = LiveState.Speaking
@@ -370,17 +541,36 @@ class LiveVoice(
         return true
     }
 
-    /** Stops the answer now: from speech heard ([detectedAt]) or a tap. */
-    fun interrupt(detectedAt: Long = SystemClock.elapsedRealtime()) {
+    /**
+     * When the speech that is interrupting began, from the last [LEVELS] microphone frames: the start of the latest run
+     * of frames well above the quiet before it (3x its median, the echo canceller's residue included). Mic thread only.
+     */
+    private fun speechOnset(): Long? {
+        val n = minOf(level, LEVELS)
+        if (n < 8) return null
+        val recent = (1..n).map { level - it } // newest first
+        val floor = recent.takeLast(n / 2).map { levels[it % LEVELS] }.sorted()[n / 4]
+        val threshold = maxOf(floor * 3, 1e-3f)
+        val run = recent.takeWhile { levels[it % LEVELS] > threshold || it == recent.first() }
+        return levelTimes[run.last() % LEVELS] - WINDOW * 1000L / RATE // the frame began a frame before it arrived
+    }
+
+    /**
+     * Stops the answer now: from speech heard ([detectedAt], the speech having begun at [onsetAt]) or a tap. Only speech
+     * ([continuing]) may continue the previous turn; after a tap the next turn is a new one.
+     */
+    fun interrupt(detectedAt: Long = SystemClock.elapsedRealtime(), onsetAt: Long? = null, continuing: Boolean = false) {
         synchronized(lock) {
+            if (!continuing) unanswered = null
             if (!answering) return
             answering = false
             epoch.incrementAndGet()
             track?.let { it.pause(); it.flush() }
             outputLevel = 0f
-            val took = SystemClock.elapsedRealtime() - detectedAt
-            _metrics.update { it.copy(interruptMs = took) }
-            Log.i(TAG, "interrupted in $took ms")
+            val stopped = SystemClock.elapsedRealtime()
+            val took = stopped - detectedAt
+            _metrics.update { it.copy(interruptMs = took, bargeInMs = onsetAt?.let { stopped - it }) }
+            Log.i(TAG, "interrupted in $took ms, ${onsetAt?.let { stopped - it }} ms after the speech began")
             _state.value = LiveState.Hearing
         }
         onInterrupt()
@@ -390,16 +580,22 @@ class LiveVoice(
         running = false
         epoch.incrementAndGet()
         audio.abandonAudioFocusRequest(focus)
+        if (communication) {
+            if (Build.VERSION.SDK_INT >= 31) audio.clearCommunicationDevice() else @Suppress("DEPRECATION") audio.setSpeakerphoneOn(false)
+            audio.mode = modeBefore
+        }
         thread(name = "live-release") {
             mic?.join(1_000)
             asrThread.shutdown()
             ttsThread.shutdown()
-            asrThread.awaitTermination(5, TimeUnit.SECONDS)
+            // A decode still running past the wait would use freed native memory: leak the recognizers instead.
+            val asrDone = asrThread.awaitTermination(5, TimeUnit.SECONDS)
             ttsThread.awaitTermination(5, TimeUnit.SECONDS)
             playThread.shutdown()
             playThread.awaitTermination(5, TimeUnit.SECONDS)
             track?.run { pause(); flush(); release() }
-            vad?.release(); recognizer?.release(); tts?.release()
+            if (asrDone) { stream?.release(); online?.release(); recognizer?.release() }
+            vad?.release(); tts?.release()
         }
     }
 
@@ -412,8 +608,21 @@ class LiveVoice(
         private const val SPEECH_ONSET_S = .064f
         internal const val END_OF_TURN_MS = 500L
         private const val END_OF_TURN_S = END_OF_TURN_MS / 1000f
-        private val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+        /** Streaming: silence that ends a finished-sounding turn, the extra wait after an unfinished one, and the audio
+         *  kept from before speech was detected (the VAD needs some speech before it is sure). */
+        internal const val QUIET_S = .2f
+        internal const val HESITATION_MS = 480
+        private const val PRE_ROLL_FRAMES = 25 // 800 ms: Silero is slow to trust soft onsets ("oh", "if", "I")
+        /** Silence that flushes the final words: one full encoder window (650 ms for the 480 ms NeMo model) and a margin. */
+        private const val TAIL_SAMPLES = RATE * 7 / 10
+        private const val LEVELS = 64 // 2 s of frames
+        private const val MAX_TURN_S = 20
+        private val CONTINUATIONS = setOf("and", "but", "or", "so", "because", "the", "a", "an", "to", "of", "in", "on",
+            "at", "for", "with", "my", "your", "is", "are", "was", "what", "how", "um", "uh", "er", "like", "if", "that",
+            "এবং", "আর", "কিন্তু", "যে", "কারণ", "অথবা", "তাহলে")
+
+        /** Whether [text] stops on a word that is rarely the last of a sentence. */
+        internal fun unfinished(text: String) = text.trim().substringAfterLast(' ').lowercase() in CONTINUATIONS
 
         private fun pick(dir: File, key: String): String {
             val files = dir.listFiles().orEmpty().filter { it.isFile && it.name.contains(key) }
@@ -421,10 +630,14 @@ class LiveVoice(
                 ?: throw IllegalStateException("Missing $key in ${dir.name}")
         }
 
+        /** A streaming model is used only when all its files are there; a half-copied one falls back to Whisper. */
+        private fun complete(dir: File) = listOf("encoder", "decoder", "joiner", "tokens.txt").all { runCatching { pick(dir, it) }.isSuccess }
+
         /** What is missing for a Live session in this language, or null when every model is in place. */
         fun missing(context: Context, bangla: Boolean): String? {
             val root = File(context.filesDir, VOICE_DIR)
-            val parts = listOf("vad" to "silero_vad", (if (bangla) "asr-bn" else "asr-en") to "encoder",
+            val asr = (if (bangla) "asr-bn" else "asr-en").let { if (complete(File(root, "$it-stream"))) "$it-stream" else it }
+            val parts = listOf("vad" to "silero_vad", asr to "encoder",
                 (if (bangla) "tts-bn" else "tts-en") to (if (bangla) ".onnx" else "voice.wav"))
             return parts.firstOrNull { (dir, key) -> runCatching { pick(File(root, dir), key) }.isFailure }?.first
         }

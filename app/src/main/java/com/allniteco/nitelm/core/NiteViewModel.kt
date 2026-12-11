@@ -362,8 +362,30 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** A spoken turn from NiteLM Live: answered briefly, without reasoning, in the current conversation. */
-    fun sendLive(text: String, bangla: Boolean): Boolean = send(text, liveStyle(bangla))
+    /**
+     * A spoken turn from NiteLM Live: answered briefly, without reasoning, in the current conversation. [replacesLast]:
+     * the turn continues the last one (the person had only paused), so it takes that turn's place and its unheard answer.
+     */
+    fun sendLive(text: String, bangla: Boolean, replacesLast: Boolean = false): Boolean {
+        val s = mutable.value
+        val before = s.active ?: return send(text, liveStyle(bangla))
+        // Not the fragment it continues (its send failed and stored nothing): a separate turn, never a lost one.
+        val merged = before.takeIf { replacesLast && !s.generating }?.continueTurn(text) ?: return send(text, liveStyle(bangla))
+        fun put(c: Conversation) = mutable.update { it.copy(conversations = it.conversations.map { old -> if (old.id == c.id) c else old }) }
+        val queued = pendingGeneration
+        if (queued != null) {
+            if (queued.first.id != before.id || !allowsGeneration(merged, merged.messages.last().text, s.preferences)) return false
+            // The fragment is still waiting for the model to load: it waits as the whole turn instead.
+            put(merged)
+            pendingGeneration = merged to merged.messages.last().text
+            save()
+            return true
+        }
+        put(merged.copy(messages = merged.messages.dropLast(1)))
+        if (send(text, liveStyle(bangla))) return true
+        put(before) // the whole turn could not be sent: the fragment stays as it was
+        return false
+    }
 
     fun send(raw: String, voice: String? = null): Boolean {
         val prompt = raw.trim()

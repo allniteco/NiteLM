@@ -28,9 +28,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * NiteLM Live's turn, stage by stage, on the device: Whisper on a spoken question (synthesized by the voice itself),
- * the active model up to its first speakable sentence, and the voice's first audio for that sentence. Their sum is
- * the first-audio latency after end-of-speech detection, without the microphone and speaker. Needs the voice models in
+ * NiteLM Live's turn, stage by stage, on the device: a spoken question (synthesized by the voice itself) fed in real
+ * time to the Live screen's listening, from the end of speech to the turn being heard; the active model up to its first
+ * speakable sentence; the voice's first audio for that sentence. Their sum is speech end to first audio, without the
+ * microphone and speaker. Needs the voice models in
  * `files/voice/` and an installed chat model; skipped otherwise. Results go to logcat (NiteLiveBench) and
  * `files/live-bench-<lang>.json`.
  */
@@ -46,7 +47,9 @@ class LiveVoiceBenchmarkTest {
         // The smallest installed chat model, opened directly: the benchmark needs only its bytes.
         val model = File(target.filesDir, "models").listFiles().orEmpty().filter { it.extension == "gguf" }.minByOrNull { it.length() }
         assumeTrue(model != null)
-        val voice = LiveVoice(target, bangla, {}, {}, {})
+        val turns = java.util.concurrent.LinkedBlockingQueue<Pair<String, Long>>()
+        val voice = LiveVoice(target, bangla, { turns.put(it to SystemClock.elapsedRealtime()) }, {}, {})
+        val identity = BenchIdentity()
         val engine = NativeEngine(target)
         val power = target.getSystemService(PowerManager::class.java)
         fun thermal() = if (Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else -1
@@ -56,15 +59,18 @@ class LiveVoiceBenchmarkTest {
             voice.load()
             val voiceLoadMs = SystemClock.elapsedRealtime() - started
             started = SystemClock.elapsedRealtime()
-            assertTrue(engine.load(model!!, true, 2048))
+            assertTrue(engine.load(identity.use(model!!.path).let(::File), true, 2048))
+            recordVoiceFiles(identity, target.filesDir, bangla)
             val modelLoadMs = SystemClock.elapsedRealtime() - started
             val (spoken, rate) = requireNotNull(voice.synthesize(question))
             val speech = resample(spoken, rate, 16_000)
             val thermalBefore = thermal()
             repeat(InstrumentationRegistry.getArguments().getString("rounds")?.toInt() ?: ROUNDS) { round ->
-                started = SystemClock.elapsedRealtime()
-                val heard = requireNotNull(voice.transcribe(speech))
-                val asrMs = SystemClock.elapsedRealtime() - started
+                // Speech end to the turn being heard, through the same endpointing as the microphone (VAD hold,
+                // hesitation wait, final decode), fed in real time.
+                val (parts, speechEnd) = feedLive(voice, speech, turns)
+                val heard = parts.joinToString(" ") { it.first }
+                val asrMs = (parts.lastOrNull()?.second ?: speechEnd) - speechEnd
 
                 engine.arm()
                 val prefs = Preferences(context = 2048, outputTokens = 160, threads = 4, temperature = 0f)
@@ -107,16 +113,16 @@ class LiveVoiceBenchmarkTest {
                 val row = JSONObject().put("round", round).put("heard", heard).put("firstSentence", first)
                     .put("asrMs", asrMs).put("llmFirstSentenceMs", llmMs)
                     .put("promptMs", promptMs).put("firstTokenMs", firstTokenMs).put("deltas", deltas).put("ttsFirstChunkMs", ttsMs)
-                    .put("firstAudioMs", asrMs + llmMs + ttsMs).put("ttsRtf", ttsRtf)
+                    .put("ttsRtf", ttsRtf)
                     // The Live screen also waits this long in silence before it calls the turn over.
-                    .put("speechEndToFirstAudioMs", LiveVoice.END_OF_TURN_MS + asrMs + llmMs + ttsMs).put("thermal", thermal()).put("pssKiB", Debug.getPss())
+                    .put("speechEndToFirstAudioMs", asrMs + llmMs + ttsMs).put("turns", parts.size).put("thermal", thermal()).put("pssKiB", Debug.getPss())
                 Log.i(TAG, row.toString())
                 rows.put(row)
             }
             val result = JSONObject().put("language", if (bangla) "bn" else "en").put("device", Build.MODEL)
                 .put("offline", target.getSystemService(ConnectivityManager::class.java).activeNetwork == null)
                 .put("voiceLoadMs", voiceLoadMs).put("modelLoadMs", modelLoadMs).put("model", model.name).put("modelBytes", model.length())
-                .put("thermalBefore", thermalBefore).put("rows", rows)
+                .put("thermalBefore", thermalBefore).put("identity", identity.toJson()).put("rows", rows)
             Log.i(TAG, result.toString())
             File(target.filesDir, "live-bench-${if (bangla) "bn" else "en"}.json").writeText(result.toString(2))
         } finally {

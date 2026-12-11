@@ -1,0 +1,150 @@
+"""Live microphone accuracy, acoustic: the PC plays a test set out loud while the phone's LiveEchoTest#micTranscripts
+listens through the real microphone; each heard turn is matched to the clip playing (or just ended) at that moment and
+scored like AsrBenchmarkTest (lower case, punctuation removed).
+
+The phone also saves what its microphone captured. Every clip's capture level is measured against the room floor, so a
+miss is classified: `inaudible` (the sound never reached the phone: the rig, not Live) or `dropped` (captured, but no
+turn came out: VAD, endpointing or recognizer). If no clip is audible the run is a rig failure and gets no WER.
+
+Usage:
+  mic_accuracy.py <set dir> <label> [n=30] [--bangla]        play and listen (needs a working PC speaker)
+  mic_accuracy.py --replay <label> [tag]                      feed the saved capture of <label> through the same
+                                                              listening path on the phone, scored the same way
+Writes NiteLM-assets/bench/mic-<label>.json (or mic-<label>-replay.json). Serial/package: NITELM_SERIAL, NITELM_PKG."""
+import json, os, subprocess, sys, time, unicodedata
+from pathlib import Path
+
+SERIAL = os.environ.get("NITELM_SERIAL", "HUDMQ875BYXCK7AY")
+PKG = os.environ.get("NITELM_PKG", "com.allniteco.nitelm.uicheck")
+OUT = Path(r"C:\Users\User\NiteLM-assets\bench")
+GAP_S = 2.5
+AUDIBLE_DB = 10  # a clip counts as captured when its loudest second is this far above the room floor
+RUNNER = f"{PKG}.test/androidx.test.runner.AndroidJUnitRunner"
+
+
+def adb(*a):
+    return subprocess.run(["adb", "-s", SERIAL, *a], capture_output=True).stdout
+
+
+def words(t):
+    t = "".join(c if c.isalnum() or c == "'" or unicodedata.category(c) in ("Mn", "Mc") else " " for c in t.lower())
+    return t.split()
+
+
+def edits(a, b):
+    row = list(range(len(b) + 1))
+    for i, x in enumerate(a):
+        nxt = [i + 1]
+        for j, y in enumerate(b):
+            nxt.append(min(row[j + 1] + 1, nxt[j] + 1, row[j] + (x != y)))
+        row = nxt
+    return row[-1]
+
+
+def offset_ms():  # phone wall clock minus PC wall clock, from the fastest of 5 round trips
+    best = None
+    for _ in range(5):
+        t0 = time.time() * 1000
+        phone = int(adb("shell", "date +%s%3N").decode().strip())
+        t1 = time.time() * 1000
+        if best is None or t1 - t0 < best[0]:
+            best = (t1 - t0, phone - (t0 + t1) / 2)
+    return best[1]
+
+
+def levels(pcm, captured_at, plays):
+    """Per clip: loudest 1 s RMS (dBFS) inside its play window, and the room floor (median 1 s RMS between clips)."""
+    import numpy as np
+    a = np.frombuffer(pcm, "<i2").astype(np.float64) / 32768
+
+    def db(s, e):
+        i, j = int((s - captured_at) * 16), int((e - captured_at) * 16)
+        seg = a[max(i, 0):max(j, 0)]
+        if len(seg) < 1600:
+            return None
+        secs = [seg[k:k + 16000] for k in range(0, len(seg) - 1600, 16000)]
+        return float(max(20 * np.log10(max(np.sqrt((x ** 2).mean()), 1e-9)) for x in secs))
+
+    gaps = [db(e + 500, e + GAP_S * 1000 - 200) for _, e in plays]
+    gaps = sorted(g for g in gaps if g is not None)
+    floor = gaps[len(gaps) // 2] if gaps else None
+    return [db(s, e) for s, e in plays], floor
+
+
+def score(rows, plays, got, pcm, label, extra):
+    hyps = [[] for _ in rows]
+    stray = []
+    for t in got["turns"]:
+        i = next((i for i, (s, e) in enumerate(plays) if s <= t["at"] <= e + GAP_S * 1000), None)
+        (hyps[i] if i is not None else stray).append(t["text"])
+    clip_db, floor = levels(pcm, got["capturedAt"], plays) if pcm else ([None] * len(rows), None)
+    err = ref = 0
+    out = []
+    for r, h, d in zip(rows, hyps, clip_db):
+        hyp = " ".join(h)
+        e = edits(words(r[1]), words(hyp))
+        err += e; ref += len(words(r[1]))
+        audible = bool(d is not None and floor is not None and d - floor >= AUDIBLE_DB)
+        out.append({"file": r[0], "ref": r[1], "hyp": hyp, "errors": e, "turns": len(h),
+                    "captureDb": None if d is None else round(d, 1), "audible": audible,
+                    "miss": None if h else ("dropped" if audible else "inaudible")})
+    audible = sum(x["audible"] for x in out)
+    res = {"label": label, "n": len(rows), "floorDb": None if floor is None else round(floor, 1), "audible": audible,
+           # No clip reached the microphone: the rig failed, so there is no accuracy to report.
+           "wer": err / ref if audible else None, "rigFailure": audible == 0,
+           "missed": sum(x["turns"] == 0 for x in out), "dropped": sum(x["miss"] == "dropped" for x in out),
+           "inaudible": sum(x["miss"] == "inaudible" for x in out), "split": sum(x["turns"] > 1 for x in out),
+           "stray": stray, "errors": got.get("errors"), "phoneIdentity": got.get("identity"), **extra, "rows": out}
+    name = OUT / f"mic-{label}.json"
+    name.write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
+    wer = "n/a (RIG FAILURE: nothing audible)" if res["rigFailure"] else f"{res['wer']:.3f}"
+    print(f"{label}: n={len(rows)} WER {wer} audible {audible} missed {res['missed']} (dropped {res['dropped']}, "
+          f"inaudible {res['inaudible']}) split {res['split']} stray {len(stray)} floor {res['floorDb']} dBFS -> {name}")
+    return res
+
+
+def pull(label):
+    got = json.loads(adb("exec-out", "run-as", PKG, "cat", f"files/live-mic-{label}.json").decode("utf-8"))
+    return got
+
+
+def main():
+    if sys.argv[1] == "--replay":
+        src = sys.argv[2]
+        prev = json.loads((OUT / f"mic-{src}.json").read_text(encoding="utf-8"))
+        label = f"{src}-replay-{sys.argv[3]}" if len(sys.argv) > 3 else f"{src}-replay"  # a tag keeps each run's evidence
+        print(subprocess.run(["adb", "-s", SERIAL, "shell", "am", "instrument", "-w", "-e", "class",
+                              "com.allniteco.nitelm.LiveEchoTest#micTranscripts", "-e", "replay", src, "-e", "label", label,
+                              RUNNER], capture_output=True, text=True).stdout[-300:])
+        rows = [(r["file"], r["ref"]) for r in prev["rows"]]
+        pcm = adb("exec-out", "run-as", PKG, "cat", f"files/live-mic-{src}.pcm")
+        score(rows, [tuple(p) for p in prev["plays"]], pull(label), pcm, label, {"replayOf": src, "plays": prev["plays"]})
+        return
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    setdir, label = Path(args[0]), args[1]
+    n = int(args[2]) if len(args) > 2 else 30
+    bangla = "--bangla" in sys.argv
+    rows = [l.split("\t") for l in (setdir / "list.tsv").read_text(encoding="utf-8").splitlines() if l.strip()][:n]
+    import winsound
+    seconds = int(sum(len(Path(setdir / r[0]).read_bytes()) / 32000 + GAP_S for r in rows) + 60)
+    inst = subprocess.Popen(["adb", "-s", SERIAL, "shell", "am", "instrument", "-w", "-e", "class",
+                             "com.allniteco.nitelm.LiveEchoTest#micTranscripts", "-e", "seconds", str(seconds), "-e", "label",
+                             label, "-e", "bangla", str(bangla).lower(), RUNNER], stdout=subprocess.PIPE, text=True)
+    time.sleep(30)  # models load and the microphone opens
+    off = offset_ms()
+    plays = []
+    for r in rows:
+        start = time.time() * 1000 + off
+        winsound.PlaySound(str(setdir / r[0]), winsound.SND_FILENAME)
+        plays.append((start, time.time() * 1000 + off))
+        time.sleep(GAP_S)
+    print(inst.communicate()[0][-300:])
+    pcm = adb("exec-out", "run-as", PKG, "cat", f"files/live-mic-{label}.pcm")
+    (OUT / f"mic-{label}.pcm").write_bytes(pcm)
+    got = pull(label)
+    (OUT / f"mic-{label}-raw.json").write_text(json.dumps({"plays": plays, "phone": got}), encoding="utf-8")  # kept if scoring fails
+    score(rows, plays, got, pcm, label, {"set": str(setdir), "plays": plays})
+
+
+if __name__ == "__main__":
+    main()
