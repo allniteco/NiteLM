@@ -230,10 +230,21 @@ the first offline attempt aborted on that and the switch now covers Wi-Fi). Ther
 | capture A/B | 1 sentence x 4 sources | all loud (voice -12, comm -10, recognition -16, mic -15 dBFS peak) | - | - | - | - | Live's capture path is fine at the owner's distance |
 | spoken-smoke5b | p01-05 | continuous loud speech 78 of 105 s, no WAIT gaps | - | - | - | unscored | invalid: background speech; phone dropped off USB before transcripts were pulled |
 | **spoken-smoke5c** | p01-05 | 5/5 audible (-20..-24 dBFS) | **0** | **0** | 2 | **8.3%** (3/36) | **pass**: "said a timer", "can he explain how rainbow"; the 2 strays were real sound 30 s after the last prompt (-11 dBFS), not silence |
+| **spoken30b** | same 30 | 30/30 audible | **2** (0/2, VAD) | **0** | 0 | **18.0%** | **fail**: 2 one-word misses, first-word errors in 8 turns |
 | spoken30 | 30 mixed (8 with a mid-sentence pause, 7 one/two-word, 5 long) | 20 audible | 15 (10/5) | 3 | 1 | 111% | **invalid run** (owner confirmed after listening to the clips: other voices, not the prompts); speech in the windows (37 s by Silero) produced unrelated transcripts. Not a pass and not a recognition result; to be repeated |
 
 spoken30 stays in the record as an invalid run: the owner reviewed `spoken30-p03.wav`, `-p09.wav`, `-p25.wav` and they
-hold other voices, not the prompts. The 30-turn controlled run is still owed. No joint-deletion, duplicate or latency figures are claimed from owner-spoken
+hold other voices, not the prompts.
+
+**spoken30b (2026-12-12 17:11-17:17, quiet room, owner reading; offline verified and restored; thermal status 0, die 43 C
+before / 63 C after; battery 13%):** 30/30 audible (-17..-32 dBFS), **missed 2** ("Wait", "Sure": captured at -29/-27 dBFS
+but Silero scores them speech for only 32/64 ms, under the 64 ms onset, so no turn started: a VAD miss on short
+one-syllable words, not capture), **split 0, stray 0, duplicates 0**, 9 continued turns (8 prompts with a mid-sentence pause
++ 1), **joint deletions 0** across the 8 pauses (word after the pause: 6 right, "octopuses"->"octopus", "fourteen"->"fort"),
+**WER 18.0%** (88/490 words, misses included). Final decode p50/p95/max **66/138/224 ms** (n=37). Errors concentrate at turn
+starts: 8 of 28 recognised turns have a wrong first word ("our core is the moon", "and he explained", "vastly good
+morning", "otty stup times"); turn middles and long sentences are near-clean (p29 26/26, p25 1 error in 21). Not a pass:
+2 misses and the onset errors are open defects. Evidence: `mic-spoken30b{.json,-raw.json,.pcm,.log}`. No joint-deletion, duplicate or latency figures are claimed from owner-spoken
 runs yet. Raw evidence: `mic-spoken-smoke5*.{json,pcm}`, `mic-spoken30*.{json,pcm}`, `capture-ab-*.wav`, `capture_ab.py`.
 
 **Thermal note:** the 85 C reading at the start of run E was the HAL `CPU` sensor (type 0; GPU/NPU/TPU/SOC report the
