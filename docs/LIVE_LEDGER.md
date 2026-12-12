@@ -276,7 +276,14 @@ Mid-sentence pauses now mostly stay inside one turn (fewer continued turns, same
 attributed**: the slow decodes come in bursts while the phone was loaded and hot, and the change itself adds one Silero call
 per frame on the microphone thread, not on the recognizer's. Needs a like-for-like A/B on an idle phone before any latency
 claim; acoustic validation (owner-spoken 30 on this build) still owed. Evidence: `mic-spoken30b-replay-I.{json,log}`,
-`mic-inject30-replay-J.{json,log}`. Evidence: `mic-spoken30b{.json,-raw.json,.pcm,.log}`. No joint-deletion, duplicate or latency figures are claimed from owner-spoken
+`mic-inject30-replay-J.{json,log}`.
+
+**Latency A/B (2026-12-13, inject30, alternating builds on the same loaded phone: 78-86 C, thermal status 0-1, load
+average 22-31, launcher on screen):** `9408f85` vs `a5719f1`, two runs each, all four WER 2.71%, 0 missed/split/stray.
+Pooled final decode p50/p95/max: **old 126/392/4740 ms (n=104), fix 123/361/647 ms (n=86)**; per run old 132/424/4740 and
+122/339/853, fix 94/256/361 and 141/404/647. The fix adds no measurable latency; run J's slow bursts and the gap to F
+(94/185/217, cooler and less loaded) are the phone's load and heat. Evidence: `mic-inject30-replay-AB{1,2}-{base,fix}.{json,log}`,
+`apk-9408f85.apk`, `apk-a5719f1.apk`. Evidence: `mic-spoken30b{.json,-raw.json,.pcm,.log}`. No joint-deletion, duplicate or latency figures are claimed from owner-spoken
 runs yet. Raw evidence: `mic-spoken-smoke5*.{json,pcm}`, `mic-spoken30*.{json,pcm}`, `capture-ab-*.wav`, `capture_ab.py`.
 
 **Thermal note:** the 85 C reading at the start of run E was the HAL `CPU` sensor (type 0; GPU/NPU/TPU/SOC report the
