@@ -27,6 +27,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.selectable
@@ -616,12 +619,29 @@ private fun ColumnScope.CompanionSettings(s: UiState, vm: NiteViewModel) {
             motion.step(if (last == 0L) 0f else (now - last) / 1e9f, 0f, LiveMood.Listening); last = now
         }
     }
-    Heading("Voice Companion", "Your companion in NiteLM Live. It changes only the look, never the answers or the voice.")
-    Panel {
-        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-            LiveCompanion(Modifier.size(132.dp).clearAndSetSemantics { }, selected, motion)
-            Text(selected.name, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleLarge)
-            Text(selected.role, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Note("Your companion in NiteLM Live. It changes only the look, never the answers or the voice.")
+    // The hero sits in a soft pool of the companion's own colour, which glides to the next colour on selection.
+    val wash by androidx.compose.animation.animateColorAsState(selected.tint,
+        if (reduced) androidx.compose.animation.core.snap() else androidx.compose.animation.core.tween(420), label = "wash")
+    val dark = LocalDarkAppearance.current
+    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(chromeSurface()).drawBehind {
+        drawRect(Brush.radialGradient(listOf(wash.copy(alpha = if (dark) .42f else .32f), wash.copy(alpha = 0f)),
+            androidx.compose.ui.geometry.Offset(size.width / 2f, size.height * .42f), size.maxDimension * .62f))
+    }.padding(vertical = 24.dp)) {
+        // Choosing another companion swaps the hero: the old one sinks away and the new one springs up in its place.
+        androidx.compose.animation.AnimatedContent(selected, Modifier.fillMaxWidth(), transitionSpec = {
+            if (reduced) androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(150)) togetherWith
+                androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(150))
+            else (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220)) +
+                androidx.compose.animation.scaleIn(androidx.compose.animation.core.spring(.62f, androidx.compose.animation.core.Spring.StiffnessMediumLow), .6f)) togetherWith
+                (androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(140)) +
+                    androidx.compose.animation.scaleOut(androidx.compose.animation.core.tween(160), .85f))
+        }, label = "hero") { shown ->
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                LiveCompanion(Modifier.size(140.dp).clearAndSetSemantics { }, shown, motion)
+                Text(shown.name, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleLarge)
+                Text(shown.role, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
     Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -641,14 +661,26 @@ private fun ColumnScope.CompanionSettings(s: UiState, vm: NiteViewModel) {
 @Composable
 private fun RowScope.CompanionTile(companion: VoiceCompanion, on: Boolean, onSelect: () -> Unit) {
     val ink = MaterialTheme.colorScheme.onSurface
-    Box(Modifier.weight(1f).clip(RoundedCornerShape(20.dp)).background(if (on) selectedChrome() else chromeSurface())
-        .then(if (on) Modifier.border(1.5.dp, ink.copy(alpha = .7f), RoundedCornerShape(20.dp)) else Modifier)
-        .selectable(on, role = Role.RadioButton, onClick = onSelect)
+    val press = remember { MutableInteractionSource() }
+    val pressed by press.collectIsPressedAsState()
+    val scale by androidx.compose.animation.core.animateFloatAsState(if (pressed) .93f else 1f,
+        androidx.compose.animation.core.spring(.55f, androidx.compose.animation.core.Spring.StiffnessMedium), label = "tile press")
+    Box(Modifier.weight(1f).graphicsLayer { scaleX = scale; scaleY = scale }.clip(RoundedCornerShape(20.dp))
+        .background(if (on) selectedChrome() else chromeSurface())
+        .then(if (on) Modifier.border(2.dp, if (LocalDarkAppearance.current) companion.tint.copy(alpha = .9f)
+            else androidx.compose.ui.graphics.lerp(companion.tint, Color.Black, .15f), RoundedCornerShape(20.dp)) else Modifier)
+        .selectable(on, interactionSource = press, indication = null, role = Role.RadioButton, onClick = onSelect)
         .semantics(mergeDescendants = true) { contentDescription = "${companion.name}, ${companion.role}" }) {
         Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            CompanionView(companion, Modifier.size(64.dp))
+            // Still tiles are cached layers; the hero above is the one that moves.
+            CompanionView(companion, Modifier.size(68.dp))
             Text(companion.name, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.labelLarge, color = ink)
         }
-        if (on) Icon(NiteIcons.CheckCircle, null, Modifier.align(Alignment.TopEnd).padding(8.dp).size(18.dp), tint = ink)
+        androidx.compose.animation.AnimatedVisibility(on, Modifier.align(Alignment.TopEnd),
+            enter = androidx.compose.animation.scaleIn(androidx.compose.animation.core.spring(.5f, androidx.compose.animation.core.Spring.StiffnessMedium)) +
+                androidx.compose.animation.fadeIn(),
+            exit = androidx.compose.animation.scaleOut() + androidx.compose.animation.fadeOut()) {
+            Icon(NiteIcons.CheckCircle, null, Modifier.padding(8.dp).size(18.dp), tint = ink)
+        }
     }
 }

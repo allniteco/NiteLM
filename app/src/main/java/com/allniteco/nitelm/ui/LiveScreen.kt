@@ -11,6 +11,25 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.graphics.graphicsLayer
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -210,10 +229,20 @@ internal fun LiveScreen(state: UiState, vm: NiteViewModel, onClose: () -> Unit) 
     val answer = answerId?.let { preview.takeIf { state.streamingId == answerId } }
         ?: state.active?.messages?.lastOrNull()?.takeIf { !it.user && heard != null }?.text
     val ink = colors.onBackground
-    val stage = if (dark) Color(0xFF05060B) else colors.background
+    val stage = stageColor(companion, dark, colors.background)
+
+    // Arrival: the smoke rises in, the companion springs up into place, then the controls settle from below.
+    val arrive = remember { Animatable(if (reduced) 1f else 0f) }
+    val controls = remember { Animatable(if (reduced) 1f else 0f) }
+    LaunchedEffect(Unit) {
+        if (reduced) return@LaunchedEffect
+        launch { arrive.animateTo(1f, spring(dampingRatio = .72f, stiffness = Spring.StiffnessLow)) }
+        delay(160)
+        controls.animateTo(1f, spring(dampingRatio = 1f, stiffness = Spring.StiffnessMediumLow))
+    }
 
     Box(Modifier.fillMaxSize().background(stage)) {
-        LiveSmoke(Modifier.fillMaxSize(), companion, motion, dark, simple)
+        LiveSmoke(Modifier.fillMaxSize().graphicsLayer { alpha = arrive.value.coerceIn(0f, 1f) }, companion, motion, dark, simple)
         BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
             val figure = (maxHeight * .24f).coerceIn(96.dp, 168.dp)
             Column(Modifier.fillMaxSize().padding(horizontal = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -225,14 +254,29 @@ internal fun LiveScreen(state: UiState, vm: NiteViewModel, onClose: () -> Unit) 
                     }
                 }
                 Spacer(Modifier.weight(.6f))
+                val press = remember { MutableInteractionSource() }
+                val pressed by press.collectIsPressedAsState()
+                val squeeze by animateFloatAsState(if (pressed) .92f else 1f, spring(dampingRatio = .6f, stiffness = Spring.StiffnessMedium), label = "companion press")
                 LiveCompanion(
-                    Modifier.size(figure).clip(CircleShape)
-                        .clickable(onClickLabel = "Interrupt") { voice?.interrupt() }
+                    Modifier.size(figure)
+                        .graphicsLayer {
+                            val a = arrive.value
+                            scaleX = (.6f + .4f * a) * squeeze; scaleY = (.6f + .4f * a) * squeeze
+                            translationY = (1f - a) * 40.dp.toPx(); alpha = a.coerceIn(0f, 1f)
+                        }
+                        .clip(CircleShape)
+                        .clickable(press, indication = null, onClickLabel = "Interrupt") { voice?.interrupt() }
                         .semantics { contentDescription = "${companion.name}, your voice companion" },
                     companion, motion,
                 )
-                Text(status, Modifier.padding(top = 20.dp).semantics { liveRegion = LiveRegionMode.Polite },
-                    style = MaterialTheme.typography.titleLarge, color = ink, textAlign = TextAlign.Center)
+                AnimatedContent(status, Modifier.padding(top = 20.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                    transitionSpec = {
+                        if (reduced) EnterTransition.None togetherWith ExitTransition.None
+                        else (fadeIn(tween(260, 60)) + slideInVertically(tween(320)) { it / 3 }) togetherWith
+                            (fadeOut(tween(160)) + slideOutVertically(tween(220)) { -it / 3 })
+                    }, label = "status") { text ->
+                    Text(text, style = MaterialTheme.typography.titleLarge, color = ink, textAlign = TextAlign.Center)
+                }
                 // Live transcript: what was heard, and the answer as it is spoken.
                 Column(Modifier.weight(1f).fillMaxWidth().padding(top = 16.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -241,14 +285,16 @@ internal fun LiveScreen(state: UiState, vm: NiteViewModel, onClose: () -> Unit) 
                         Text(it, style = MaterialTheme.typography.bodyLarge, color = ink, textAlign = TextAlign.Center)
                     }
                 }
-                if (BuildConfig.DEBUG && metrics != null) Text(
-                    listOfNotNull(metrics.loadMs?.let { "load $it" }, metrics.asrMs?.let { "asr $it" },
-                        metrics.firstAudioMs?.let { "first audio $it" }, metrics.interruptMs?.let { "interrupt $it" })
-                        .joinToString(" · ", postfix = " ms"),
-                    style = MaterialTheme.typography.labelSmall, color = ink.copy(alpha = .6f),
-                )
+                val timings = metrics?.let {
+                    listOfNotNull(it.loadMs?.let { ms -> "load $ms" }, it.asrMs?.let { ms -> "asr $ms" },
+                        it.firstAudioMs?.let { ms -> "first audio $ms" }, it.interruptMs?.let { ms -> "interrupt $ms" })
+                }.orEmpty()
+                if (BuildConfig.DEBUG && timings.isNotEmpty()) Text(timings.joinToString(" · ", postfix = " ms"),
+                    style = MaterialTheme.typography.labelSmall, color = ink.copy(alpha = .6f))
                 if (!granted) TextButton({ permission.launch(Manifest.permission.RECORD_AUDIO) }) { Text("Allow microphone") }
-                Row(Modifier.padding(top = 12.dp, bottom = 20.dp), horizontalArrangement = Arrangement.spacedBy(56.dp)) {
+                Row(Modifier.padding(top = 12.dp, bottom = 20.dp).graphicsLayer {
+                    alpha = controls.value; translationY = (1f - controls.value) * 28.dp.toPx()
+                }, horizontalArrangement = Arrangement.spacedBy(56.dp)) {
                     LiveControl(if (muted) "Resume" else "Hold", if (muted) NiteIcons.Play else NiteIcons.Pause,
                         if (dark) Color.White.copy(alpha = .14f) else Color.Black.copy(alpha = .07f), ink, enabled = voice != null) {
                         muted = !muted; voice?.muted = muted
@@ -264,12 +310,18 @@ internal fun LiveScreen(state: UiState, vm: NiteViewModel, onClose: () -> Unit) 
 @Composable
 private fun LiveControl(label: String, icon: ImageVector, container: Color, content: Color, enabled: Boolean = true,
     onClick: () -> Unit) {
-    Column(Modifier.clip(RoundedCornerShape(20.dp)).clickable(enabled = enabled, role = Role.Button, onClickLabel = label, onClick = onClick)
+    val press = remember { MutableInteractionSource() }
+    val pressed by press.collectIsPressedAsState()
+    // Feedback on touch-down: the button gives a little under the finger and springs back.
+    val scale by animateFloatAsState(if (pressed) .9f else 1f, spring(dampingRatio = .55f, stiffness = Spring.StiffnessMedium), label = "press")
+    Column(Modifier.clip(RoundedCornerShape(20.dp))
+        .clickable(press, indication = null, enabled = enabled, role = Role.Button, onClickLabel = label, onClick = onClick)
         .semantics(mergeDescendants = true) { contentDescription = label }.padding(4.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.size(64.dp).clip(CircleShape).background(container.copy(alpha = if (enabled) container.alpha else container.alpha * .5f)),
+        Box(Modifier.size(64.dp).graphicsLayer { scaleX = scale; scaleY = scale }.clip(CircleShape)
+            .background(container.copy(alpha = if (enabled) container.alpha else container.alpha * .5f)),
             contentAlignment = Alignment.Center) {
-            Icon(icon, null, Modifier.size(26.dp), tint = content.copy(alpha = if (enabled) 1f else .4f))
+            Crossfade(icon, label = "icon") { Icon(it, null, Modifier.size(26.dp), tint = content.copy(alpha = if (enabled) 1f else .4f)) }
         }
         Text(label, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onBackground.copy(alpha = .78f))
