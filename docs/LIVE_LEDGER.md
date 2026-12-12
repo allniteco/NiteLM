@@ -227,7 +227,7 @@ the first offline attempt aborted on that and the switch now covers Wi-Fi). Ther
 | Run | Prompts | Captured | Missed (inaudible/dropped) | Split | Stray | WER | Verdict |
 |---|---|---|---|---|---|---|---|
 | spoken-smoke5 | p01-05 | speech at -43..-58 dBFS, Silero <=0.64 s per sentence | 5 (2/3) | 0 | 0 | 100% | capture fail: speech far too quiet |
-| capture A/B | 1 sentence x 4 sources | all loud (voice -12, comm -10, recognition -16, mic -15 dBFS peak) | - | - | - | - | Live's capture path is fine at the owner's distance |
+| capture A/B | 1 sentence x 4 sources | all loud (voice -12, comm -10, recognition -16, mic -15 dBFS peak) | - | - | - | - | **void**: the clips decode to other speech, not the sentence (`asr-bench-owner-nemo-480.json`, ab-*), so they say nothing about the owner's voice |
 | spoken-smoke5b | p01-05 | continuous loud speech 78 of 105 s, no WAIT gaps | - | - | - | unscored | invalid: background speech; phone dropped off USB before transcripts were pulled |
 | **spoken-smoke5c** | p01-05 | 5/5 audible (-20..-24 dBFS) | **0** | **0** | 2 | **8.3%** (3/36) | **pass**: "said a timer", "can he explain how rainbow"; the 2 strays were real sound 30 s after the last prompt (-11 dBFS), not silence |
 | **spoken30b** | same 30 | 30/30 audible | **2** (0/2, VAD) | **0** | 0 | **18.0%** | **fail**: 2 one-word misses, first-word errors in 8 turns |
@@ -241,10 +241,24 @@ before / 63 C after; battery 13%):** 30/30 audible (-17..-32 dBFS), **missed 2**
 but Silero scores them speech for only 32/64 ms, under the 64 ms onset, so no turn started: a VAD miss on short
 one-syllable words, not capture), **split 0, stray 0, duplicates 0**, 9 continued turns (8 prompts with a mid-sentence pause
 + 1), **joint deletions 0** across the 8 pauses (word after the pause: 6 right, "octopuses"->"octopus", "fourteen"->"fort"),
-**WER 18.0%** (88/490 words, misses included). Final decode p50/p95/max **66/138/224 ms** (n=37). Errors concentrate at turn
+**WER 18.0%** (44/245 words, misses included). Final decode p50/p95/max **66/138/224 ms** (n=37). Errors concentrate at turn
 starts: 8 of 28 recognised turns have a wrong first word ("our core is the moon", "and he explained", "vastly good
 morning", "otty stup times"); turn middles and long sentences are near-clean (p29 26/26, p25 1 error in 21). Not a pass:
-2 misses and the onset errors are open defects. Evidence: `mic-spoken30b{.json,-raw.json,.pcm,.log}`. No joint-deletion, duplicate or latency figures are claimed from owner-spoken
+2 misses and the onset errors are open defects.
+
+**Diagnosis (same day):** the spoken30b prompt windows (1 s lead, 0.5 s tail) decoded offline on the phone in one stream
+(`AsrBenchmarkTest`, set `owner`, `NiteLM-assets\bench\set-owner`) give **42 errors vs 44 live** on the same 245 words, with
+the same first-word errors ("our call is the moon", "ottier did", "fast good morning"). So the turn-start errors are in the
+audio and the model (accent or capture processing, not separated yet), not in Live's turn handling; no pipeline fix is
+claimed for them. "Sure" decodes right and "Wait" as "point" offline: those two misses are the VAD's. Silero on this
+recording: both one-word prompts start a turn at threshold .2-.3, none at .4-.5; nothing outside the prompts exceeded .19.
+
+**Short-word onset, attempt (uncommitted, 2026-12-12):** a second Silero at .3 may start a turn while nothing is answered
+(interruption keeps .5). Replay G had a bug (a turn it started ended a frame later on the .5 VAD's silence: 29 empty
+turns, first words lost, decode p95 1.2 s). Replay H, fixed (spoken30b replayed through `hear()`, same build otherwise):
+missed 2 -> **1** ("Sure" now heard, "Wait" still not), errors 44 -> **40**, but **1 new false turn**: "cannot" from a
+non-speech knock (-19 dBFS, Silero .10 on the PC) 7 s after p29. Trade-off not accepted yet; H latency not recorded (log
+rolled over). Evidence: `mic-spoken30b-replay-{G,H}.json`, `-G.log`. Evidence: `mic-spoken30b{.json,-raw.json,.pcm,.log}`. No joint-deletion, duplicate or latency figures are claimed from owner-spoken
 runs yet. Raw evidence: `mic-spoken-smoke5*.{json,pcm}`, `mic-spoken30*.{json,pcm}`, `capture-ab-*.wav`, `capture_ab.py`.
 
 **Thermal note:** the 85 C reading at the start of run E was the HAL `CPU` sensor (type 0; GPU/NPU/TPU/SOC report the
