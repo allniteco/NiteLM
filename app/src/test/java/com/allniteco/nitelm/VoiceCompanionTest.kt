@@ -16,4 +16,10 @@ class VoiceCompanionTest {
         assertEquals(VoiceCompanion.Echo, VoiceCompanion.named("Orb"))
         assertEquals(VoiceCompanion.Luma, VoiceCompanion.named("Luma"))
     }
+
+    @Test fun tintIsTheBodyUnlessTheBodyIsNeutral() {
+        assertEquals(VoiceCompanion.Bloom.body, VoiceCompanion.Bloom.tint) // green, not its yellow flower
+        assertEquals(VoiceCompanion.Halo.accent, VoiceCompanion.Halo.tint) // pale cream body, gold accent
+        assertEquals(VoiceCompanion.Pebble.accent, VoiceCompanion.Pebble.tint) // grey stone, green moss
+    }
 }
