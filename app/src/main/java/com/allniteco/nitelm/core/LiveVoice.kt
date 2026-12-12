@@ -113,6 +113,8 @@ class LiveVoice(
     private val playThread = Executors.newSingleThreadExecutor { Thread(it, "live-play") }
     private var mic: Thread? = null
     private var vad: Vad? = null
+    /** Streaming only: a VAD that trusts a single frame of speech, and may start a turn while nothing is answered. */
+    private var onsetVad: Vad? = null
     private var recognizer: OfflineRecognizer? = null
     /** Streaming recognition: [stream] is the current turn's, used only on [asrThread]. */
     private var online: OnlineRecognizer? = null
@@ -212,19 +214,23 @@ class LiveVoice(
                 numThreads = threads
             }
         })
-        vad = Vad(config = VadModelConfig().apply {
+        fun silero(onset: Float) = Vad(config = VadModelConfig().apply {
             sileroVadModelConfig = SileroVadModelConfig().apply {
                 model = pick(File(root, "vad"), "silero_vad")
                 threshold = .5f
                 // Streaming decides the end of a turn itself (see [hear]); Whisper takes the VAD's segment as the turn.
                 minSilenceDuration = if (online != null) QUIET_S else END_OF_TURN_S
-                minSpeechDuration = SPEECH_ONSET_S
+                minSpeechDuration = onset
                 windowSize = WINDOW
                 maxSpeechDuration = 20f
             }
             sampleRate = RATE
             numThreads = 1
         })
+        vad = silero(SPEECH_ONSET_S)
+        // One-syllable turns ("wait", "sure") can be speech for one frame only (ledger, spoken30b); a lower threshold
+        // instead started turns on non-speech. Interrupting an answer keeps two frames, so its echo does not stop it.
+        if (online != null) onsetVad = silero(ONE_FRAME_S)
         val voice = File(root, if (bangla) "tts-bn" else "tts-en")
         // sherpa-onnx 2 has no built-in phonemizer, so the voices read text directly: Pocket TTS (English) through its
         // own tokenizer, the Bangla VITS voice by characters.
@@ -279,7 +285,7 @@ class LiveVoice(
                     frame[i] = v
                     energy += v * v
                 }
-                if (muted) { inputLevel = 0f; vad?.reset(); dropTurn(); continue }
+                if (muted) { inputLevel = 0f; vad?.reset(); onsetVad?.reset(); dropTurn(); continue }
                 inputLevel = min(1f, sqrt(energy / WINDOW).toFloat() * 10f)
                 hear(frame)
             }
@@ -316,11 +322,14 @@ class LiveVoice(
             return
         }
         while (!vad.empty()) vad.pop() // only its speech/silence decision is used
+        // A turn hears speech where either VAD does (the one-frame one only while nothing is answered): a turn it started
+        // must not end on the .5 VAD's silence a frame later.
+        val voiced = speaking || onsetVad?.run { acceptWaveform(frame); while (!empty()) pop(); isSpeechDetected() && !answering } == true
         val copy = frame.copyOf()
         if (!inTurn) {
             preRoll.addLast(copy)
             if (preRoll.size > PRE_ROLL_FRAMES) preRoll.removeFirst()
-            if (!speaking) return
+            if (!voiced) return
             Log.i(TAG, "turn started")
             inTurn = true
             quietFrames = 0
@@ -340,12 +349,12 @@ class LiveVoice(
             return
         }
         asrThread.execute { decode(copy) }
-        quietFrames = if (speaking) 0 else quietFrames + 1
+        quietFrames = if (voiced) 0 else quietFrames + 1
         // The VAD reports silence only after QUIET_S of it; then wait longer if the sentence sounds unfinished. Constant
         // speech-like noise (a TV) never goes quiet: a turn is cut at the VAD's own limit, as Whisper's segments are.
         val waitFrames = if (unfinished(partial)) HESITATION_MS * RATE / 1000 / WINDOW else 0
         val tooLong = ++turnFrames >= MAX_TURN_S * RATE / WINDOW
-        if (!tooLong && (speaking || quietFrames <= waitFrames)) return
+        if (!tooLong && (voiced || quietFrames <= waitFrames)) return
         inTurn = false
         val heldMs = (QUIET_S * 1000).toLong() + quietFrames * WINDOW * 1000L / RATE
         turnEnded(SystemClock.elapsedRealtime(), heldMs) {
@@ -609,7 +618,7 @@ class LiveVoice(
             playThread.awaitTermination(5, TimeUnit.SECONDS)
             track?.run { pause(); flush(); release() }
             if (asrDone) { stream?.release(); online?.release(); recognizer?.release() }
-            vad?.release(); tts?.release()
+            vad?.release(); onsetVad?.release(); tts?.release()
         }
     }
 
@@ -620,6 +629,8 @@ class LiveVoice(
         private const val WINDOW = 512 // 32 ms, Silero's frame
         /** Speech this long counts (and interrupts); silence this long ends a turn. */
         private const val SPEECH_ONSET_S = .064f
+        /** Under one 32 ms frame: a single frame of speech starts a turn when nothing is being answered. */
+        private const val ONE_FRAME_S = .016f
         internal const val END_OF_TURN_MS = 500L
         private const val END_OF_TURN_S = END_OF_TURN_MS / 1000f
         /** Streaming: silence that ends a finished-sounding turn, the extra wait after an unfinished one, and the audio

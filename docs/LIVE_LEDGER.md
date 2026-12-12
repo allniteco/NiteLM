@@ -258,7 +258,25 @@ recording: both one-word prompts start a turn at threshold .2-.3, none at .4-.5;
 turns, first words lost, decode p95 1.2 s). Replay H, fixed (spoken30b replayed through `hear()`, same build otherwise):
 missed 2 -> **1** ("Sure" now heard, "Wait" still not), errors 44 -> **40**, but **1 new false turn**: "cannot" from a
 non-speech knock (-19 dBFS, Silero .10 on the PC) 7 s after p29. Trade-off not accepted yet; H latency not recorded (log
-rolled over). Evidence: `mic-spoken30b-replay-{G,H}.json`, `-G.log`. Evidence: `mic-spoken30b{.json,-raw.json,.pcm,.log}`. No joint-deletion, duplicate or latency figures are claimed from owner-spoken
+rolled over). Evidence: `mic-spoken30b-replay-{G,H}.json`, `-G.log`. Rejected (owner: the sound after p29 is not a voice;
+a pitch check could not separate it, it was more periodic than "wait").
+
+**Short-word onset, adopted (2026-12-13):** keep Silero at .5 but, while nothing is answered, let a single 32 ms frame of
+speech start a turn (a second VAD with `minSpeechDuration` under one frame); interruption keeps two frames. On the PC this
+catches "wait" (1 frame over .5) and "sure" (2) and leaves the non-speech sound (max .10) alone. Phone replays, run at once
+on the owner's instruction (no cool-down; CPU 60-70 C; the phone was also busy: systemui ~100% CPU, 290 MB RAM free,
+3.2 GB swap, ChatGPT running):
+
+| Replay | Missed | Split | Stray | WER | Joint deletions | Continued | Final decode p50/p95/max |
+|---|---|---|---|---|---|---|---|
+| spoken30b I (owner audio; live run on `9408f85`: 2 missed, 44 errors) | **0** | 0 | 0 | 18.4% (45/245) | - | 2 (was 9) | 120 / 652 / 1112 ms |
+| inject30 J (vs F) | 0 | 0 | 0 | **2.71%** (= F) | **0** (F: 2) | 14 | 122 / 781 / 1790 ms (F: 94/185/217) |
+
+Mid-sentence pauses now mostly stay inside one turn (fewer continued turns, same text, 0 splits). Latency is **not
+attributed**: the slow decodes come in bursts while the phone was loaded and hot, and the change itself adds one Silero call
+per frame on the microphone thread, not on the recognizer's. Needs a like-for-like A/B on an idle phone before any latency
+claim; acoustic validation (owner-spoken 30 on this build) still owed. Evidence: `mic-spoken30b-replay-I.{json,log}`,
+`mic-inject30-replay-J.{json,log}`. Evidence: `mic-spoken30b{.json,-raw.json,.pcm,.log}`. No joint-deletion, duplicate or latency figures are claimed from owner-spoken
 runs yet. Raw evidence: `mic-spoken-smoke5*.{json,pcm}`, `mic-spoken30*.{json,pcm}`, `capture-ab-*.wav`, `capture_ab.py`.
 
 **Thermal note:** the 85 C reading at the start of run E was the HAL `CPU` sensor (type 0; GPU/NPU/TPU/SOC report the
