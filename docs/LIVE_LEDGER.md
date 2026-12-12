@@ -230,11 +230,10 @@ the first offline attempt aborted on that and the switch now covers Wi-Fi). Ther
 | capture A/B | 1 sentence x 4 sources | all loud (voice -12, comm -10, recognition -16, mic -15 dBFS peak) | - | - | - | - | Live's capture path is fine at the owner's distance |
 | spoken-smoke5b | p01-05 | continuous loud speech 78 of 105 s, no WAIT gaps | - | - | - | unscored | invalid: background speech; phone dropped off USB before transcripts were pulled |
 | **spoken-smoke5c** | p01-05 | 5/5 audible (-20..-24 dBFS) | **0** | **0** | 2 | **8.3%** (3/36) | **pass**: "said a timer", "can he explain how rainbow"; the 2 strays were real sound 30 s after the last prompt (-11 dBFS), not silence |
-| spoken30 | 30 mixed (8 with a mid-sentence pause, 7 one/two-word, 5 long) | 20 audible | 15 (10/5) | 3 | 1 | 111% | **fail, unexplained**: speech was present inside the windows (37 s by Silero) but every transcript is unrelated to its prompt ("ya three time will take a shopping" for p09) |
+| spoken30 | 30 mixed (8 with a mid-sentence pause, 7 one/two-word, 5 long) | 20 audible | 15 (10/5) | 3 | 1 | 111% | **invalid run** (owner confirmed after listening to the clips: other voices, not the prompts); speech in the windows (37 s by Silero) produced unrelated transcripts. Not a pass and not a recognition result; to be repeated |
 
-spoken30 is not excluded: same build as smoke5c, minutes later, and smoke5c was near-perfect, so a recognizer regression is
-unlikely but not ruled out; the input (what was said, and by whom) is unverified. Clips for owner review:
-`spoken30-p03.wav`, `-p09.wav`, `-p25.wav`. No joint-deletion, duplicate or latency figures are claimed from owner-spoken
+spoken30 stays in the record as an invalid run: the owner reviewed `spoken30-p03.wav`, `-p09.wav`, `-p25.wav` and they
+hold other voices, not the prompts. The 30-turn controlled run is still owed. No joint-deletion, duplicate or latency figures are claimed from owner-spoken
 runs yet. Raw evidence: `mic-spoken-smoke5*.{json,pcm}`, `mic-spoken30*.{json,pcm}`, `capture-ab-*.wav`, `capture_ab.py`.
 
 **Thermal note:** the 85 C reading at the start of run E was the HAL `CPU` sensor (type 0; GPU/NPU/TPU/SOC report the
