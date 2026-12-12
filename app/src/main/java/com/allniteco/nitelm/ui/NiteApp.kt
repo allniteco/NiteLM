@@ -389,7 +389,7 @@ fun NiteApp(
                                         Destination.Configuration, Destination.Benchmarks, Destination.Import ->
                                             ModelUtility(screen, state, vm, ::go)
                                         Destination.Settings, Destination.Personalization, Destination.Appearance, Destination.Accessibility, Destination.Privacy,
-                                        Destination.Storage, Destination.About -> SettingsScreen(screen, state, vm, ::go)
+                                        Destination.Storage, Destination.About, Destination.Companion -> SettingsScreen(screen, state, vm, ::go)
                                     }
                                 }
                             }

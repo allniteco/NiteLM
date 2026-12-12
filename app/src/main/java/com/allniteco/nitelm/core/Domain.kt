@@ -21,7 +21,7 @@ enum class Destination(val label: String) {
     Recommend("Model Recommendations"), Intelligence("Intelligence Control Center"), Hardware("Hardware Capability"),
     Configuration("Inference Configuration"), Benchmarks("Model Benchmarks"), Import("Import Model"),
     Settings("Settings"), Personalization("Personalization"), Appearance("Appearance"), Accessibility("Language & Accessibility"), Privacy("Privacy Center"),
-    Storage("Storage Management"), About("About NiteLM"), Projects("Projects")
+    Storage("Storage Management"), About("About NiteLM"), Projects("Projects"), Companion("Voice Companion")
 }
 data class Message(val id: String = UUID.randomUUID().toString(), val user: Boolean, val text: String, val demo: Boolean = false, val incomplete: Boolean = false)
 data class Conversation(val id: String = UUID.randomUUID().toString(), val title: String = "New conversation", val messages: List<Message> = emptyList(), val pinned: Boolean = false, val bookmarked: Boolean = false, val project: String = "Personal", val parentId: String? = null, val updatedAt: Long = System.currentTimeMillis())

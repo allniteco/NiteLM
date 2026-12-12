@@ -31,6 +31,8 @@ internal object NiteIcons {
     val MoreVert by lazy { line("MoreVert", "M12 5H12.1 M12 12H12.1 M12 19H12.1") }
     val Add by lazy { line("Add", "M5 12H19 M12 5V19") }
     val Close by lazy { line("Close", "M6 6L18 18 M18 6L6 18") }
+    val Pause by lazy { line("Pause", "M8 5V19 M16 5V19") }
+    val Play by lazy { line("Play", "M7 4.5L19 12L7 19.5Z") }
     val Stop by lazy { line("Stop", "M6 6H18V18H6Z") }
     val Voice by lazy { line("Voice", "M4 10V14 M8 7V17 M12 4V20 M16 7V17 M20 10V14") }
     val MicOff by lazy { line("MicOff", "M9 5A3 3 0 0 1 15 5V11A3 3 0 0 1 9 11Z M5 10V11A7 7 0 0 0 19 11V10 M12 18V21 M9 21H15 M4 4L20 20") }

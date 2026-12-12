@@ -26,6 +26,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.graphics.Brush
@@ -424,11 +426,12 @@ private data class SettingsLink(
 @Composable
 private fun SettingsIndex(s: UiState, vm: NiteViewModel, go: (Destination) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
-    val groups = remember(s.preferences.theme) {
+    val groups = remember(s.preferences.theme, s.companion) {
         listOf(
             "Your NiteLM" to listOf(
                 SettingsLink("Personalization", "Local profile and response preferences", NiteIcons.PersonOutline, Destination.Personalization),
                 SettingsLink("Appearance", s.preferences.theme.name, NiteIcons.Palette, Destination.Appearance),
+                SettingsLink("Voice Companion", s.companion, NiteIcons.Voice, Destination.Companion),
                 SettingsLink("Language & accessibility", "Display and text preferences", NiteIcons.Language, Destination.Accessibility),
             ),
             "On-device intelligence" to listOf(
@@ -548,11 +551,8 @@ private fun SettingsSearchBar(query: String, onQuery: (String) -> Unit, modifier
                 RowItem("Reduced motion", "Disable optional animation", NiteIcons.MotionPhotosOff,
                     trailing = { Switch(s.preferences.reducedMotion, { value -> vm.preferences { it.copy(reducedMotion = value) } }) })
             }
-            if (BuildConfig.DEBUG) {
-                Section("Live orb colour")
-                Panel { OrbColors(OrbTint.named(s.orbColor)) { vm.setOrbColor(it.name) } }
-            }
         }
+        Destination.Companion -> CompanionSettings(s, vm)
         Destination.Accessibility->{Heading("Language & Accessibility","Readable, comfortable interaction.");RowItem("Language","English",NiteIcons.Language);SettingSlider("Text size",s.preferences.textScale,.85f..1.4f,10,"${(s.preferences.textScale*100).toInt()}%"){v->vm.preferences{it.copy(textScale=v)}};RowItem("Reduced motion","Saved accessibility preference",NiteIcons.MotionPhotosOff,trailing={Switch(s.preferences.reducedMotion,{v->vm.preferences{it.copy(reducedMotion=v)}})});Note("Android system font scaling is respected. Icon actions have accessibility labels.")}
         Destination.Privacy -> {
             var policy by rememberSaveable { mutableStateOf(false) }
@@ -603,20 +603,52 @@ private fun thermalLabel(context: Context): String {
     }
 }
 
-/** A row of colour swatches for NiteLM Live's orb; the chosen one carries a ring. */
+/** Settings → Voice Companion: the chosen one large and moving, then every companion by group, chosen with one tap. */
 @Composable
-private fun OrbColors(selected: OrbTint, onSelect: (OrbTint) -> Unit) {
-    val dark = LocalDarkAppearance.current
-    Row(Modifier.fillMaxWidth().selectableGroup()) {
-        OrbTint.entries.forEach { tint ->
-            val on = tint == selected
-            val color = if (dark) tint.dark else tint.light
-            // Each swatch gets an equal share of the row as its touch target, so all fit on narrow screens.
-            Box(Modifier.weight(1f).height(48.dp).selectable(on, role = Role.RadioButton) { onSelect(tint) }
-                .semantics { contentDescription = tint.name }, contentAlignment = Alignment.Center) {
-                Box(Modifier.size(40.dp).then(if (on) Modifier.border(2.dp, color, CircleShape) else Modifier)
-                    .padding(5.dp).clip(CircleShape).background(color))
+private fun ColumnScope.CompanionSettings(s: UiState, vm: NiteViewModel) {
+    val selected = VoiceCompanion.named(s.companion)
+    val reduced = LocalReducedMotion.current
+    val motion = remember { LiveMotion() }
+    LaunchedEffect(reduced) {
+        if (reduced) { motion.still(LiveMood.Listening); return@LaunchedEffect }
+        var last = 0L
+        while (true) withFrameNanos { now ->
+            motion.step(if (last == 0L) 0f else (now - last) / 1e9f, 0f, LiveMood.Listening); last = now
+        }
+    }
+    Heading("Voice Companion", "Your companion in NiteLM Live. It changes only the look, never the answers or the voice.")
+    Panel {
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            LiveCompanion(Modifier.size(132.dp).clearAndSetSemantics { }, selected, motion)
+            Text(selected.name, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleLarge)
+            Text(selected.role, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+    Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        CompanionGroup.entries.forEach { group ->
+            Section(group.title)
+            Note(group.blurb)
+            VoiceCompanion.entries.filter { it.group == group }.chunked(3).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    row.forEach { companion -> CompanionTile(companion, companion == selected) { vm.setCompanion(companion.name) } }
+                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun RowScope.CompanionTile(companion: VoiceCompanion, on: Boolean, onSelect: () -> Unit) {
+    val ink = MaterialTheme.colorScheme.onSurface
+    Box(Modifier.weight(1f).clip(RoundedCornerShape(20.dp)).background(if (on) selectedChrome() else chromeSurface())
+        .then(if (on) Modifier.border(1.5.dp, ink.copy(alpha = .7f), RoundedCornerShape(20.dp)) else Modifier)
+        .selectable(on, role = Role.RadioButton, onClick = onSelect)
+        .semantics(mergeDescendants = true) { contentDescription = "${companion.name}, ${companion.role}" }) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            CompanionView(companion, Modifier.size(64.dp))
+            Text(companion.name, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.labelLarge, color = ink)
+        }
+        if (on) Icon(NiteIcons.CheckCircle, null, Modifier.align(Alignment.TopEnd).padding(8.dp).size(18.dp), tint = ink)
     }
 }
