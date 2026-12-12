@@ -354,6 +354,14 @@ class LiveEchoTest {
      * written to `files/mic-probe-<source>.wav` with its level in dBFS per second in logcat.
      */
     @android.annotation.SuppressLint("MissingPermission")
+    private fun wav(pcm: ShortArray, rate: Int): ByteArray {
+        val data = java.nio.ByteBuffer.allocate(44 + pcm.size * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        data.put("RIFF".toByteArray()).putInt(36 + pcm.size * 2).put("WAVEfmt ".toByteArray()).putInt(16).putShort(1).putShort(1)
+            .putInt(rate).putInt(rate * 2).putShort(2).putShort(16).put("data".toByteArray()).putInt(pcm.size * 2)
+        pcm.forEach { data.putShort(it) }
+        return data.array()
+    }
+
     @Test fun micProbe() {
         val target = InstrumentationRegistry.getInstrumentation().targetContext
         val args = InstrumentationRegistry.getArguments()
@@ -376,22 +384,34 @@ class LiveEchoTest {
             val effects = if (source0 == "voice") listOfNotNull(
                 android.media.audiofx.AcousticEchoCanceler.create(recorder.audioSessionId), android.media.audiofx.NoiseSuppressor.create(recorder.audioSessionId)
             ).onEach { it.enabled = true } else emptyList()
+            // `-e dual recognition|mic|unprocessed`: a second recorder on that source at the same time, so the processed and
+            // unprocessed captures hold the same speech.
+            val dual = args.getString("dual")?.let { d ->
+                d to android.media.AudioRecord(mapOf("mic" to android.media.MediaRecorder.AudioSource.MIC,
+                    "recognition" to android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    "unprocessed" to android.media.MediaRecorder.AudioSource.UNPROCESSED).getValue(d),
+                    rate, android.media.AudioFormat.CHANNEL_IN_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT, rate)
+            }
             val pcm = ShortArray(rate * seconds)
+            val pcm2 = ShortArray(if (dual != null) rate * seconds else 0)
             recorder.startRecording()
-            Log.i(TAG, "PROBE RECORDING $name")
+            dual?.second?.startRecording()
+            Log.i(TAG, "PROBE RECORDING $name at ${System.currentTimeMillis()}")
+            val other = dual?.let { (_, r) -> kotlin.concurrent.thread {
+                var at = 0
+                while (at < pcm2.size) { val n = r.read(pcm2, at, pcm2.size - at); if (n <= 0) break; at += n }
+            } }
             var at = 0
             while (at < pcm.size) { val n = recorder.read(pcm, at, pcm.size - at); if (n <= 0) break; at += n }
+            other?.join()
             recorder.stop(); effects.forEach { it.release() }; recorder.release()
+            dual?.let { (d, r) -> r.stop(); r.release(); java.io.File(target.filesDir, "mic-probe-$d.wav").writeBytes(wav(pcm2, rate)) }
             val levels = (0 until seconds).map { s ->
                 val rms = Math.sqrt((s * rate until (s + 1) * rate).sumOf { (pcm[it] / 32768.0).let { v -> v * v } } / rate)
                 Math.round(20 * Math.log10(rms.coerceAtLeast(1e-9)))
             }
             Log.i(TAG, "PROBE $name dBFS per second: $levels peak=${pcm.maxOf { Math.abs(it.toInt()) }}")
-            val data = java.nio.ByteBuffer.allocate(44 + pcm.size * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-            data.put("RIFF".toByteArray()).putInt(36 + pcm.size * 2).put("WAVEfmt ".toByteArray()).putInt(16).putShort(1).putShort(1)
-                .putInt(rate).putInt(rate * 2).putShort(2).putShort(16).put("data".toByteArray()).putInt(pcm.size * 2)
-            pcm.forEach { data.putShort(it) }
-            java.io.File(target.filesDir, "mic-probe-$name.wav").writeBytes(data.array())
+            java.io.File(target.filesDir, "mic-probe-$name.wav").writeBytes(wav(pcm, rate))
         } } finally {
             if (communication) { audio.clearCommunicationDevice(); audio.mode = modeBefore }
         }

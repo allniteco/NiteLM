@@ -292,7 +292,38 @@ across the 8 pauses, **WER 14.3%** (35/245; spoken30b on `9408f85`: 18.0% with 2
 **64/149/169 ms** (n=36). Turn-taking passes. Recognition does not reach ChatGPT-class: first-word errors remain ("sir
 diamond for ten minutes", "ottier did"), one repeated word inside a single turn ("how far is is the moon"; not a merge,
 the turn was one stream; speaker or recognizer not separated), and the final consonant of two one-word turns is lost
-("sto", "wa"; spoken30b had "stop" right). Evidence: `mic-spoken30c{.json,-raw.json,.pcm,.log}`. Evidence: `mic-spoken30b{.json,-raw.json,.pcm,.log}`. No joint-deletion, duplicate or latency figures are claimed from owner-spoken
+("sto", "wa"; spoken30b had "stop" right). Evidence: `mic-spoken30c{.json,-raw.json,.pcm,.log}`.
+
+**ASR diagnosis and model comparison (2026-12-13; owner audio decoded per clip on the phone with `AsrBenchmarkTest`;
+no TTS work).**
+
+*Capture.* Live's capture (`VOICE_COMMUNICATION` + `AcousticEchoCanceler` + the `NoiseSuppressor` Live enables itself)
+gates quiet sound to exact digital zero: in spoken30c, 13-46% of samples inside speech spans are exactly 0; onsets jump
+from 0 to full level ("What year": 0, 5, 3, 3486 per 10 ms peak), final releases fade into zeros ("Stop" -> "sto").
+Dual capture (`micProbe -e dual unprocessed`, two recorders at once, 12 diagnostic sentences, `diag-*.wav`): processed
+81% exact zeros vs unprocessed 2%. The first dual attempt captured no speech and is kept aside (`void-diag1`).
+
+*Models* (sherpa-onnx 2.0.3, all int8; licences: NeMo FastConformer CC-BY-4.0, Moonshine code and English weights MIT,
+LICENSE file read). WER on owner audio:
+
+| Set (words) | NeMo 480 ms (Live) | NeMo 80 ms | Whisper base.en | Moonshine base v2 |
+|---|---|---|---|---|
+| spoken30b clips, 1 s lead (245) | 17.1% | 15.5% | **14.3%** | 71.0% |
+| spoken30c clips, 1 s lead (245) | **13.5%** | 14.7% | 28.6% | 55.1% |
+| spoken30b, speech-trimmed | 20.4% | 15.5% | **13.5%** | 24.9% |
+| spoken30c, speech-trimmed | 16.3% | 22.4% | **14.7%** | 18.4% |
+| diag processed, cut at shared silences (51) | 17.6% | 23.5% | **11.8%** | 64.7% |
+| diag unprocessed, same cuts (51) | 19.6% | 13.7% | **9.8%** | 90.2% |
+| decode latency p50 (per clip) | 53-103 ms | 159-249 ms | 451-533 ms | 118-187 ms |
+
+Moonshine returns nothing when a clip has long silence around the speech (padded "Yes" and "Tell me a fun fact about
+octopuses" -> empty; trimmed -> both exact); in Live it would get VAD-trimmed turns. My energy trimming is crude and also
+cut speech (NeMo got worse trimmed), so the trimmed rows understate every model. **No candidate is near 5% on this
+speaker**; Whisper base.en is the most consistent (9.8-14.7%) but ~0.5 s per turn and not streaming. Unprocessed capture
+helped NeMo 80 and Whisper on the same speech and not NeMo 480: suggestive, 51 words, not conclusive. Next: a larger
+held-out owner set captured dual, and stronger models (Parakeet TDT 0.6B, Whisper small.en, Moonshine streaming medium),
+each needing a download. Evidence: `asr-bench-{owner,owner30c,towner,towner30c,diag*,tdiag*}-*.json`, `set-*`,
+`capture_dual.py`. Evidence: `mic-spoken30b{.json,-raw.json,.pcm,.log}`. No joint-deletion, duplicate or latency figures are claimed from owner-spoken
 runs yet. Raw evidence: `mic-spoken-smoke5*.{json,pcm}`, `mic-spoken30*.{json,pcm}`, `capture-ab-*.wav`, `capture_ab.py`.
 
 **Thermal note:** the 85 C reading at the start of run E was the HAL `CPU` sensor (type 0; GPU/NPU/TPU/SOC report the

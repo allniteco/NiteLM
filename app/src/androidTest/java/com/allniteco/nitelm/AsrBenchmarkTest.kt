@@ -8,6 +8,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.allniteco.nitelm.core.LiveVoice
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
+import com.k2fsa.sherpa.onnx.OfflineMoonshineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineOmnilingualAsrCtcModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
@@ -56,7 +57,11 @@ class AsrBenchmarkTest {
         val recognize: (FloatArray) -> Triple<String, Long, Long> = when (engine) {
             "whisper" -> whisper(bangla)
             "live" -> live(bangla) { turns++ }
-            else -> if (engine.startsWith("omni")) omnilingual(engine) else streaming(engine)
+            else -> when {
+                engine.startsWith("omni") -> omnilingual(engine)
+                engine.startsWith("moonshine") -> moonshine(engine)
+                else -> streaming(engine)
+            }
         }
         val power = target.getSystemService(PowerManager::class.java)
         val rows = JSONArray()
@@ -105,6 +110,27 @@ class AsrBenchmarkTest {
                 }
                 tokens = pick("tokens.txt")
                 numThreads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
+            }
+        })
+        return { samples ->
+            val started = SystemClock.elapsedRealtime()
+            val stream = recognizer.createStream()
+            val text = try { stream.acceptWaveform(samples, 16_000); recognizer.decode(stream); recognizer.getResult(stream).text.trim() } finally { stream.release() }
+            val ms = SystemClock.elapsedRealtime() - started
+            Triple(text, ms, ms)
+        }
+    }
+
+    /** An offline Moonshine v2 model in `files/asr-models/<name>/` (encoder*, merged decoder*, tokens.txt), run once the
+     *  utterance is over, like Whisper. */
+    private fun moonshine(name: String): (FloatArray) -> Triple<String, Long, Long> {
+        val dir = File(target.filesDir, "asr-models/$name")
+        fun pick(key: String) = dir.listFiles().orEmpty().filter { key in it.name && it.extension in setOf("onnx", "ort") }.minBy { it.length() }.path.let(identity::use)
+        val recognizer = OfflineRecognizer(config = OfflineRecognizerConfig().apply {
+            modelConfig = OfflineModelConfig().apply {
+                moonshine = OfflineMoonshineModelConfig().apply { encoder = pick("encoder"); mergedDecoder = pick("decoder") }
+                tokens = identity.use(File(dir, "tokens.txt").path)
+                numThreads = args.getString("threads")?.toInt() ?: (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
             }
         })
         return { samples ->
