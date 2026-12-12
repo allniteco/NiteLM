@@ -357,14 +357,23 @@ class LiveEchoTest {
     @Test fun micProbe() {
         val target = InstrumentationRegistry.getInstrumentation().targetContext
         val args = InstrumentationRegistry.getArguments()
-        val name = args.getString("source") ?: "voice"
+        val source0 = args.getString("source") ?: "voice"
+        // `-e mode communication`: capture as NiteLM Live's hands-free candidate does (IN_COMMUNICATION, loudspeaker).
+        val communication = args.getString("mode") == "communication"
+        val name = if (communication) "$source0-comm" else source0
         val seconds = args.getString("seconds")?.toInt() ?: 8
         val source = mapOf("voice" to android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION, "mic" to android.media.MediaRecorder.AudioSource.MIC,
-            "recognition" to android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION).getValue(name)
-        ActivityScenario.launch(MainActivity::class.java).use {
+            "recognition" to android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION).getValue(source0)
+        val audio = target.getSystemService(AudioManager::class.java)
+        val modeBefore = audio.mode
+        if (communication) {
+            audio.mode = AudioManager.MODE_IN_COMMUNICATION
+            audio.availableCommunicationDevices.firstOrNull { it.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }?.let(audio::setCommunicationDevice)
+        }
+        try { ActivityScenario.launch(MainActivity::class.java).use {
             val rate = 16_000
             val recorder = android.media.AudioRecord(source, rate, android.media.AudioFormat.CHANNEL_IN_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT, rate)
-            val effects = if (name == "voice") listOfNotNull(
+            val effects = if (source0 == "voice") listOfNotNull(
                 android.media.audiofx.AcousticEchoCanceler.create(recorder.audioSessionId), android.media.audiofx.NoiseSuppressor.create(recorder.audioSessionId)
             ).onEach { it.enabled = true } else emptyList()
             val pcm = ShortArray(rate * seconds)
@@ -383,6 +392,8 @@ class LiveEchoTest {
                 .putInt(rate).putInt(rate * 2).putShort(2).putShort(16).put("data".toByteArray()).putInt(pcm.size * 2)
             pcm.forEach { data.putShort(it) }
             java.io.File(target.filesDir, "mic-probe-$name.wav").writeBytes(data.array())
+        } } finally {
+            if (communication) { audio.clearCommunicationDevice(); audio.mode = modeBefore }
         }
     }
 

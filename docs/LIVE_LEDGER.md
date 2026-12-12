@@ -219,6 +219,24 @@ probe during a 10 s clip read -39..-46 dBFS (room level), and an owner `smoke5` 
 audible (mostly digital zero, one -36 dBFS spike) and 0 turns (`mic-smoke5-owner.pcm`). Needs a loudspeaker as the
 Windows output.
 
+**Owner-spoken acoustic runs on `9408f85` (2026-12-12; no loudspeaker, so a person reads known prompts to the phone,
+`mic_accuracy.py --spoken`; NOT loudspeaker playback, not comparable to the injected runs).** CPH2719, uicheck build, airplane
+mode + Wi-Fi off verified ("no active network") and restored after each run (this phone keeps Wi-Fi up in airplane mode;
+the first offline attempt aborted on that and the switch now covers Wi-Fi). Thermal status 0 before every run (die 43-60 C).
+
+| Run | Prompts | Captured | Missed (inaudible/dropped) | Split | Stray | WER | Verdict |
+|---|---|---|---|---|---|---|---|
+| spoken-smoke5 | p01-05 | speech at -43..-58 dBFS, Silero <=0.64 s per sentence | 5 (2/3) | 0 | 0 | 100% | capture fail: speech far too quiet |
+| capture A/B | 1 sentence x 4 sources | all loud (voice -12, comm -10, recognition -16, mic -15 dBFS peak) | - | - | - | - | Live's capture path is fine at the owner's distance |
+| spoken-smoke5b | p01-05 | continuous loud speech 78 of 105 s, no WAIT gaps | - | - | - | unscored | invalid: background speech; phone dropped off USB before transcripts were pulled |
+| **spoken-smoke5c** | p01-05 | 5/5 audible (-20..-24 dBFS) | **0** | **0** | 2 | **8.3%** (3/36) | **pass**: "said a timer", "can he explain how rainbow"; the 2 strays were real sound 30 s after the last prompt (-11 dBFS), not silence |
+| spoken30 | 30 mixed (8 with a mid-sentence pause, 7 one/two-word, 5 long) | 20 audible | 15 (10/5) | 3 | 1 | 111% | **fail, unexplained**: speech was present inside the windows (37 s by Silero) but every transcript is unrelated to its prompt ("ya three time will take a shopping" for p09) |
+
+spoken30 is not excluded: same build as smoke5c, minutes later, and smoke5c was near-perfect, so a recognizer regression is
+unlikely but not ruled out; the input (what was said, and by whom) is unverified. Clips for owner review:
+`spoken30-p03.wav`, `-p09.wav`, `-p25.wav`. No joint-deletion, duplicate or latency figures are claimed from owner-spoken
+runs yet. Raw evidence: `mic-spoken-smoke5*.{json,pcm}`, `mic-spoken30*.{json,pcm}`, `capture-ab-*.wav`, `capture_ab.py`.
+
 **Thermal note:** the 85 C reading at the start of run E was the HAL `CPU` sensor (type 0; GPU/NPU/TPU/SOC report the
 same die value), raised by background media scanning and Spotify, not by the test; thermal status stayed 0 and no cooling
 device was active. Run E's latency may be inflated; its accuracy is not assumed unaffected. Before the tail700 run the die

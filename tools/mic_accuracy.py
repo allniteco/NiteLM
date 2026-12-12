@@ -111,9 +111,11 @@ def pull(label):
     return got
 
 
-def airplane(on):
+def airplane(on, wifi=False):
     adb("shell", "cmd", "connectivity", "airplane-mode", "enable" if on else "disable")
-    time.sleep(3)
+    if on or wifi:  # this phone keeps Wi-Fi up in airplane mode: switch it too, and back only if it was on
+        adb("shell", "svc", "wifi", "disable" if on else "enable")
+    time.sleep(5)
     active = adb("shell", "dumpsys", "connectivity").decode(errors="replace")
     default = next((l.strip() for l in active.splitlines() if "Active default network" in l), "?")
     print(f"airplane mode {'on' if on else 'off'}: {default}")
@@ -141,11 +143,12 @@ def finish(inst, label, rows, plays, extra):
 
 def main():
     offline = "--offline" in sys.argv
-    if offline: airplane(True)
+    wifi = offline and adb("shell", "settings", "get", "global", "wifi_on").strip() != b"0"
     try:
+        if offline: airplane(True)
         run()
     finally:
-        if offline: airplane(False)
+        if offline: airplane(False, wifi)
 
 
 def run():
@@ -155,11 +158,13 @@ def run():
         rows = [l.split("\t") for l in Path(args[0]).read_text(encoding="utf-8").splitlines() if l.strip()]
         label = args[1]
         rows = rows[:int(args[2]) if len(args) > 2 else 30]
-        windows = [3 + 0.5 * len(r[1].split()) for r in rows]  # seconds to read each prompt
+        # seconds to read each prompt; "..." asks for a ~1 s pause there (a continued turn), scored without it
+        windows = [3 + 0.5 * len(r[1].replace("...", "").split()) + 1.5 * r[1].count("...") for r in rows]
         inst = listen(label, int(sum(windows) + GAP_S * len(rows) + 60))
         off = offset_ms()
         plays = []
-        print("\nRead each line aloud, at a normal pace, when it says READ NOW. Stay quiet during WAIT.\n", flush=True)
+        print("\nRead each line aloud, at a normal pace, when it says READ NOW; at ... stop for about one second, then"
+              " finish the sentence. Stay quiet during WAIT.\n", flush=True)
         for (pid, text), w in zip(rows, windows):
             start = time.time() * 1000 + off
             print(f"READ NOW  [{pid}]  {text}", flush=True)
