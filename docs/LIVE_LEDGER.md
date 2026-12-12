@@ -283,7 +283,16 @@ average 22-31, launcher on screen):** `9408f85` vs `a5719f1`, two runs each, all
 Pooled final decode p50/p95/max: **old 126/392/4740 ms (n=104), fix 123/361/647 ms (n=86)**; per run old 132/424/4740 and
 122/339/853, fix 94/256/361 and 141/404/647. The fix adds no measurable latency; run J's slow bursts and the gap to F
 (94/185/217, cooler and less loaded) are the phone's load and heat. Evidence: `mic-inject30-replay-AB{1,2}-{base,fix}.{json,log}`,
-`apk-9408f85.apk`, `apk-a5719f1.apk`. Evidence: `mic-spoken30b{.json,-raw.json,.pcm,.log}`. No joint-deletion, duplicate or latency figures are claimed from owner-spoken
+`apk-9408f85.apk`, `apk-a5719f1.apk`.
+
+**Acoustic validation on `a5719f1` (spoken30c, 2026-12-13 01:08, owner reading the 30 prompts in a quiet room; airplane
+mode + Wi-Fi off verified and restored; thermal status 0, CPU 83 C before / 53 C after, phone loaded, load average ~16):**
+30/30 audible (-22..-33 dBFS), **missed 0, split 0, stray 0, merge duplicates 0**, 6 continued turns, **joint deletions 0**
+across the 8 pauses, **WER 14.3%** (35/245; spoken30b on `9408f85`: 18.0% with 2 missed). Final decode p50/p95/max
+**64/149/169 ms** (n=36). Turn-taking passes. Recognition does not reach ChatGPT-class: first-word errors remain ("sir
+diamond for ten minutes", "ottier did"), one repeated word inside a single turn ("how far is is the moon"; not a merge,
+the turn was one stream; speaker or recognizer not separated), and the final consonant of two one-word turns is lost
+("sto", "wa"; spoken30b had "stop" right). Evidence: `mic-spoken30c{.json,-raw.json,.pcm,.log}`. Evidence: `mic-spoken30b{.json,-raw.json,.pcm,.log}`. No joint-deletion, duplicate or latency figures are claimed from owner-spoken
 runs yet. Raw evidence: `mic-spoken-smoke5*.{json,pcm}`, `mic-spoken30*.{json,pcm}`, `capture-ab-*.wav`, `capture_ab.py`.
 
 **Thermal note:** the 85 C reading at the start of run E was the HAL `CPU` sensor (type 0; GPU/NPU/TPU/SOC report the
