@@ -323,7 +323,33 @@ speaker**; Whisper base.en is the most consistent (9.8-14.7%) but ~0.5 s per tur
 helped NeMo 80 and Whisper on the same speech and not NeMo 480: suggestive, 51 words, not conclusive. Next: a larger
 held-out owner set captured dual, and stronger models (Parakeet TDT 0.6B, Whisper small.en, Moonshine streaming medium),
 each needing a download. Evidence: `asr-bench-{owner,owner30c,towner,towner30c,diag*,tdiag*}-*.json`, `set-*`,
-`capture_dual.py`. Evidence: `mic-spoken30b{.json,-raw.json,.pcm,.log}`. No joint-deletion, duplicate or latency figures are claimed from owner-spoken
+`capture_dual.py`.
+
+**dev40 (2026-12-13): 40 new conversational sentences (257 words), owner reading, processed + unprocessed captured at
+the same moment (`dev40-*.wav`, `capture_dual.py`), cut at the same 40 Silero segments (+-300 ms) and decoded per segment
+on the phone; scored as one joined transcript with spelling-only normalization identical for every engine
+(`dev40_score.py`). Development set: model and capture are chosen on it; validation needs a fresh held-out set.**
+
+| Engine (licence) | Processed (Live) | Unprocessed | Decode p50 / p95 | Peak PSS |
+|---|---|---|---|---|
+| NeMo FastConformer 480 ms streaming (CC-BY-4.0, Live) | 22.2% | 23.0% | 72 / 161 ms | - |
+| NeMo 80 ms streaming | 21.0% | 21.4% | 207 / 297 ms | - |
+| Whisper base.en (MIT) | 17.9% | 16.0% | 364 / 546 ms | - |
+| Moonshine base v2 (MIT) | 23.7% | 20.2% | 116 / 172 ms | - |
+| **Parakeet TDT 0.6B v2 int8, offline (CC-BY-4.0)** | **8.2%** | **8.2%** | 286 / 501 ms (227 / 427) | ~880 MB |
+| Parakeet unified 0.6B int8 "560ms" (NVIDIA Open Model License) | 8.2% | 7.4% | 1315 / 3134 ms | ~920 MB |
+| Whisper small.en int8 (MIT) | not measured: the phone disconnected mid-run | | | ~925 MB |
+
+Parakeet TDT 0.6B cuts the error on the owner's speech to about a third of Live's current model; the remaining errors are
+mostly real ("ephemeral" -> "a female", "draining" -> "training", "No" -> "Know") plus spelling ("summarise"). It is
+offline (decodes the turn after it ends; ~230-290 ms on this phone, under the 900 ms response budget's ASR share but
+3-4x the streaming model's flush) and needs ~650 MB of model files and ~880 MB PSS while decoding: storage, RAM and
+low-end fallback must be decided before adoption. The unified "560ms" package is buffered, not cache-aware, and sherpa-onnx
+documents its ONNX build as non-streaming; at 1.3-1.7 s per turn it is rejected. Capture: processed vs unprocessed is
+within noise for Parakeet (8.2 / 8.2), so the noise suppressor's gating matters less to the strong model. ASR paused here
+on the owner's instruction (UI milestone first); next: Whisper small.en on dev40, RAM of the current Live pipeline for
+comparison, then a Parakeet integration (VAD turn -> offline decode, streaming NeMo kept for partials or as the low-end
+fallback) and held-out acoustic validation. Evidence: `asr-bench-dev40-*-*.json`, `rss-*.txt`. Evidence: `mic-spoken30b{.json,-raw.json,.pcm,.log}`. No joint-deletion, duplicate or latency figures are claimed from owner-spoken
 runs yet. Raw evidence: `mic-spoken-smoke5*.{json,pcm}`, `mic-spoken30*.{json,pcm}`, `capture-ab-*.wav`, `capture_ab.py`.
 
 **Thermal note:** the 85 C reading at the start of run E was the HAL `CPU` sensor (type 0; GPU/NPU/TPU/SOC report the

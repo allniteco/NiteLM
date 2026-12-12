@@ -9,6 +9,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.allniteco.nitelm.core.LiveVoice
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineMoonshineModelConfig
+import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig
 import com.k2fsa.sherpa.onnx.OfflineOmnilingualAsrCtcModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
@@ -60,6 +61,8 @@ class AsrBenchmarkTest {
             else -> when {
                 engine.startsWith("omni") -> omnilingual(engine)
                 engine.startsWith("moonshine") -> moonshine(engine)
+                engine.startsWith("whisper-") -> whisper(bangla, File(target.filesDir, "asr-models/$engine"))
+                engine.startsWith("parakeet") && "stream" !in engine -> transducer(engine)
                 else -> streaming(engine)
             }
         }
@@ -99,8 +102,7 @@ class AsrBenchmarkTest {
 
     /** Whisper as the Live screen used it before streaming (`files/voice/asr-en` or `asr-bn`), built here directly:
      *  LiveVoice prefers a streaming model when one is installed. */
-    private fun whisper(bangla: Boolean): (FloatArray) -> Triple<String, Long, Long> {
-        val dir = File(target.filesDir, "voice/" + if (bangla) "asr-bn" else "asr-en")
+    private fun whisper(bangla: Boolean, dir: File = File(target.filesDir, "voice/" + if (bangla) "asr-bn" else "asr-en")): (FloatArray) -> Triple<String, Long, Long> {
         assumeTrue("no Whisper in $dir", dir.isDirectory)
         fun pick(key: String) = dir.listFiles().orEmpty().filter { it.name.contains(key) }.let { f -> f.firstOrNull { "int8" in it.name } ?: f.minBy { it.name.length } }.path.let(identity::use)
         val recognizer = OfflineRecognizer(config = OfflineRecognizerConfig().apply {
@@ -110,6 +112,28 @@ class AsrBenchmarkTest {
                 }
                 tokens = pick("tokens.txt")
                 numThreads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
+            }
+        })
+        return { samples ->
+            val started = SystemClock.elapsedRealtime()
+            val stream = recognizer.createStream()
+            val text = try { stream.acceptWaveform(samples, 16_000); recognizer.decode(stream); recognizer.getResult(stream).text.trim() } finally { stream.release() }
+            val ms = SystemClock.elapsedRealtime() - started
+            Triple(text, ms, ms)
+        }
+    }
+
+    /** An offline NeMo transducer (Parakeet TDT) in `files/asr-models/<name>/` (encoder, decoder, joiner, tokens.txt), run
+     *  once the utterance is over, like Whisper. */
+    private fun transducer(name: String): (FloatArray) -> Triple<String, Long, Long> {
+        val dir = File(target.filesDir, "asr-models/$name")
+        fun pick(key: String) = dir.listFiles().orEmpty().filter { it.name.startsWith(key) && it.extension == "onnx" }.minBy { it.length() }.path.let(identity::use)
+        val recognizer = OfflineRecognizer(config = OfflineRecognizerConfig().apply {
+            modelConfig = OfflineModelConfig().apply {
+                transducer = OfflineTransducerModelConfig().apply { encoder = pick("encoder"); decoder = pick("decoder"); joiner = pick("joiner") }
+                modelType = "nemo_transducer"
+                tokens = identity.use(File(dir, "tokens.txt").path)
+                numThreads = args.getString("threads")?.toInt() ?: (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
             }
         })
         return { samples ->
