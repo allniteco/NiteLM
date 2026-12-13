@@ -11,6 +11,12 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import android.view.HapticFeedbackConstants
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.foundation.border
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.EnterTransition
@@ -195,12 +201,10 @@ internal fun LiveScreen(state: UiState, vm: NiteViewModel, onClose: () -> Unit) 
         var last = 0L
         while (true) withFrameNanos { now ->
             val v = voice
-            val sound = when {
-                v == null -> 0f
-                v.state.value == LiveState.Speaking -> v.outputLevel
-                else -> v.inputLevel
-            }
-            motion.step(if (last == 0L) 0f else (now - last) / 1e9f, sound, currentMood)
+            val speaking = v?.state?.value == LiveState.Speaking
+            val sound = if (v == null) 0f else if (speaking) v.outputLevel else v.inputLevel
+            val hz = if (v == null) 0f else if (speaking) v.outputPitch else v.inputPitch
+            motion.step(if (last == 0L) 0f else (now - last) / 1e9f, sound, currentMood, hz)
             last = now
         }
     }
@@ -275,12 +279,14 @@ internal fun LiveScreen(state: UiState, vm: NiteViewModel, onClose: () -> Unit) 
                         else (fadeIn(tween(260, 60)) + slideInVertically(tween(320)) { it / 3 }) togetherWith
                             (fadeOut(tween(160)) + slideOutVertically(tween(220)) { -it / 3 })
                     }, label = "status") { text ->
-                    Text(text, style = MaterialTheme.typography.titleLarge, color = ink, textAlign = TextAlign.Center)
+                    // Large and tightly tracked, as display text is on iOS.
+                    Text(text, style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-.4).sp),
+                        color = ink, textAlign = TextAlign.Center)
                 }
                 // Live transcript: what was heard, and the answer as it is spoken.
                 Column(Modifier.weight(1f).fillMaxWidth().padding(top = 16.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    heard?.let { Text(it, style = MaterialTheme.typography.bodyLarge, color = ink.copy(alpha = .6f), textAlign = TextAlign.Center) }
+                    heard?.let { Text(it, style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp), color = ink.copy(alpha = .55f), textAlign = TextAlign.Center) }
                     answer?.takeIf { it.isNotBlank() }?.let {
                         Text(it, style = MaterialTheme.typography.bodyLarge, color = ink, textAlign = TextAlign.Center)
                     }
@@ -310,20 +316,26 @@ internal fun LiveScreen(state: UiState, vm: NiteViewModel, onClose: () -> Unit) 
 @Composable
 private fun LiveControl(label: String, icon: ImageVector, container: Color, content: Color, enabled: Boolean = true,
     onClick: () -> Unit) {
+    val view = LocalView.current
     val press = remember { MutableInteractionSource() }
     val pressed by press.collectIsPressedAsState()
     // Feedback on touch-down: the button gives a little under the finger and springs back.
     val scale by animateFloatAsState(if (pressed) .9f else 1f, spring(dampingRatio = .55f, stiffness = Spring.StiffnessMedium), label = "press")
     Column(Modifier.clip(RoundedCornerShape(20.dp))
-        .clickable(press, indication = null, enabled = enabled, role = Role.Button, onClickLabel = label, onClick = onClick)
+        .clickable(press, indication = null, enabled = enabled, role = Role.Button, onClickLabel = label) {
+            view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK); onClick()
+        }
         .semantics(mergeDescendants = true) { contentDescription = label }.padding(4.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.size(64.dp).graphicsLayer { scaleX = scale; scaleY = scale }.clip(CircleShape)
-            .background(container.copy(alpha = if (enabled) container.alpha else container.alpha * .5f)),
+        val fill = container.copy(alpha = if (enabled) container.alpha else container.alpha * .5f)
+        // Glass: a slightly lighter top and a hairline that catches the light, over whatever smoke is behind.
+        Box(Modifier.size(72.dp).graphicsLayer { scaleX = scale; scaleY = scale }.clip(CircleShape)
+            .background(Brush.verticalGradient(listOf(lerp(fill, Color.White.copy(alpha = fill.alpha), .12f), fill)))
+            .border(.75.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = .28f), Color.White.copy(alpha = .04f))), CircleShape),
             contentAlignment = Alignment.Center) {
-            Crossfade(icon, label = "icon") { Icon(it, null, Modifier.size(26.dp), tint = content.copy(alpha = if (enabled) 1f else .4f)) }
+            Crossfade(icon, label = "icon") { Icon(it, null, Modifier.size(28.dp), tint = content.copy(alpha = if (enabled) 1f else .4f)) }
         }
-        Text(label, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onBackground.copy(alpha = .78f))
+        Text(label, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onBackground.copy(alpha = .72f))
     }
 }

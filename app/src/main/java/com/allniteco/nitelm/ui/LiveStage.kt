@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.lerp
 import kotlin.math.PI
 import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.sin
 
 /** What Live is doing, as the stage shows it. [energy] sets how high and how busy the smoke is at rest. */
@@ -39,6 +40,10 @@ internal class LiveMotion {
     var smokeT = 0f; private set
     var level = 0f; private set
     var lift = .2f; private set
+    /** The voice's pitch on a log scale, 0 at 80 Hz and 1 at 400 Hz, held through unvoiced moments. */
+    var pitch = .4f; private set
+    /** How much the voice is voiced right now, 0..1: pitch shows in the smoke only while there is a pitch to follow. */
+    var voiced = 0f; private set
     private var bob = 0f
     private var squash = 0f
     private var tilt = 0f
@@ -50,11 +55,18 @@ internal class LiveMotion {
     private var talk = 0f
     var pose = CompanionPose.Still; private set
 
-    /** [voice] is the raw sound level, 0..1: the microphone's while listening, the voice's own while speaking. */
-    fun step(dt: Float, voice: Float, mood: LiveMood) {
+    /**
+     * [voice] is the raw sound level, 0..1, and [hz] its pitch (0 when unvoiced): the microphone's while listening, the
+     * voice's own while speaking.
+     */
+    fun step(dt: Float, voice: Float, mood: LiveMood, hz: Float = 0f) {
         val d = dt.coerceIn(0f, .1f)
         t += d
         level += (voice.coerceIn(0f, 1f) - level) * if (voice > level) .5f else .15f
+        val isVoiced = hz > 0f && mood != LiveMood.Held
+        // Fast enough to follow intonation within a syllable (~40 ms), smooth enough to hide one-frame octave slips.
+        if (isVoiced) pitch += ((ln(hz / 80f) / ln(5f)).coerceIn(0f, 1f) - pitch) * ease(d, 22f)
+        voiced += ((if (isVoiced) 1f else 0f) - voiced) * ease(d, if (isVoiced) 18f else 4f)
         val heard = if (mood == LiveMood.Held) 0f else level
         lift += (mood.energy + .55f * heard - lift) * ease(d, 3f)
         smokeT += d * (.18f + .5f * mood.energy + .9f * heard)
@@ -71,10 +83,14 @@ internal class LiveMotion {
         when (mood) {
             LiveMood.Waiting -> tBob = breath * .5f
             LiveMood.Listening -> tGlow = .1f + level
-            LiveMood.Hearing -> { tBob = -1.5f + breath * .4f; tSquash = -.35f; tTilt = -3f; tLookX = 0f; tLookY = -.15f; tGlow = .2f + level }
+            LiveMood.Hearing -> {
+                tBob = -1.5f + breath * .4f; tSquash = -.35f; tTilt = -3f - 2f * (pitch - .45f) * voiced; tLookX = 0f
+                tLookY = -.15f - (pitch - .45f) * .6f * voiced; tGlow = .2f + level
+            }
             LiveMood.Thinking -> { tBob = sin(t * 2.4f) * .8f; tTilt = 3.5f * sin(t * .9f); tLookX = 0f; tGlow = .5f + .4f * sin(t * 3f) }
             LiveMood.Speaking -> {
                 tBob = -level * 4f + breath * .3f; tSquash = -level * .9f; tTilt = 1.5f * sin(t * 1.3f); tLookX = 0f
+                tLookY = -(pitch - .45f) * .8f * voiced // the gaze lifts as the voice rises
                 tGlow = level; tTalk = (level * 1.8f).coerceIn(0f, 1f)
             }
             LiveMood.Held -> { tBob = sin(t * .9f) * .5f; tSquash = 0f; tTilt = 0f; tLookX = 0f; tGlow = 0f }
@@ -148,13 +164,15 @@ internal fun LiveSmoke(modifier: Modifier, companion: VoiceCompanion, motion: Li
             shader.setFloatUniform("size", size.width, size.height)
             shader.setFloatUniform("time", motion.smokeT)
             shader.setFloatUniform("lift", motion.lift.coerceIn(0f, 1.2f))
+            shader.setFloatUniform("pitch", motion.pitch)
+            shader.setFloatUniform("voiced", motion.voiced)
             shader.setFloatUniform("c1", a.red, a.green, a.blue)
             shader.setFloatUniform("c2", b.red, b.green, b.blue)
             shader.setFloatUniform("strength", if (dark) .9f else .62f)
             drawRect(ShaderBrush(shader), Offset(0f, top), Size(size.width, size.height - top))
         } else {
             val t = motion.smokeT
-            val reach = size.height * (.16f + .2f * motion.lift)
+            val reach = size.height * (.16f + .2f * motion.lift + .1f * (motion.pitch - .4f) * motion.voiced)
             val alpha = if (dark) .55f else .4f
             listOf(Triple(.25f, a, 0f), Triple(.7f, b, 2.1f), Triple(.5f, a, 4.2f)).forEach { (x, color, offset) ->
                 val c = Offset(size.width * (x + .08f * sin(t + offset)), size.height + reach * .15f)
@@ -202,6 +220,8 @@ private fun smokeShader() = RuntimeShader("""
     uniform float3 c1;
     uniform float3 c2;
     uniform float strength;
+    uniform float pitch;   // 0..1, log scale from 80 to 400 Hz
+    uniform float voiced;  // 0..1
 
     // Domain-warped sines: a perfectly smooth field (no hashed noise cells), cheap on any GPU.
     float2 warp(float2 p, float t) {
@@ -214,12 +234,17 @@ private fun smokeShader() = RuntimeShader("""
     half4 main(float2 coord) {
         float2 uv = coord / size;
         float h = 1.0 - uv.y;                      // 0 at the bottom edge
-        float2 p = float2(uv.x * size.x / size.y * 3.0, h * 3.2 - time * 0.55);
+        // A higher voice packs the swirls tighter; a low one broadens them.
+        float grain = mix(1.0, 0.75 + 0.7 * pitch, voiced);
+        float2 p = float2(uv.x * size.x / size.y * 3.0 * grain, h * 3.2 * grain - time * 0.55);
         float2 q = warp(p, time);
         float f = 0.5 + 0.25 * (sin(q.x * 1.3 + time * 0.4) + sin(q.y * 1.6 - time * 0.6 + q.x * 0.7));
 
-        float top = 0.17 + 0.24 * lift;            // plume height, as a share of the screen
-        float edge = h + (0.5 - f) * 0.2 - top;
+        // The voice's pitch shapes the plume: a higher voice lifts it and packs more ripples along its crest.
+        float top = 0.17 + 0.24 * lift + 0.16 * (pitch - 0.4) * voiced;
+        float ripples = 1.0 + 2.0 * pitch;
+        float crest = 0.02 * voiced * sin(uv.x * ripples * 6.2832 + time * 1.8);
+        float edge = h + (0.5 - f) * 0.2 - top + crest;
         float density = 1.0 - smoothstep(-top * 0.9, 0.06, edge);
         density *= 0.55 + 0.6 * f;
         // Fuller in the middle, so the smoke gathers under the controls rather than at the corners.
@@ -227,7 +252,7 @@ private fun smokeShader() = RuntimeShader("""
         // The layer starts 70% up the screen; fade out before it so the tallest plume never shows a straight edge.
         density *= 1.0 - smoothstep(0.5, 0.68, h);
 
-        float m = clamp(0.5 + 0.5 * sin(q.x * 0.9 - q.y * 0.6 + time * 0.3) + (uv.x - 0.5) * 0.6, 0.0, 1.0);
+        float m = clamp(0.5 + 0.5 * sin(q.x * 0.9 - q.y * 0.6 + time * 0.3) + (uv.x - 0.5) * 0.6 + (pitch - 0.45) * 0.8 * voiced, 0.0, 1.0);
         float3 col = mix(c1, c2, m);
         float a = clamp(density, 0.0, 1.0) * strength;
         // A one-step dither, so soft dark gradients never band.

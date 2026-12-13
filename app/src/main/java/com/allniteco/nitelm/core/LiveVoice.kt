@@ -98,6 +98,9 @@ class LiveVoice(
     /** Loudness, 0..1, of what the microphone hears and of what the voice is saying. */
     @Volatile var inputLevel = 0f; private set
     @Volatile var outputLevel = 0f; private set
+    /** Pitch in Hz of the last microphone frame and of the voice's current slice, or 0 when unvoiced. For display only. */
+    @Volatile var inputPitch = 0f; private set
+    @Volatile var outputPitch = 0f; private set
     @Volatile var muted = false
 
     @Volatile private var running = true
@@ -285,8 +288,9 @@ class LiveVoice(
                     frame[i] = v
                     energy += v * v
                 }
-                if (muted) { inputLevel = 0f; vad?.reset(); onsetVad?.reset(); dropTurn(); continue }
+                if (muted) { inputLevel = 0f; inputPitch = 0f; vad?.reset(); onsetVad?.reset(); dropTurn(); continue }
                 inputLevel = min(1f, sqrt(energy / WINDOW).toFloat() * 10f)
+                inputPitch = if (energy / WINDOW > PITCH_FLOOR) Pitch.estimate(frame, 0, WINDOW, RATE) else 0f
                 hear(frame)
             }
         } finally {
@@ -514,7 +518,7 @@ class LiveVoice(
                     if (answer != epoch.get()) return@execute
                     answering = false
                     unanswered = null
-                    outputLevel = 0f
+                    outputLevel = 0f; outputPitch = 0f
                     if (_state.value != LiveState.Hearing) _state.value = LiveState.Listening
                 }
             }
@@ -535,6 +539,7 @@ class LiveVoice(
                     "music=${audio.getStreamVolume(AudioManager.STREAM_MUSIC)}/${audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)} " +
                     "voice=${audio.getStreamVolume(AudioManager.STREAM_VOICE_CALL)} mode=${audio.mode}")
             }
+        val pitchSpan = (rate / Pitch.MIN_HZ * 2).toInt()
         val slice = rate / 50 // 20 ms: the mouth follows the voice, and an interruption is never more than a slice late.
         var at = 0
         while (at < samples.size) {
@@ -557,6 +562,8 @@ class LiveVoice(
                 _state.value = LiveState.Speaking
             }
             outputLevel = min(1f, sqrt(energy / (end - at)).toFloat() * 6f)
+            // Read ahead from this slice: the lowest voices need two periods (about 29 ms) to be measured.
+            outputPitch = if (energy / (end - at) > PITCH_FLOOR) Pitch.estimate(samples, at, min(samples.size - at, pitchSpan), rate) else 0f
             val written = out.write(samples, at, end - at, AudioTrack.WRITE_BLOCKING)
             if (written < 0) Log.e(TAG, "track write failed: $written")
             at = end
@@ -589,7 +596,7 @@ class LiveVoice(
             answering = false
             epoch.incrementAndGet()
             track?.let { it.pause(); it.flush() }
-            outputLevel = 0f
+            outputLevel = 0f; outputPitch = 0f
             val stopped = SystemClock.elapsedRealtime()
             val took = stopped - detectedAt
             _metrics.update { it.copy(interruptMs = took, bargeInMs = onsetAt?.let { stopped - it }) }
@@ -627,6 +634,8 @@ class LiveVoice(
         const val VOICE_DIR = "voice"
         private const val RATE = 16_000
         private const val WINDOW = 512 // 32 ms, Silero's frame
+        /** Mean power under which a frame is too quiet to have a pitch worth showing (about -50 dBFS). */
+        private const val PITCH_FLOOR = 1e-5
         /** Speech this long counts (and interrupts); silence this long ends a turn. */
         private const val SPEECH_ONSET_S = .064f
         /** Under one 32 ms frame: a single frame of speech starts a turn when nothing is being answered. */
