@@ -90,7 +90,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
-import com.allniteco.nitelm.BuildConfig
 import com.allniteco.nitelm.core.LiveState
 import com.allniteco.nitelm.core.LiveVoice
 import com.allniteco.nitelm.core.NiteViewModel
@@ -143,7 +142,6 @@ internal fun LiveScreen(state: UiState, vm: NiteViewModel, onClose: () -> Unit) 
         onDispose { voice?.stop(); vm.stop() }
     }
     val live = voice?.state?.collectAsState()?.value ?: LiveState.Loading
-    val metrics = voice?.metrics?.collectAsState()?.value
 
     // A finished turn is sent as soon as the previous answer has stopped.
     LaunchedEffect(pending, state.generating, state.canSend) {
@@ -291,12 +289,6 @@ internal fun LiveScreen(state: UiState, vm: NiteViewModel, onClose: () -> Unit) 
                         Text(it, style = MaterialTheme.typography.bodyLarge, color = ink, textAlign = TextAlign.Center)
                     }
                 }
-                val timings = metrics?.let {
-                    listOfNotNull(it.loadMs?.let { ms -> "load $ms" }, it.asrMs?.let { ms -> "asr $ms" },
-                        it.firstAudioMs?.let { ms -> "first audio $ms" }, it.interruptMs?.let { ms -> "interrupt $ms" })
-                }.orEmpty()
-                if (BuildConfig.DEBUG && timings.isNotEmpty()) Text(timings.joinToString(" · ", postfix = " ms"),
-                    style = MaterialTheme.typography.labelSmall, color = ink.copy(alpha = .6f))
                 if (!granted) TextButton({ permission.launch(Manifest.permission.RECORD_AUDIO) }) { Text("Allow microphone") }
                 Row(Modifier.padding(top = 12.dp, bottom = 20.dp).graphicsLayer {
                     alpha = controls.value; translationY = (1f - controls.value) * 28.dp.toPx()
