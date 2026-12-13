@@ -20,6 +20,7 @@ import android.util.Log
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.GeneratedAudio
@@ -84,6 +85,8 @@ class LiveVoice(
     internal val communication: Boolean = false,
     /** Benchmarks: a streaming model folder other than `voice/asr-<lang>-stream`. */
     internal val streamingModel: File? = null,
+    /** Benchmarks: a whole-turn model folder other than `voice/asr-<lang>-final`. */
+    internal val turnModel: File? = null,
     /**
      * A pause is not always the end of what someone means to say. When speech resumes before any of the answer to the
      * previous turn has been heard, that answer is stopped and the turn continues: this gets the whole turn, previous
@@ -122,6 +125,13 @@ class LiveVoice(
     /** Streaming recognition: [stream] is the current turn's, used only on [asrThread]. */
     private var online: OnlineRecognizer? = null
     private var stream: OnlineStream? = null
+    /**
+     * Optional, with streaming: a larger offline model (Parakeet TDT 0.6B, `voice/asr-<lang>-final`) that transcribes the
+     * whole turn once it ends; the streaming model still decides when that is. [turnAudio] is the open stream's audio,
+     * on [asrThread], so a continued turn is transcribed whole.
+     */
+    private var turnRecognizer: OfflineRecognizer? = null
+    private val turnAudio = ArrayList<FloatArray>()
     /** The last delivered turn while none of its answer has been heard yet: the start of a continued turn. */
     @Volatile private var unanswered: String? = null
     /**
@@ -217,6 +227,21 @@ class LiveVoice(
                 numThreads = threads
             }
         })
+        val whole = turnModel ?: File(root, if (bangla) "asr-bn-final" else "asr-en-final")
+        if (online != null && complete(whole)) {
+            // About 900 MB while it decodes: phones without that to spare keep the streaming model's text.
+            val info = ActivityManager.MemoryInfo().also { context.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }
+            if (info.availMem > TURN_MODEL_BYTES) turnRecognizer = OfflineRecognizer(config = OfflineRecognizerConfig().apply {
+                modelConfig = OfflineModelConfig().apply {
+                    transducer = OfflineTransducerModelConfig().apply {
+                        encoder = pick(whole, "encoder"); decoder = pick(whole, "decoder"); joiner = pick(whole, "joiner")
+                    }
+                    modelType = "nemo_transducer"
+                    tokens = pick(whole, "tokens.txt")
+                    numThreads = threads
+                }
+            }) else Log.w(TAG, "whole-turn model skipped: ${info.availMem shr 20} MB available")
+        }
         fun silero(onset: Float) = Vad(config = VadModelConfig().apply {
             sileroVadModelConfig = SileroVadModelConfig().apply {
                 model = pick(File(root, "vad"), "silero_vad")
@@ -347,6 +372,7 @@ class LiveVoice(
                     stream?.release()
                     stream = online?.createStream("")
                     kept = null
+                    turnAudio.clear()
                 }
                 audio.forEach(::decode)
             }
@@ -363,6 +389,7 @@ class LiveVoice(
         val heldMs = (QUIET_S * 1000).toLong() + quietFrames * WINDOW * 1000L / RATE
         turnEnded(SystemClock.elapsedRealtime(), heldMs) {
             val stream = stream ?: return@turnEnded null
+            turnRecognizer?.let { return@turnEnded transcribeWith(it, turnAudio) }
             // The model looks ahead (480 ms): without trailing silence its last chunk, the turn's last words, never decodes.
             // No inputFinished(): the stream stays open in case the turn continues.
             stream.acceptWaveform(FloatArray(TAIL_SAMPLES), RATE)
@@ -375,7 +402,7 @@ class LiveVoice(
     private fun decode(frame: FloatArray?) {
         val online = online ?: return
         val stream = stream ?: return
-        frame?.let { stream.acceptWaveform(it, RATE) }
+        frame?.let { stream.acceptWaveform(it, RATE); if (turnRecognizer != null) turnAudio += it }
         var decoded = false
         while (online.isReady(stream)) { online.decode(stream); decoded = true }
         if (decoded) partial = online.getResult(stream).text
@@ -386,14 +413,14 @@ class LiveVoice(
         preRoll.clear() // what was heard before muting is not the next turn's start
         if (!inTurn) return
         inTurn = false
-        asrThread.execute { stream?.release(); stream = null; kept = null }
+        asrThread.execute { stream?.release(); stream = null; kept = null; turnAudio.clear() }
     }
 
     /** The turn is over [heldMs] after speech ended; [text] (on [asrThread]) is what was said. */
     private fun turnEnded(ended: Long, heldMs: Long, text: () -> String?) {
         if (Build.VERSION.SDK_INT >= 29 && power.currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) {
             onError(RuntimeState.ThermalRestricted.label)
-            asrThread.execute { stream?.release(); stream = null; kept = null }
+            asrThread.execute { stream?.release(); stream = null; kept = null; turnAudio.clear() }
             return
         }
         _state.value = LiveState.Thinking
@@ -421,7 +448,8 @@ class LiveVoice(
                 return@execute
             }
             // Continued in its own open stream: the stream's text is the whole turn. Otherwise joined as text (Whisper).
-            val whole = prior != null && before == prior && spoken.startsWith(prior)
+            // The whole-turn model re-reads the earlier words too, perhaps punctuated differently.
+            val whole = prior != null && before == prior && (turnRecognizer != null || spoken.startsWith(prior))
             val turn = when { before == null -> said; whole -> spoken; else -> "$before $said" }
             deliver(turn, before != null, ended - heldMs)
             // The stream carries on only from text that is exactly its own; otherwise the next turn starts a fresh one.
@@ -444,7 +472,8 @@ class LiveVoice(
 
     /** The recognizer's text for a whole 16 kHz recording; null if the models are not loaded. */
     internal fun transcribe(samples: FloatArray): String? {
-        val recognizer = recognizer ?: return online?.let { online ->
+        (turnRecognizer ?: recognizer)?.let { return transcribeWith(it, listOf(samples)) }
+        return online?.let { online ->
             val stream = online.createStream("")
             try {
                 stream.acceptWaveform(samples, RATE)
@@ -454,9 +483,16 @@ class LiveVoice(
                 online.getResult(stream).text.trim()
             } finally { stream.release() }
         }
+    }
+
+    private fun transcribeWith(recognizer: OfflineRecognizer, audio: List<FloatArray>): String {
         val stream = recognizer.createStream()
         return try {
-            stream.acceptWaveform(samples, RATE)
+            // An offline stream takes its audio in one call: a second one aborts the process.
+            val all = FloatArray(audio.sumOf { it.size })
+            var at = 0
+            audio.forEach { it.copyInto(all, at); at += it.size }
+            stream.acceptWaveform(all, RATE)
             recognizer.decode(stream)
             recognizer.getResult(stream).text.trim()
         } finally { stream.release() }
@@ -624,7 +660,7 @@ class LiveVoice(
             playThread.shutdown()
             playThread.awaitTermination(5, TimeUnit.SECONDS)
             track?.run { pause(); flush(); release() }
-            if (asrDone) { stream?.release(); online?.release(); recognizer?.release() }
+            if (asrDone) { stream?.release(); online?.release(); recognizer?.release(); turnRecognizer?.release() }
             vad?.release(); onsetVad?.release(); tts?.release()
         }
     }
@@ -649,6 +685,7 @@ class LiveVoice(
         private const val PRE_ROLL_FRAMES = 25 // 800 ms: Silero is slow to trust soft onsets ("oh", "if", "I")
         /** Silence that flushes the final words: one full encoder window (650 ms for the 480 ms NeMo model) and a margin. */
         private const val TAIL_SAMPLES = RATE * 7 / 10
+        private const val TURN_MODEL_BYTES = 1_536L shl 20
         private const val LEVELS = 64 // 2 s of frames
         private const val MAX_TURN_S = 20
         private val CONTINUATIONS = setOf("and", "but", "or", "so", "because", "the", "a", "an", "to", "of", "in", "on",

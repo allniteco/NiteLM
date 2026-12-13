@@ -29,9 +29,17 @@ def adb(*a):
     return subprocess.run(["adb", "-s", SERIAL, *a], capture_output=True).stdout
 
 
+# Spelling only, the same for every recognizer and the reference: digits, contractions, British spellings.
+SAME = {**{str(i): w for i, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve thirteen "
+                                           "fourteen fifteen sixteen seventeen eighteen nineteen twenty".split())},
+        "neighbour": "neighbor", "colour": "color", "favourite": "favorite", "mm": "hmm", "hm": "hmm", "okay": "ok",
+        "what's": "what is", "where's": "where is", "that's": "that is", "it's": "it is", "there's": "there is",
+        "i'd": "i would", "i'm": "i am", "let's": "let us", "don't": "do not", "can't": "cannot", "won't": "will not"}
+
+
 def words(t):
-    t = "".join(c if c.isalnum() or c == "'" or unicodedata.category(c) in ("Mn", "Mc") else " " for c in t.lower())
-    return t.split()
+    t = "".join(c if c.isalnum() or c == "'" or unicodedata.category(c) in ("Mn", "Mc") else " " for c in t.lower().replace("\u2019", "'"))
+    return " ".join(SAME.get(w, w) for w in t.split()).split()
 
 
 def edits(a, b):

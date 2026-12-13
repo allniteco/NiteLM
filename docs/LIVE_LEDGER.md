@@ -349,7 +349,38 @@ documents its ONNX build as non-streaming; at 1.3-1.7 s per turn it is rejected.
 within noise for Parakeet (8.2 / 8.2), so the noise suppressor's gating matters less to the strong model. ASR paused here
 on the owner's instruction (UI milestone first); next: Whisper small.en on dev40, RAM of the current Live pipeline for
 comparison, then a Parakeet integration (VAD turn -> offline decode, streaming NeMo kept for partials or as the low-end
-fallback) and held-out acoustic validation. Evidence: `asr-bench-dev40-*-*.json`, `rss-*.txt`. Evidence: `mic-spoken30b{.json,-raw.json,.pcm,.log}`. No joint-deletion, duplicate or latency figures are claimed from owner-spoken
+fallback) and held-out acoustic validation. Evidence: `asr-bench-dev40-*-*.json`, `rss-*.txt`.
+
+**Parakeet whole-turn decoding in Live (2026-12-13, emulator, x86_64 Android emulator, 4 GB; not a phone figure).**
+Whisper small.en on dev40 (emulator): 11.3% processed / 9.7% unprocessed at decode p50 ~730 ms; Parakeet TDT on the same
+clips 7.8% / 8.6% (phone: 8.2 / 8.2), p50 ~150 ms. Whisper small.en is rejected (less accurate, ~5x slower).
+`LiveVoice` now loads an optional whole-turn model from `voice/asr-en-final` (Parakeet TDT 0.6B v2 int8, `nemo_transducer`)
+when the streaming model is in place and over 1.5 GB is available: the streaming NeMo model still runs on every frame and
+decides the end of the turn (turn-taking unchanged); at the end, the turn's audio (pre-roll included; a continued turn's
+audio since its stream opened) is transcribed by Parakeet instead of reading the stream. Not installed by the app: no
+model delivery or manifest change. Replay of the whole dev40 processed capture (324 s, real time, `micTranscripts -e
+replay dev40`), streaming only vs with Parakeet:
+
+| | Turns | Missed | Split | Stray | Joint WER | ASR after end of turn p50 / p95 |
+|---|---|---|---|---|---|---|
+| NeMo 480 ms only (current Live) | 39 | 1 | 0 | 0 | 21.0% (54/257) | ~30 / 65 ms |
+| + Parakeet whole turn | 39 | 1 | 0 | 0 | **6.2% (16/257)** | 224 / 315 ms |
+
+Turn assignment was checked by hand: all 39 turns are one sentence each in order (sentence 11 "Hmm let me think about it"
+came as a turn and its continuation, joined by Live). The missed turn is sentence 5, "Okay": it is in the capture
+(~-39 dBFS, about 10 dB under the rest; both Parakeet and Whisper small.en read the 1.8 s slice as "Okay.") but Silero
+gives it at most 0.17 (threshold .5), and lifting the gain 6-18 dB before Silero does not change that (0.05-0.18). An
+open endpointing defect of Silero on a soft short word, not of recognition; not fixed. Remaining Parakeet errors:
+"could you" -> "could we", "No" -> "Know", "draining" -> "training", "a joke about computers" -> "a joke about
+Competer", "a flat tire" -> "the flat of tire", "reminder for my dentist appointment" -> "reminder from a dentist
+apartment", "how do you" -> "how do we", "What's a good" -> "What's good", a stutter ("my n neighbour"), an added "after".
+Emulator latency is x86, not the phone's: Parakeet adds ~200 ms to the end of each turn here (phone per-clip decode was
+230-290 ms p50); the phone figure, RAM and the response-time budget need measuring there. The 6.2% is a development-set
+figure (the set the model was chosen on). Held-out set for the acoustic validation: `tools/mic_heldout_en.tsv` (40 new
+sentences, 238 words, none from dev40 or mic_prompts_en), run with `mic_accuracy.py --spoken tools/mic_heldout_en.tsv
+<label> 40 --offline` after copying Parakeet to `files/voice/asr-en-final`. `mic_accuracy.py` now normalizes spelling only
+(digits, contractions, British spellings), identically for reference and recognizer. Evidence: `bench/emu/`,
+`replay_score.py`, `dev40-segments.json`, `set-okay/`. Evidence: `mic-spoken30b{.json,-raw.json,.pcm,.log}`. No joint-deletion, duplicate or latency figures are claimed from owner-spoken
 runs yet. Raw evidence: `mic-spoken-smoke5*.{json,pcm}`, `mic-spoken30*.{json,pcm}`, `capture-ab-*.wav`, `capture_ab.py`.
 
 **Thermal note:** the 85 C reading at the start of run E was the HAL `CPU` sensor (type 0; GPU/NPU/TPU/SOC report the

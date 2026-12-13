@@ -227,6 +227,7 @@ class LiveEchoTest {
      * and the captured audio as `files/live-mic-<label>.pcm` (16 kHz mono s16le; `capturedAt` = wall clock of its first
      * sample). `-e replay <label>` feeds that recording to the same listening path in real time instead of the
      * microphone, with turn times on the recording's clock: a miss is then either not in the capture, or a pipeline drop.
+     * `-e final <asr-models folder>` picks the whole-turn model (default: the installed `voice/asr-en-final`, if any).
      */
     @Test fun micTranscripts() {
         val target = InstrumentationRegistry.getInstrumentation().targetContext
@@ -256,7 +257,7 @@ class LiveEchoTest {
                     turns.put(org.json.JSONObject().put("at", clock()).put("text", text).put("continued", true))
                 }
                 answered()
-            })
+            }, turnModel = args.getString("final")?.let { java.io.File(target.filesDir, "asr-models/$it") })
             if (replay != null) {
                 val source = java.io.File(target.filesDir, "live-mic-$replay.pcm").readBytes()
                 capturedAt = org.json.JSONObject(java.io.File(target.filesDir, "live-mic-$replay.json").readText()).getLong("capturedAt")

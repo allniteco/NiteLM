@@ -43,7 +43,7 @@ internal class BenchIdentity {
 /** The model files LiveVoice loads for a language (it picks them itself): every model and token file in its folders. */
 internal fun recordVoiceFiles(identity: BenchIdentity, filesDir: File, bangla: Boolean) {
     val lang = if (bangla) "bn" else "en"
-    listOf("vad", "asr-$lang-stream", "asr-$lang", "tts-$lang").map { File(filesDir, "voice/$it") }.filter { it.isDirectory }
+    listOf("vad", "asr-$lang-stream", "asr-$lang-final", "asr-$lang", "tts-$lang").map { File(filesDir, "voice/$it") }.filter { it.isDirectory }
         .flatMap { it.listFiles().orEmpty().toList() }.filter { it.extension in setOf("onnx", "txt", "json", "wav") }
         .forEach { identity.use(it.path) }
 }
