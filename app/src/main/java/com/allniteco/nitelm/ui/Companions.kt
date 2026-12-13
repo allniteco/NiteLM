@@ -187,6 +187,9 @@ private fun DrawScope.botBody(base: Color, stretch: Float, alpha: Float = 1f): P
     drawPath(path, Brush.radialGradient(listOf(Color.White.copy(alpha = .7f * alpha), Color.White.copy(alpha = 0f)), Offset(38f, 31f), 20f))
     drawPath(path, Brush.radialGradient(listOf(Color.White.copy(alpha = .9f * alpha), Color.White.copy(alpha = 0f)), Offset(36f, 30f), 5f))
     drawPath(path, Brush.radialGradient(listOf(base.lift(.5f).copy(alpha = .45f * alpha), Color.Transparent), Offset(50f, 92f), 26f))
+    // A rim of light along the upper-left edge, where the key light grazes the soft material.
+    drawPath(path, Brush.linearGradient(listOf(Color.White.copy(alpha = .5f * alpha), Color.White.copy(alpha = 0f)), Offset(22f, 22f), Offset(52f, 58f)),
+        style = Stroke(1.4f))
     return path
 }
 
@@ -206,7 +209,7 @@ private fun DrawScope.face(p: CompanionPose, style: Eyes, color: Color = Ink, cx
     // How shut the eyes are (1 = arcs), and the arcs' bend: + a happy ∩, - a resting ∪.
     val closed = max(p.sleep, if (resting == Eyes.Happy || resting == Eyes.Content) 1f - p.think else 0f)
     val bend = if (p.sleep > .5f || resting == Eyes.Content) -2.6f else 3.4f
-    val w = 6.4f
+    val w = 7f
     for (side in listOf(-1f, 1f)) {
         val x = cx + side * gap + dx
         val wink = resting == Eyes.Wink && side > 0 && p.sleep < .5f && p.think < .5f
@@ -216,9 +219,14 @@ private fun DrawScope.face(p: CompanionPose, style: Eyes, color: Color = Ink, cx
         val y = cy + dy + bounce
         val shown = ((open - .1f) / .25f).coerceIn(0f, 1f)
         if (shown > 0f) {
-            val h = lerpF(max(w * .5f, 12f * open), w, p.think)
-            drawRoundRect(color.copy(alpha = color.alpha * shown), Offset(x - w / 2f, y - h / 2f), Size(w, h), CornerRadius(w / 2f))
-            if (h > 7f) drawCircle(Color.White.copy(alpha = .75f * shown), 1.05f, Offset(x - 1.1f, y - h / 2f + 2.4f))
+            val h = lerpF(max(w * .5f, 13f * open), w, p.think)
+            // A glossy eye: a faint glow at the bottom of the iris, a bright catchlight up top and a small one below.
+            drawRoundRect(Brush.verticalGradient(listOf(color, color, color.lift(.22f)), y - h / 2f, y + h / 2f),
+                Offset(x - w / 2f, y - h / 2f), Size(w, h), CornerRadius(w / 2f), alpha = color.alpha * shown)
+            if (h > 7f) {
+                drawCircle(Color.White.copy(alpha = .9f * shown), 1.45f, Offset(x - 1.15f, y - h / 2f + 2.9f))
+                drawCircle(Color.White.copy(alpha = .45f * shown), .7f, Offset(x + 1.3f, y + h / 2f - 2.6f))
+            }
         }
         if (shown < 1f) {
             val k = 1f - shown

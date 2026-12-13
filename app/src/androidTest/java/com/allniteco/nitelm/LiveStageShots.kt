@@ -15,7 +15,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
@@ -30,6 +29,7 @@ import com.allniteco.nitelm.ui.LiveCompanion
 import com.allniteco.nitelm.ui.LiveMood
 import com.allniteco.nitelm.ui.LiveMotion
 import com.allniteco.nitelm.ui.LiveSmoke
+import com.allniteco.nitelm.ui.stageColor
 import com.allniteco.nitelm.ui.NiteTheme
 import com.allniteco.nitelm.ui.VoiceCompanion
 import org.junit.Test
@@ -56,28 +56,34 @@ class LiveStageShots {
     @Test fun everyStateInBothThemes() {
         val theme = mutableStateOf(ThemeChoice.Dark)
         val mood = mutableStateOf(LiveMood.Listening)
+        val label = mutableStateOf("")
         val motion = LiveMotion()
         show {
             NiteTheme(Preferences(theme = theme.value)) {
                 val dark = theme.value == ThemeChoice.Dark
-                Box(Modifier.fillMaxSize().background(if (dark) Color(0xFF05060B) else MaterialTheme.colorScheme.background)) {
+                Box(Modifier.fillMaxSize().background(stageColor(VoiceCompanion.Echo, dark, MaterialTheme.colorScheme.background))) {
                     LiveSmoke(Modifier.fillMaxSize(), VoiceCompanion.Echo, motion, dark, simple = false)
                     Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                         LiveCompanion(Modifier.size(160.dp), VoiceCompanion.Echo, motion)
-                        Text(mood.value.name + " (injected level)", Modifier.padding(top = 20.dp),
+                        Text(label.value, Modifier.padding(top = 20.dp),
                             style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onBackground)
                     }
                 }
             }
         }
-        val levels = mapOf(LiveMood.Listening to .05f, LiveMood.Hearing to .6f, LiveMood.Thinking to 0f,
-            LiveMood.Speaking to .7f, LiveMood.Held to 0f)
-        for (t in listOf(ThemeChoice.Dark, ThemeChoice.Light)) for ((m, level) in levels) {
-            instrumentation.runOnMainSync { theme.value = t; mood.value = m }
-            instrumentation.runOnMainSync { repeat(90) { motion.step(1 / 60f, level, m) } }
+        // Injected level and pitch (Hz, 0 = unvoiced) per state: the emulator has no live speech.
+        val levels = mapOf(LiveMood.Listening to (.05f to 0f), LiveMood.Hearing to (.6f to 180f), LiveMood.Thinking to (0f to 0f),
+            LiveMood.Speaking to (.7f to 150f), LiveMood.Held to (0f to 0f))
+        fun shoot(t: ThemeChoice, m: LiveMood, level: Float, hz: Float, name: String) {
+            instrumentation.runOnMainSync { theme.value = t; mood.value = m; label.value = "${m.name} (injected" + (if (hz > 0f) ", ${hz.toInt()} Hz)" else ")") }
+            instrumentation.runOnMainSync { repeat(90) { motion.step(1 / 60f, level, m, hz) } }
             settle()
-            save("live-${t.name.lowercase()}-${m.name.lowercase()}")
+            save(name)
         }
+        for (t in listOf(ThemeChoice.Dark, ThemeChoice.Light)) for ((m, v) in levels) shoot(t, m, v.first, v.second, "live-${t.name.lowercase()}-${m.name.lowercase()}")
+        // The same speech level at a low and a high pitch: the smoke should differ only by pitch.
+        shoot(ThemeChoice.Dark, LiveMood.Speaking, .6f, 90f, "pitch-low")
+        shoot(ThemeChoice.Dark, LiveMood.Speaking, .6f, 340f, "pitch-high")
     }
 
     @Test fun allThirtyCompanions() {
