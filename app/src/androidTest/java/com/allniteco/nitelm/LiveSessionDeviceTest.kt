@@ -488,7 +488,7 @@ class LiveSessionDeviceTest {
                 val way = WAYS[args.getString("way")?.toInt() ?: (cycle % WAYS.size)]
                 val row = JSONObject().put("cycle", cycle).put("way", way)
                 tap("Start NiteLM Live")
-                if (way != "ended while loading") { shows("Listening"); recording(way) }
+                if (way != "ended while loading") { shows("Listening"); recording(way); assertEquals("the chat behind Live can be reached", null, node("New conversation")) }
                 when (way) {
                     "ended" -> { tap("End"); row.put("recorderOffMs", off(way)) }
                     "ended while loading" -> { SystemClock.sleep(300L * (cycle / WAYS.size)); tap("End"); row.put("recorderOffMs", off(way)) }
@@ -512,7 +512,7 @@ class LiveSessionDeviceTest {
                         shows("Listening"); recording("resumed")
                         tap("End"); off(way)
                     }
-                    "language switched" -> { tap("English"); off(way); tap("বাংলা"); shows("Listening"); tap("End"); row.put("recorderOffMs", off(way)) }
+                    "paused and resumed" -> { tap("Pause"); shows("Paused"); tap("Resume"); shows("Listening"); tap("End"); row.put("recorderOffMs", off(way)) }
                 }
                 assertTrue("$way: threads left ${liveThreads()}", waitFor(60_000) { liveThreads().isEmpty() })
                 shows("Start NiteLM Live")
@@ -531,6 +531,6 @@ class LiveSessionDeviceTest {
         const val LONG = "Mount Everest, on the border of Nepal and China, is the tallest mountain on Earth, rising high above the clouds."
         val PHASES = listOf("open and close", "closed at once", "while loading", "during recognition", "during generation", "during synthesis",
             "during playback", "reopened at once", "interrupted", "talked over")
-        val WAYS = listOf("ended", "ended while loading", "back", "home", "other app takes the audio", "language switched")
+        val WAYS = listOf("ended", "ended while loading", "back", "home", "other app takes the audio", "paused and resumed")
     }
 }

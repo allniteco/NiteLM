@@ -23,8 +23,8 @@ data class UiState(val ready: Boolean = false, val conversations: List<Conversat
     val streamingId: String? = null, val saveFailed: Boolean = false,
     /** The model last activated by the person; it is loaded again by itself whenever none is loaded. */
     val rememberedModel: String? = null, val thinking: Boolean = true,
-    /** The Live voice companion, by name: cosmetic only. */
-    val companion: String = "Echo") {
+    /** NiteLM's colour, by name (see `Tint`); null until one is chosen. */
+    val tint: String? = null) {
     val active get() = conversations.firstOrNull { it.id == activeId }
     /** A message can be sent now: the remembered model is loaded first if it is not already. */
     val canSend get() = ready && !storageError && !generating &&
@@ -71,7 +71,7 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
     init {
         mutable.update { it.copy(rememberedModel = runtimePrefs.getString(LAST_MODEL, null),
             thinking = runtimePrefs.getBoolean(THINKING, true),
-            companion = runtimePrefs.getString(COMPANION, null) ?: "Echo") }
+            tint = runtimePrefs.getString(TINT, null)) }
         app.registerComponentCallbacks(memoryListener)
         if (Build.VERSION.SDK_INT >= 29 && thermalListener != null)
             power.addThermalStatusListener(mainExecutor, thermalListener)
@@ -238,10 +238,10 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         mutable.update { it.copy(thinking = on) }
     }
 
-    /** The Live voice companion, by name; kept with the runtime settings, outside the saved preferences. */
-    fun setCompanion(name: String) {
-        runtimePrefs.edit().putString(COMPANION, name).apply()
-        mutable.update { it.copy(companion = name) }
+    /** NiteLM's colour, by name; kept with the runtime settings, outside the saved preferences. */
+    fun setTint(name: String) {
+        runtimePrefs.edit().putString(TINT, name).apply()
+        mutable.update { it.copy(tint = name) }
     }
 
     fun unload() = modelOperation(RuntimeState.Unloading) {
@@ -629,7 +629,7 @@ private const val MAX_AUTO_ROUNDS = 12
 private const val LIVE_OUTPUT_TOKENS = 160
 private const val LAST_MODEL = "lastModel"
 private const val THINKING = "thinking"
-private const val COMPANION = "voiceCompanion"
+private const val TINT = "tint"
 
 /** Reviewed text that may be shown while the answer is still being written. */
 private class Shown(val thought: String, val answer: String, val answering: Boolean)

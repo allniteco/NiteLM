@@ -21,16 +21,13 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.graphics.Brush
@@ -429,12 +426,11 @@ private data class SettingsLink(
 @Composable
 private fun SettingsIndex(s: UiState, vm: NiteViewModel, go: (Destination) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
-    val groups = remember(s.preferences.theme, s.companion) {
+    val groups = remember(s.preferences.theme, s.tint) {
         listOf(
             "Your NiteLM" to listOf(
                 SettingsLink("Personalization", "Local profile and response preferences", NiteIcons.PersonOutline, Destination.Personalization),
-                SettingsLink("Appearance", s.preferences.theme.name, NiteIcons.Palette, Destination.Appearance),
-                SettingsLink("Voice Companion", s.companion, NiteIcons.Voice, Destination.Companion),
+                SettingsLink("Appearance", "${s.preferences.theme.name} · ${Tint.named(s.tint).name} colour", NiteIcons.Palette, Destination.Appearance),
                 SettingsLink("Language & accessibility", "Display and text preferences", NiteIcons.Language, Destination.Accessibility),
             ),
             "On-device intelligence" to listOf(
@@ -444,7 +440,7 @@ private fun SettingsIndex(s: UiState, vm: NiteViewModel, go: (Destination) -> Un
             "Data & support" to listOf(
                 SettingsLink("Privacy Center", "Control your data", NiteIcons.Shield, Destination.Privacy),
                 SettingsLink("Storage management", "Local data and capacity", NiteIcons.Storage, Destination.Storage),
-                SettingsLink("About NiteLM", "Version and dependencies", NiteIcons.Info, Destination.About),
+                SettingsLink("About NiteLM", "Version, credits and dependencies", NiteIcons.Info, Destination.About),
             ),
         )
     }
@@ -549,13 +545,14 @@ private fun SettingsSearchBar(query: String, onQuery: (String) -> Unit, modifier
                     )
                 }
             }
+            Section("Colour")
+            TintPicker(s, vm)
             Section("Motion")
             Panel(tiles = true) {
                 RowItem("Reduced motion", "Disable optional animation", NiteIcons.MotionPhotosOff,
                     trailing = { Switch(s.preferences.reducedMotion, { value -> vm.preferences { it.copy(reducedMotion = value) } }) })
             }
         }
-        Destination.Companion -> CompanionSettings(s, vm)
         Destination.Accessibility->{Heading("Language & Accessibility","Readable, comfortable interaction.");RowItem("Language","English",NiteIcons.Language);SettingSlider("Text size",s.preferences.textScale,.85f..1.4f,10,"${(s.preferences.textScale*100).toInt()}%"){v->vm.preferences{it.copy(textScale=v)}};RowItem("Reduced motion","Saved accessibility preference",NiteIcons.MotionPhotosOff,trailing={Switch(s.preferences.reducedMotion,{v->vm.preferences{it.copy(reducedMotion=v)}})});Note("Android system font scaling is respected. Icon actions have accessibility labels.")}
         Destination.Privacy -> {
             var policy by rememberSaveable { mutableStateOf(false) }
@@ -586,7 +583,27 @@ private fun SettingsSearchBar(query: String, onQuery: (String) -> Unit, modifier
             LinkRow("Manage local data", "Review and delete saved conversations", NiteIcons.Storage) { go(Destination.Storage) }
         }
         Destination.Storage->{val d=remember{device(ctx)};Heading("Storage Management","Manage local conversation data.");Panel{Text(gb(d.freeDisk),style=MaterialTheme.typography.headlineLarge);Note("Free of ${gb(d.totalDisk)} device filesystem capacity")};RowItem("Conversations","${s.conversations.size} saved conversations",NiteIcons.ChatBubbleOutline);LinkRow("Installed models","${s.models.size} · ${gb(s.models.sumOf { it.size })}",NiteIcons.Layers){go(Destination.Installed)};if(s.storageError){Note("Saved conversations are unreadable. The original file was preserved.");TextButton(vm::retryRead){Text("Reload saved data")}};if(s.saveFailed){Note("Changes have not been saved. Free some storage and retry.");TextButton(vm::retrySave){Text("Retry save")}};OutlinedButton(onClick={clear=true},enabled=!s.generating && s.conversations.isNotEmpty()){Text("Delete all conversations")};Note("Deletion removes local records; this is not secure physical erasure.")}
-        Destination.About->{Heading("NiteLM","by AllNite Co.");Mark(92.dp);Text("Version " + com.allniteco.nitelm.BuildConfig.VERSION_NAME,style=MaterialTheme.typography.titleLarge);Note("Local CPU inference with llama.cpp and independently published model weights. No bundled models, analytics or advertisements.");Section("Dependencies");listOf("AndroidX / Jetpack Compose","Kotlin and Kotlin coroutines","Material 3").forEach{RowItem(it,icon=NiteIcons.Description)};}
+        Destination.About -> {
+            Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Mark(92.dp)
+                Text("NiteLM", Modifier.padding(top = 10.dp).semantics { heading() }, style = MaterialTheme.typography.headlineLarge)
+                Text("Version ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Panel(tiles = true) {
+                RowItem("AllNite Co.", "The company behind NiteLM", NiteIcons.Storefront)
+                HorizontalDivider()
+                RowItem("MD. Mehedi Hasan", "Built NiteLM. A developer for fun.", NiteIcons.PersonOutline)
+            }
+            Note("Chats run on your phone with llama.cpp and independently published model weights. No analytics or advertisements.")
+            Section("Dependencies")
+            Panel(tiles = true) {
+                listOf("AndroidX / Jetpack Compose", "Kotlin and Kotlin coroutines", "Material 3").forEachIndexed { index, name ->
+                    if (index != 0) HorizontalDivider()
+                    RowItem(name, icon = NiteIcons.Description)
+                }
+            }
+        }
         else->Unit
     }}
     if(clear)AlertDialog(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp, onDismissRequest={clear=false},title={Text("Delete all conversations?")},text={Text("All saved conversation records will be removed from this application.")},confirmButton={TextButton({vm.clear();clear=false}){Text("Delete all")}},dismissButton={TextButton({clear=false}){Text("Cancel")}})
@@ -606,81 +623,34 @@ private fun thermalLabel(context: Context): String {
     }
 }
 
-/** Settings → Voice Companion: the chosen one large and moving, then every companion by group, chosen with one tap. */
+/** Settings → Appearance → Colour: a moving preview of Live in the chosen colour, and one swatch per colour. */
 @Composable
-private fun ColumnScope.CompanionSettings(s: UiState, vm: NiteViewModel) {
-    val selected = VoiceCompanion.named(s.companion)
-    val reduced = LocalReducedMotion.current
+private fun TintPicker(s: UiState, vm: NiteViewModel) {
+    val selected = Tint.named(s.tint)
     val motion = remember { LiveMotion() }
-    LaunchedEffect(reduced) {
-        if (reduced) { motion.still(LiveMood.Listening); return@LaunchedEffect }
-        var last = 0L
-        while (true) withFrameNanos { now ->
-            motion.step(if (last == 0L) 0f else (now - last) / 1e9f, 0f, LiveMood.Listening); last = now
+    RunSmoke(motion, { LiveMood.Listening }, Unit, LocalReducedMotion.current) { 0f to 0f }
+    Panel(tiles = true) {
+        Smoke(Modifier.fillMaxWidth().height(132.dp), selected, motion, closeUp = true)
+        Row(Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 6.dp, vertical = 12.dp)) {
+            Tint.entries.forEach { tint -> Swatch(tint, tint == selected) { vm.setTint(tint.name) } }
         }
     }
-    Note("Your companion in NiteLM Live. It changes only the look, never the answers or the voice.")
-    // The hero sits in a soft pool of the companion's own colour, which glides to the next colour on selection.
-    val wash by androidx.compose.animation.animateColorAsState(selected.tint,
-        if (reduced) androidx.compose.animation.core.snap() else androidx.compose.animation.core.tween(420), label = "wash")
-    val dark = LocalDarkAppearance.current
-    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(chromeSurface()).drawBehind {
-        drawRect(Brush.radialGradient(listOf(wash.copy(alpha = if (dark) .42f else .32f), wash.copy(alpha = 0f)),
-            androidx.compose.ui.geometry.Offset(size.width / 2f, size.height * .42f), size.maxDimension * .62f))
-    }.padding(vertical = 24.dp)) {
-        // Choosing another companion swaps the hero: the old one sinks away and the new one springs up in its place.
-        androidx.compose.animation.AnimatedContent(selected, Modifier.fillMaxWidth(), transitionSpec = {
-            if (reduced) androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(150)) togetherWith
-                androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(150))
-            else (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220)) +
-                androidx.compose.animation.scaleIn(androidx.compose.animation.core.spring(.62f, androidx.compose.animation.core.Spring.StiffnessMediumLow), .6f)) togetherWith
-                (androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(140)) +
-                    androidx.compose.animation.scaleOut(androidx.compose.animation.core.tween(160), .85f))
-        }, label = "hero") { shown ->
-            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                LiveCompanion(Modifier.size(140.dp).clearAndSetSemantics { }, shown, motion)
-                Text(shown.name, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleLarge)
-                Text(shown.role, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    }
-    Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        CompanionGroup.entries.forEach { group ->
-            Section(group.title)
-            Note(group.blurb)
-            VoiceCompanion.entries.filter { it.group == group }.chunked(3).forEach { row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    row.forEach { companion -> CompanionTile(companion, companion == selected) { vm.setCompanion(companion.name) } }
-                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
-                }
-            }
-        }
-    }
+    Note("Colours NiteLM Live, buttons and switches.")
 }
 
 @Composable
-private fun RowScope.CompanionTile(companion: VoiceCompanion, on: Boolean, onSelect: () -> Unit) {
-    val ink = MaterialTheme.colorScheme.onSurface
+private fun RowScope.Swatch(tint: Tint, on: Boolean, onSelect: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
     val press = remember { MutableInteractionSource() }
     val pressed by press.collectIsPressedAsState()
     val scale by androidx.compose.animation.core.animateFloatAsState(if (pressed) .93f else 1f,
-        androidx.compose.animation.core.spring(.55f, androidx.compose.animation.core.Spring.StiffnessMedium), label = "tile press")
-    Box(Modifier.weight(1f).graphicsLayer { scaleX = scale; scaleY = scale }.clip(RoundedCornerShape(20.dp))
-        .background(if (on) selectedChrome() else chromeSurface())
-        .then(if (on) Modifier.border(2.dp, if (LocalDarkAppearance.current) companion.tint.copy(alpha = .9f)
-            else androidx.compose.ui.graphics.lerp(companion.tint, Color.Black, .15f), RoundedCornerShape(20.dp)) else Modifier)
-        .selectable(on, interactionSource = press, indication = null, role = Role.RadioButton, onClick = onSelect)
-        .semantics(mergeDescendants = true) { contentDescription = "${companion.name}, ${companion.role}" }) {
-        Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            // Still tiles are cached layers; the hero above is the one that moves.
-            CompanionView(companion, Modifier.size(68.dp))
-            Text(companion.name, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.labelLarge, color = ink)
-        }
-        androidx.compose.animation.AnimatedVisibility(on, Modifier.align(Alignment.TopEnd),
-            enter = androidx.compose.animation.scaleIn(androidx.compose.animation.core.spring(.5f, androidx.compose.animation.core.Spring.StiffnessMedium)) +
-                androidx.compose.animation.fadeIn(),
-            exit = androidx.compose.animation.scaleOut() + androidx.compose.animation.fadeOut()) {
-            Icon(NiteIcons.CheckCircle, null, Modifier.padding(8.dp).size(18.dp), tint = ink)
-        }
+        androidx.compose.animation.core.spring(.7f, androidx.compose.animation.core.Spring.StiffnessMedium), label = "swatch press")
+    Column(Modifier.weight(1f).heightIn(min = 48.dp).graphicsLayer { scaleX = scale; scaleY = scale }
+        .selectable(on, interactionSource = press, indication = null, role = Role.RadioButton, onClick = onSelect),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.size(44.dp).border(2.dp, if (on) colors.onSurface else Color.Transparent, CircleShape).padding(5.dp)
+            .clip(CircleShape).background(tint.glow))
+        Text(tint.name, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.labelMedium, maxLines = 1,
+            color = if (on) colors.onSurface else colors.onSurfaceVariant)
     }
 }

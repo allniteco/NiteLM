@@ -464,6 +464,14 @@ listening (OnePlus refuses `appops`/`pm grant` to ADB; the owner skipped the che
 `NavigationTest` `floatingDestinationsRetainTheDraftAndHomeBackStack`, `setupOpensModelStore`,
 `opensSettingsAndAppearance`, `opensModeSelector`.
 
+## Live screen redesign (2026-12-25)
+
+Voice companions and the language switch are gone; Live is English only. The stage is one bank of smoke that follows the
+voice's level and pitch, in the colour chosen in Settings. On the CPH2719: GPU 6 ms per frame (P99 7 ms), frame P50 13 ms
+at a 60 fps cap, 228 frames, microphone muted. `screenLifecycle` 6/6, now with pause and resume in place of the language
+switch, and a check that the chat behind Live cannot be reached. Pitch response was checked with injected levels only.
+Not checked: large text, animations turned off, phones older than Android 13 (their version was only drawn on this phone).
+
 ## Hypotheses to test (from research, unverified)
 
 - A6: the platform echo canceller likely has no proper reference in MODE_NORMAL with USAGE_ASSISTANT; candidate fix is
