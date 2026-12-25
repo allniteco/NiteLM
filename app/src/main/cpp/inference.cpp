@@ -1,12 +1,16 @@
 #include <jni.h>
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
 #include "llama.h"
 #include "chat.h"
+#include "ggml-backend.h"
+#include <android/log.h>
+#include <dlfcn.h>
 
 namespace {
 struct Session {
@@ -16,11 +20,47 @@ struct Session {
     std::unique_ptr<llama_context, decltype(&llama_free)> context{nullptr, llama_free};
     std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)> sampler{nullptr, llama_sampler_free};
     int context_capacity = 0;
+    /** The tokens in the context's memory, in order: a new prompt that starts the same way is only read from where it differs. */
+    std::vector<llama_token> past;
+    /**
+     * Recurrent state saved after the first [checkpoint_tokens] of [past]. Hybrid models (Qwen3.5) cannot rewind their
+     * recurrent layers, so a new turn resumes from here: the end of the history before the latest request.
+     */
+    std::vector<uint8_t> checkpoint;
+    size_t checkpoint_tokens = 0;
     llama_token pending_token = LLAMA_TOKEN_NULL;
     int remaining = 0;
     int output_limit = 0;
+    /** Tests only: each generated token with its top logit and its lead over the runner-up, since the last prompt. */
+    bool trace = false;
+    std::vector<float> traced;
+    /** Tests only: extra positions where prompt reading starts a new batch, to reproduce another run's batches. */
+    std::vector<size_t> splits;
 };
 Session & session(jlong id) { return *reinterpret_cast<Session *>(id); }
+void forget(Session & s) {
+    s.past.clear();
+    s.checkpoint.clear();
+    s.checkpoint_tokens = 0;
+}
+size_t shared_prefix(const std::vector<llama_token> & a, const std::vector<llama_token> & b) {
+    size_t n = 0;
+    while (n < a.size() && n < b.size() && a[n] == b[n]) ++n;
+    return n;
+}
+/** How many of [tokens] are already in memory: the memory is cut back to them, or cleared when that is impossible. */
+size_t reuse_memory(Session & s, const std::vector<llama_token> & tokens) {
+    auto memory = llama_get_memory(s.context.get());
+    // At least the last token is read again: its logits start the answer.
+    const size_t shared = std::min(shared_prefix(s.past, tokens), tokens.size() - 1);
+    if (shared > 0 && llama_memory_seq_rm(memory, 0, shared, -1)) return shared;
+    if (s.checkpoint_tokens > 0 && s.checkpoint_tokens <= shared &&
+        llama_state_seq_set_data_ext(s.context.get(), s.checkpoint.data(), s.checkpoint.size(), 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY) &&
+        llama_memory_seq_rm(memory, 0, s.checkpoint_tokens, -1)) return s.checkpoint_tokens;
+    llama_memory_clear(memory, true);
+    forget(s);
+    return 0;
+}
 void fail(JNIEnv * env, const char * message) {
     if (env->ExceptionCheck()) return;
     jclass type = env->FindClass("java/io/IOException");
@@ -35,6 +75,31 @@ jbyteArray output(JNIEnv * env, const std::string & value) {
     auto array = env->NewByteArray(value.size());
     if (array && !value.empty()) env->SetByteArrayRegion(array, 0, value.size(), reinterpret_cast<const jbyte *>(value.data()));
     return array;
+}
+/**
+ * Loads the fastest build of the CPU maths this phone can run. The builds are packed in the APK (not unpacked to a
+ * folder ggml could scan), so each is opened by name and asked for its score: 0 means the CPU lacks its instructions.
+ */
+bool load_cpu_backend() {
+#ifdef GGML_BACKEND_DL
+    // The arm64 Android variants of the pinned llama.cpp (ggml/src/CMakeLists.txt): update with the pin.
+    static const char * const variants[] = {"android_armv9.2_2", "android_armv9.2_1", "android_armv9.0_1",
+        "android_armv8.6_1", "android_armv8.2_2", "android_armv8.2_1", "android_armv8.0_1"};
+    std::string best;
+    int best_score = 0;
+    for (const auto * variant : variants) {
+        const auto name = std::string("libggml-cpu-") + variant + ".so";
+        void * handle = dlopen(name.c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (!handle) continue;
+        const auto score = reinterpret_cast<int (*)()>(dlsym(handle, "ggml_backend_score"));
+        const int value = score ? score() : 0;
+        if (value > best_score) { best_score = value; best = name; }
+        dlclose(handle);
+    }
+    if (best.empty() || !ggml_backend_load(best.c_str())) return false;
+    __android_log_print(ANDROID_LOG_INFO, "NiteNative", "CPU maths: %s", best.c_str());
+#endif
+    return true;
 }
 bool abort_decode(void * state) { return static_cast<Session *>(state)->cancelled.load(); }
 bool continue_load(float, void * state) { return !abort_decode(state); }
@@ -64,8 +129,12 @@ std::vector<llama_token> prompt_tokens(Session & s, common_chat_templates_inputs
 
 extern "C" JNIEXPORT jlong JNICALL JNI_METHOD(create)(JNIEnv * env, jobject) {
     try {
-        static const bool initialized = [] { llama_log_set([](ggml_log_level, const char *, void *) {}, nullptr); llama_backend_init(); return true; }();
-        (void) initialized;
+        static const bool initialized = [] {
+            llama_log_set([](ggml_log_level, const char *, void *) {}, nullptr);
+            llama_backend_init();
+            return load_cpu_backend();
+        }();
+        if (!initialized) { fail(env, "Could not initialize the CPU runtime"); return 0; }
         return reinterpret_cast<jlong>(new Session());
     } catch (...) { fail(env, "Could not initialize the CPU runtime"); return 0; }
 }
@@ -101,6 +170,7 @@ extern "C" JNIEXPORT void JNICALL JNI_METHOD(end)(JNIEnv *, jobject, jlong id, j
     if (!keep_context) {
         s.context.reset();
         s.context_capacity = 0;
+        forget(s);
     }
 }
 
@@ -124,29 +194,46 @@ extern "C" JNIEXPORT jint JNICALL JNI_METHOD(prepare)(JNIEnv * env, jobject, jlo
             auto value = bytes(env, array);
             env->DeleteLocalRef(array);
             input.messages.emplace_back();
-            input.messages.back().role = value.at(0) == 'u' ? "user" : "assistant";
+            input.messages.back().role = value.at(0) == 'u' ? "user" : value.at(0) == 's' ? "system" : "assistant";
             input.messages.back().content = value.substr(1);
         }
 
         auto tokens = prompt_tokens(s, input);
+        // Too long: the oldest exchanges go first; the system message stays.
+        const auto fixed = input.messages.empty() || input.messages.front().role != "system" ? 0 : 1;
         while (tokens.size() + limit > static_cast<size_t>(context) && !s.cancelled) {
-            const auto next = std::find_if(input.messages.begin() + 1, input.messages.end(),
+            const auto oldest = input.messages.begin() + fixed;
+            if (oldest == input.messages.end()) break;
+            const auto next = std::find_if(oldest + 1, input.messages.end(),
                 [](const auto & message) { return message.role == "user"; });
             if (next == input.messages.end()) break;
-            input.messages.erase(input.messages.begin(), next);
+            input.messages.erase(oldest, next);
             tokens = prompt_tokens(s, input);
+        }
+        // The checkpoint goes where the latest request's text begins: the next turn starts the same way up to there
+        // (the request itself changes, as only the latest one carries the person's response preferences). Found by
+        // rendering the prompt with that text swapped for another and seeing where the two part.
+        size_t history = 0;
+        const auto latest = std::find_if(input.messages.rbegin(), input.messages.rend(),
+            [](const auto & message) { return message.role == "user"; });
+        if (latest != input.messages.rend() && latest + 1 != input.messages.rend()) {
+            auto probe = input;
+            probe.messages[std::distance(input.messages.begin(), latest.base()) - 1].content = "";
+            // Only an optimisation: a template that cannot render the probe simply gets no checkpoint.
+            try { history = shared_prefix(prompt_tokens(s, probe), tokens); } catch (...) { history = 0; }
         }
         if (s.cancelled) return 0;
         if (tokens.size() >= static_cast<size_t>(context)) {
             fail(env, "The latest prompt exceeds the context budget. Shorten it or reduce the output limit.");
             return 0;
         }
+        size_t reused = 0;
         if (s.context && s.context_capacity == context) {
-            auto memory = llama_get_memory(s.context.get());
-            if (memory) llama_memory_clear(memory, true);
+            reused = reuse_memory(s, tokens);
             llama_set_n_threads(s.context.get(), threads, threads);
         } else {
             s.context.reset();
+            forget(s);
             auto params = llama_context_default_params();
             params.n_ctx = context;
             params.n_batch = 128;
@@ -175,19 +262,64 @@ extern "C" JNIEXPORT jint JNICALL JNI_METHOD(prepare)(JNIEnv * env, jobject, jlo
             llama_sampler_chain_add(s.sampler.get(), llama_sampler_init_dist(static_cast<uint32_t>(seed)));
         }
         s.output_limit = std::min<int>(limit, context - static_cast<int>(tokens.size()));
+        s.traced.clear();
         s.remaining = s.output_limit;
         s.pending_token = LLAMA_TOKEN_NULL;
         const int total = tokens.size();
-        for (int offset = 0; offset < total; offset += 128) {
-            if (s.cancelled) return 0;
-            const auto batch = llama_batch_get_one(tokens.data() + offset, std::min(128, total - offset));
-            if (llama_decode(s.context.get(), batch) != 0) {
-                if (!s.cancelled) fail(env, "Model prompt evaluation failed");
-                return 0;
+        // Until the prompt is fully read the memory matches nothing reusable.
+        const auto checkpoint = std::move(s.checkpoint);
+        const auto checkpoint_tokens = s.checkpoint_tokens;
+        forget(s);
+        auto read = [&](size_t from, size_t to) {
+            for (size_t offset = from, end; offset < to; offset = end) {
+                if (s.cancelled) return false;
+                end = std::min<size_t>(offset + 128, to);
+                for (const auto split : s.splits) if (split > offset && split < end) end = split;
+                const auto batch = llama_batch_get_one(tokens.data() + offset, end - offset);
+                if (llama_decode(s.context.get(), batch) != 0) {
+                    if (!s.cancelled) fail(env, "Model prompt evaluation failed");
+                    return false;
+                }
             }
+            return true;
+        };
+        const size_t kept = reused;
+        std::vector<uint8_t> saved;
+        size_t saved_tokens = 0;
+        if (history > reused) {
+            if (!read(reused, history)) return 0;
+            saved.resize(llama_state_seq_get_size_ext(s.context.get(), 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY));
+            if (llama_state_seq_get_data_ext(s.context.get(), saved.data(), saved.size(), 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY) == saved.size())
+                saved_tokens = history;
+            else saved.clear();
+            reused = history;
+        } else if (checkpoint_tokens <= reused) {
+            saved = checkpoint;
+            saved_tokens = checkpoint_tokens;
         }
+        if (!read(reused, tokens.size())) return 0;
+        __android_log_print(ANDROID_LOG_INFO, "NiteNative", "prompt %d tokens, %zu reused, checkpoint at %zu (%zu KiB)",
+            total, kept, saved_tokens, saved.size() / 1024);
+        s.past = std::move(tokens);
+        s.checkpoint = std::move(saved);
+        s.checkpoint_tokens = saved_tokens;
         return total;
     } catch (...) { fail(env, "Could not format or evaluate the model prompt"); return 0; }
+}
+extern "C" JNIEXPORT void JNICALL JNI_METHOD(setTrace)(JNIEnv *, jobject, jlong id, jboolean on) { session(id).trace = on; }
+extern "C" JNIEXPORT jint JNICALL JNI_METHOD(checkpointTokens)(JNIEnv *, jobject, jlong id) {
+    return static_cast<jint>(session(id).checkpoint_tokens);
+}
+extern "C" JNIEXPORT void JNICALL JNI_METHOD(setSplits)(JNIEnv * env, jobject, jlong id, jintArray splits) {
+    std::vector<jint> values(env->GetArrayLength(splits));
+    env->GetIntArrayRegion(splits, 0, values.size(), values.data());
+    session(id).splits.assign(values.begin(), values.end());
+}
+extern "C" JNIEXPORT jfloatArray JNICALL JNI_METHOD(traced)(JNIEnv * env, jobject, jlong id) {
+    const auto & traced = session(id).traced;
+    auto array = env->NewFloatArray(traced.size());
+    if (array && !traced.empty()) env->SetFloatArrayRegion(array, 0, traced.size(), traced.data());
+    return array;
 }
 extern "C" JNIEXPORT jint JNICALL JNI_METHOD(outputLimit)(JNIEnv *, jobject, jlong id) {
     return session(id).output_limit;
@@ -196,13 +328,29 @@ extern "C" JNIEXPORT jbyteArray JNICALL JNI_METHOD(next)(JNIEnv * env, jobject, 
     auto & s = session(id);
     try {
         if (s.cancelled || s.remaining <= 0) return nullptr;
-        if (s.pending_token != LLAMA_TOKEN_NULL &&
-            llama_decode(s.context.get(), llama_batch_get_one(&s.pending_token, 1)) != 0) {
-            if (!s.cancelled) fail(env, "Model token evaluation failed");
-            return nullptr;
+        if (s.pending_token != LLAMA_TOKEN_NULL) {
+            if (llama_decode(s.context.get(), llama_batch_get_one(&s.pending_token, 1)) != 0) {
+                // A stop aborts this decode: what [past] and the checkpoint hold is still in memory, so the next
+                // prompt can reuse it (reuse_memory cuts away the aborted token). Only a real failure forgets it.
+                if (!s.cancelled) {
+                    forget(s);
+                    fail(env, "Model token evaluation failed");
+                }
+                return nullptr;
+            }
+            s.past.push_back(s.pending_token);
         }
         if (s.cancelled) return nullptr;
         auto token = llama_sampler_sample(s.sampler.get(), s.context.get(), -1);
+        if (s.trace) {
+            const auto * logits = llama_get_logits_ith(s.context.get(), -1);
+            const int n = llama_vocab_n_tokens(llama_model_get_vocab(s.model.get()));
+            float first = -INFINITY, second = -INFINITY;
+            for (int i = 0; i < n; ++i) {
+                if (logits[i] > first) { second = first; first = logits[i]; } else if (logits[i] > second) second = logits[i];
+            }
+            s.traced.insert(s.traced.end(), {static_cast<float>(token), first, first - second});
+        }
         const auto * vocab = llama_model_get_vocab(s.model.get());
         if (llama_vocab_is_eog(vocab, token)) return nullptr;
         std::string piece(64, '\0');

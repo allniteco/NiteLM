@@ -57,13 +57,14 @@ private val Dark = darkColorScheme(
 internal val LocalDarkAppearance = staticCompositionLocalOf { false }
 
 @Composable
-fun NiteTheme(p: Preferences, content: @Composable () -> Unit) {
-    val colors = when (p.theme) {
-        ThemeChoice.System -> if (isSystemInDarkTheme()) Dark else Light
-        ThemeChoice.Light -> Light
-        ThemeChoice.Dark -> Dark
+internal fun NiteTheme(p: Preferences, tint: Tint = Tint.Tide, content: @Composable () -> Unit) {
+    val dark = when (p.theme) {
+        ThemeChoice.System -> isSystemInDarkTheme()
+        ThemeChoice.Light -> false
+        ThemeChoice.Dark -> true
     }
-    val dark = colors != Light
+    // Surfaces and text stay neutral; the chosen colour marks what can be acted on.
+    val colors = remember(dark, tint) { if (dark) Dark.copy(primary = tint.dark) else Light.copy(primary = tint.light) }
     val view = LocalView.current
     val density = LocalDensity.current
     SideEffect {

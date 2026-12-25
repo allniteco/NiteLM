@@ -25,8 +25,9 @@ internal data class InferenceHardware(
         val output = minOf(requestedOutput, if (deviceBudget == 2048) 512 else 2048, context - promptReserve)
         val threadCap = if (powerSaver || warm || lowRamDevice) 2 else 4
         val threads = requestedThreads.coerceIn(1, minOf(threadCap, cores.coerceAtLeast(1)))
+        // A kept context holds roughly 50-200 MB between turns and saves re-reading the whole conversation each turn.
         val keepContext = !lowRamDevice && !powerSaver && !warm && totalBytes >= 6 * GIB &&
-            availableBytes >= 2 * GIB && context <= 4096
+            availableBytes >= GIB && context <= 4096
         return InferenceBudget(context, output, threads, keepContext)
     }
 

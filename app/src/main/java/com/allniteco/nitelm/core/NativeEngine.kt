@@ -33,6 +33,10 @@ internal object NativeBridge {
     external fun next(handle: Long): ByteArray?
     external fun end(handle: Long, keepContext: Boolean)
     external fun setThreads(handle: Long, threads: Int)
+    external fun setTrace(handle: Long, on: Boolean)
+    external fun traced(handle: Long): FloatArray
+    external fun setSplits(handle: Long, splits: IntArray)
+    external fun checkpointTokens(handle: Long): Int
 }
 
 class NativeEngine(context: Context) : IntelligenceEngine {
@@ -106,6 +110,17 @@ class NativeEngine(context: Context) : IntelligenceEngine {
 
     suspend fun unload() = withContext(Dispatchers.IO) { operations.withLock { destroy() } }
 
+    /** Tests only: record each generated token's id, top logit and lead over the runner-up (see [traced]). */
+    internal fun trace(on: Boolean) = synchronized(ownership) { if (handle != 0L) NativeBridge.setTrace(handle, on) }
+
+    /** Tests only: the latest answer's tokens as (id, top logit, lead) triples. */
+    internal fun traced(): FloatArray = synchronized(ownership) { if (handle != 0L) NativeBridge.traced(handle) else FloatArray(0) }
+
+    /** Tests only: prompt reading also starts a new batch at each of [splits], to reproduce another run's batches. */
+    internal fun checkpointTokens(): Int = synchronized(ownership) { if (handle != 0L) NativeBridge.checkpointTokens(handle) else 0 }
+
+    internal fun splits(vararg splits: Int) = synchronized(ownership) { if (handle != 0L) NativeBridge.setSplits(handle, splits) }
+
     suspend fun releaseContext() = withContext(Dispatchers.IO) {
         operations.withLock {
             val id = synchronized(ownership) { handle }
@@ -121,6 +136,13 @@ class NativeEngine(context: Context) : IntelligenceEngine {
     }
 
     override fun generate(request: GenerationRequest) = flow {
+        // "Who are you?" always gets NiteLM's own answer, whichever model is loaded.
+        if (!request.continuing) identityAnswer(request.prompt, request.model)?.let { answer ->
+            emit(GenerationEvent.Phase(RuntimeState.Generating))
+            emit(GenerationEvent.Delta(answer))
+            emit(GenerationEvent.Completed)
+            return@flow
+        }
         operations.withLock {
             val id = synchronized(ownership) { handle }
             if (id == 0L) throw IOException("Activate a model before sending a message")
@@ -155,7 +177,8 @@ class NativeEngine(context: Context) : IntelligenceEngine {
                         message.text.takeLast(budget.context * 3 / 2).let { if (it.firstOrNull()?.isLowSurrogate() == true) it.drop(1) else it }
                     } else message.text
                     (role + content).encodeToByteArray()
-                }.toTypedArray()
+                }.let { listOf("s${identityPrompt(request.model)}${request.style?.let { "\n\n$it" }.orEmpty()}".encodeToByteArray()) + it }
+                .toTypedArray()
             var keepContext = false
             try {
                 emit(GenerationEvent.Phase(RuntimeState.Evaluating))
@@ -212,14 +235,15 @@ class NativeEngine(context: Context) : IntelligenceEngine {
                 emit(GenerationEvent.Metrics(InferenceMetrics(promptTokens, tokens, evaluated - start, first,
                     SystemClock.elapsedRealtime() - start)))
                 restriction?.let { throw it }
+                // Kept after an interruption too (a spoken turn talked over): the next prompt reuses what was read.
+                keepContext = budget.keepContext && thermalStatus() < PowerManager.THERMAL_STATUS_MODERATE &&
+                    !power.isPowerSaveMode
                 if (!cancelled()) {
-                    keepContext = budget.keepContext && thermalStatus() < PowerManager.THERMAL_STATUS_MODERATE &&
-                        !power.isPowerSaveMode
                     if (tokens >= NativeBridge.outputLimit(id)) emit(GenerationEvent.OutputLimit)
                     emit(GenerationEvent.Completed)
                 }
             } finally {
-                NativeBridge.end(id, keepContext && !cancelled())
+                NativeBridge.end(id, keepContext)
             }
         }
     }.flowOn(Dispatchers.Default)

@@ -1,6 +1,7 @@
 package com.allniteco.nitelm.ui
 
 import android.Manifest
+import android.app.Activity
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
@@ -8,53 +9,84 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import android.view.HapticFeedbackConstants
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.graphics.graphicsLayer
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
-import com.allniteco.nitelm.BuildConfig
 import com.allniteco.nitelm.core.LiveState
 import com.allniteco.nitelm.core.LiveVoice
 import com.allniteco.nitelm.core.NiteViewModel
@@ -62,147 +94,259 @@ import com.allniteco.nitelm.core.UiState
 import com.allniteco.nitelm.core.nextUtterance
 
 /**
- * NiteLM Live: a spoken conversation with the bot, entirely on the device. It listens all the time, answers when you
+ * What one voice session heard and is answering. Every session gets its own, so whatever an older one still reports
+ * cannot reach the conversation of the next.
+ */
+@Stable
+private class LiveTurns {
+    var problem by mutableStateOf<String?>(null)
+    /** The answer being spoken, by message id, and how much of it has been handed to the voice. */
+    var answerId by mutableStateOf<String?>(null)
+    var awaitingAnswer by mutableStateOf(false)
+    var spoken by mutableIntStateOf(0)
+    var heard by mutableStateOf<String?>(null)
+    var pending by mutableStateOf<String?>(null)
+    /** [pending] continues the turn already sent, and takes its place. */
+    var replacing by mutableStateOf(false)
+}
+
+/** The voice speaks English only for now: LiveVoice's `bangla` stays false. */
+private const val ENGLISH = false
+
+/**
+ * NiteLM Live: a spoken conversation, entirely on the device. It listens all the time, answers when you
  * pause, and stops the moment you talk over it. Turns are saved in the current conversation like typed messages.
  * The microphone runs only while this screen is in front.
  */
 @Composable
 internal fun LiveScreen(state: UiState, vm: NiteViewModel, onClose: () -> Unit) {
     val context = LocalContext.current
-    val colors = MaterialTheme.colorScheme
-    var bangla by rememberSaveable { mutableStateOf(false) }
     var granted by remember {
         mutableStateOf(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
     LaunchedEffect(Unit) { if (!granted) permission.launch(Manifest.permission.RECORD_AUDIO) }
     BackHandler(onBack = onClose)
-    // Privacy: leaving the app ends the session, so the microphone is never open in the background.
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { onClose() }
-
-    val missing = remember(bangla) { LiveVoice.missing(context, bangla) }
-    var problem by remember { mutableStateOf<String?>(null) }
-    /** The answer being spoken, by message id, and how much of it has been handed to the voice. */
-    var answerId by remember { mutableStateOf<String?>(null) }
-    var awaitingAnswer by remember { mutableStateOf(false) }
-    var spoken by remember { mutableIntStateOf(0) }
-    var heard by remember { mutableStateOf<String?>(null) }
-    var pending by remember { mutableStateOf<String?>(null) }
+    val missing = remember { LiveVoice.missing(context, ENGLISH) }
     val main = remember { Handler(Looper.getMainLooper()) }
+    /** A session that ended by itself is only replaced when the person taps Resume. */
+    var attempt by remember { mutableIntStateOf(0) }
 
-    val voice = remember(bangla, granted, missing) {
-        if (!granted || missing != null) null else LiveVoice(context, bangla,
-            onHeard = { text -> main.post { pending = text; heard = text } },
-            onInterrupt = { main.post { answerId = null; awaitingAnswer = false; vm.stop() } },
-            onError = { message -> main.post { problem = message } })
+    val (voice, turns) = remember(granted, missing, attempt) {
+        val turns = LiveTurns()
+        val voice = if (!granted || missing != null) null else LiveVoice(context, ENGLISH,
+            onHeard = { text -> turns.pending = text; turns.replacing = false; turns.heard = text },
+            onInterrupt = { turns.answerId = null; turns.awaitingAnswer = false; vm.stop() },
+            onError = { message -> turns.problem = message },
+            // Not sent yet: the continuation simply grows the waiting turn.
+            onContinued = { text -> if (turns.pending == null) turns.replacing = true; turns.pending = text; turns.heard = text },
+            onEnded = { reason ->
+                turns.problem = reason
+                turns.pending = null; turns.answerId = null; turns.awaitingAnswer = false
+                vm.stopLive()
+            },
+            callbacks = { main.post(it) })
+        voice to turns
     }
     DisposableEffect(voice) {
-        problem = null
-        if (voice != null && !LiveVoice.hasMemory(context)) problem = "Memory is low: close other apps if NiteLM Live is slow"
+        if (voice != null && !LiveVoice.hasMemory(context)) turns.problem = "Memory is low: close other apps if NiteLM Live is slow"
         voice?.start()
-        onDispose { voice?.stop(); vm.stop() }
+        onDispose { voice?.stop(); vm.stopLive() }
     }
+    // Privacy: leaving the app ends the session, so the microphone is never open in the background. Stopped here, not by
+    // onClose alone: Compose does not recompose a stopped activity, so the effect above would wait for its return.
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { voice?.stop(); vm.stopLive(); onClose() }
     val live = voice?.state?.collectAsState()?.value ?: LiveState.Loading
-    val metrics = voice?.metrics?.collectAsState()?.value
 
     // A finished turn is sent as soon as the previous answer has stopped.
-    LaunchedEffect(pending, state.generating, state.canSend) {
-        val text = pending ?: return@LaunchedEffect
+    LaunchedEffect(turns, turns.pending, state.generating, state.canSend) {
+        val text = turns.pending ?: return@LaunchedEffect
         if (state.generating) return@LaunchedEffect
-        pending = null
-        if (vm.sendLive(text, bangla)) { awaitingAnswer = true; spoken = 0 } else voice?.finishAnswer()
+        turns.pending = null
+        if (vm.sendLive(text, ENGLISH, turns.replacing)) { turns.awaitingAnswer = true; turns.spoken = 0 } else voice?.finishAnswer()
     }
-    LaunchedEffect(state.streamingId) {
-        if (awaitingAnswer && state.streamingId != null) { answerId = state.streamingId; awaitingAnswer = false; spoken = 0 }
+    LaunchedEffect(turns, state.streamingId) {
+        if (turns.awaitingAnswer && state.streamingId != null) { turns.answerId = state.streamingId; turns.awaitingAnswer = false; turns.spoken = 0 }
     }
     // Each sentence is spoken as soon as it has been written (and passed review).
     val preview by vm.streamingPreview.collectAsState()
-    LaunchedEffect(preview, answerId) {
-        if (answerId == null || state.streamingId != answerId) return@LaunchedEffect
+    LaunchedEffect(turns, preview, turns.answerId) {
+        if (turns.answerId == null || state.streamingId != turns.answerId) return@LaunchedEffect
         while (true) {
-            val (piece, end) = nextUtterance(preview, spoken, final = false) ?: break
+            val (piece, end) = nextUtterance(preview, turns.spoken, final = false) ?: break
             voice?.speak(piece)
-            spoken = end
+            turns.spoken = end
         }
     }
-    LaunchedEffect(state.generating) {
-        val id = answerId ?: return@LaunchedEffect
+    LaunchedEffect(turns, state.generating) {
+        val id = turns.answerId ?: return@LaunchedEffect
         if (state.generating) return@LaunchedEffect
         val text = state.active?.messages?.firstOrNull { it.id == id }?.text.orEmpty()
-        nextUtterance(text, spoken, final = true)?.let { voice?.speak(it.first) }
+        nextUtterance(text, turns.spoken, final = true)?.let { voice?.speak(it.first) }
         voice?.finishAnswer()
-        answerId = null
+        turns.answerId = null
     }
 
-    var level by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(voice) {
-        val v = voice ?: return@LaunchedEffect
-        while (true) withFrameNanos {
-            val target = if (v.state.value == LiveState.Speaking) v.outputLevel else v.inputLevel
-            level += (target - level) * if (target > level) .5f else .15f
+    val view = LocalView.current
+    // The app's reduced-motion setting, or animations turned off for the whole phone.
+    val reduced = state.preferences.reducedMotion || remember {
+        android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+    }
+    /** On hold: nothing is heard and nothing is said. [micOff] alone lets the answer go on. */
+    var paused by remember(voice) { mutableStateOf(false) }
+    var micOff by remember(voice) { mutableStateOf(false) }
+    LaunchedEffect(voice, paused, micOff) { voice?.muted = paused || micOff }
+    var captions by rememberSaveable { mutableStateOf(false) }
+    val ended = live == LiveState.Ended
+    val mood = when {
+        paused -> LiveMood.Held
+        else -> when (live) {
+            LiveState.Loading -> LiveMood.Waiting
+            LiveState.Listening -> LiveMood.Listening
+            LiveState.Hearing -> LiveMood.Hearing
+            LiveState.Thinking -> LiveMood.Thinking
+            LiveState.Speaking -> LiveMood.Speaking
+            LiveState.Ended -> LiveMood.Held
         }
     }
-    var muted by remember(voice) { mutableStateOf(false) }
-    val activity = when (live) {
-        LiveState.Loading -> BotActivity.LoadingModel
-        LiveState.Listening, LiveState.Hearing -> BotActivity.Listening
-        LiveState.Thinking -> BotActivity.Processing
-        LiveState.Speaking -> BotActivity.Generating
+    val motion = remember { LiveMotion() }
+    val currentMood by rememberUpdatedState(mood)
+    // The smoke follows whoever is talking: the microphone, or NiteLM's own voice while it speaks.
+    RunSmoke(motion, { currentMood }, voice, reduced) {
+        when {
+            voice == null -> 0f to 0f
+            voice.state.value == LiveState.Speaking -> voice.outputLevel to voice.outputPitch
+            else -> voice.inputLevel to voice.inputPitch
+        }
+    }
+    // Immersive: the system bars step aside for Live and come back with a swipe, and when Live ends.
+    DisposableEffect(view) {
+        val window = (view.context as? Activity)?.window
+        val bars = window?.let { WindowCompat.getInsetsController(it, view) }
+        bars?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        bars?.hide(WindowInsetsCompat.Type.systemBars())
+        onDispose { bars?.show(WindowInsetsCompat.Type.systemBars()) }
+    }
+    val problem = when {
+        !granted -> "NiteLM Live needs the microphone"
+        missing != null -> "Voice models for English aren't installed on this device"
+        else -> turns.problem
     }
     val status = when {
-        !granted -> "NiteLM Live needs the microphone"
-        missing != null -> "Voice models for ${if (bangla) "Bangla" else "English"} aren't installed on this device"
-        problem != null -> problem!!
-        muted -> "Microphone off"
-        else -> when (live) {
-            LiveState.Loading -> "Getting ready"
-            LiveState.Listening -> "Listening"
-            LiveState.Hearing -> "Listening"
-            LiveState.Thinking -> "Thinking"
-            LiveState.Speaking -> "Speak anytime to interrupt"
+        !granted -> "Microphone off"
+        missing != null -> "Unavailable"
+        paused || ended -> "Paused"
+        micOff && live != LiveState.Speaking && live != LiveState.Thinking -> "Muted"
+        live == LiveState.Loading -> "Getting ready"
+        live == LiveState.Thinking -> "Thinking"
+        live == LiveState.Speaking -> "Speaking"
+        else -> "Listening"
+    }
+    val answer = turns.answerId?.let { preview.takeIf { state.streamingId == turns.answerId } }
+        ?: state.active?.messages?.lastOrNull()?.takeIf { !it.user && turns.heard != null }?.text
+    val tint = Tint.named(state.tint)
+
+    // Arrival: the smoke fades in, then the controls settle from below.
+    val arrive = remember { Animatable(if (reduced) 1f else 0f) }
+    val controls = remember { Animatable(if (reduced) 1f else 0f) }
+    LaunchedEffect(Unit) {
+        if (reduced) return@LaunchedEffect
+        launch { arrive.animateTo(1f, tween(600)) }
+        delay(120)
+        controls.animateTo(1f, spring(dampingRatio = 1f, stiffness = Spring.StiffnessMediumLow))
+    }
+
+    val answering = live == LiveState.Speaking || live == LiveState.Thinking
+    // Behind the controls, not around them: a screen reader still reads each on its own.
+    val interrupt = if (!answering) Modifier else Modifier
+        .clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Button) { voice?.interrupt() }
+        .semantics { contentDescription = "Interrupt NiteLM" }
+    // The whole screen is Live's: no touch, and no screen reader, reaches the chat behind it.
+    Box(Modifier.fillMaxSize().background(StageBlack).pointerInput(Unit) {}.semantics { paneTitle = "NiteLM Live" }) {
+        Smoke(Modifier.fillMaxSize().then(interrupt).graphicsLayer { alpha = arrive.value }, tint, motion)
+        BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+            Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp).heightIn(min = 48.dp)) {
+                LiveControl("Captions", NiteIcons.Captions, Modifier.align(Alignment.CenterStart).size(48.dp), 22.dp,
+                    if (captions) Color.White else Glass, if (captions) Color.Black else Color.White, on = captions) {
+                    if (problem != null && problem == turns.problem && !ended) turns.problem = null else captions = !captions
+                }
+                AnimatedContent(status, Modifier.align(Alignment.Center).semantics { liveRegion = LiveRegionMode.Polite },
+                    transitionSpec = {
+                        if (reduced) EnterTransition.None togetherWith ExitTransition.None
+                        else fadeIn(tween(200)) togetherWith fadeOut(tween(120))
+                    }, label = "status") { Text(it, style = MaterialTheme.typography.bodyMedium, color = Quiet) }
+            }
+            val card = when {
+                problem != null -> (if (granted && missing == null) "NiteLM Live" else "Microphone".takeIf { !granted } ?: "Voice models") to problem
+                !captions || ended -> null
+                !answer.isNullOrBlank() -> "NiteLM" to answer
+                turns.heard != null -> "You" to turns.heard!!
+                else -> "Captions" to "What you and NiteLM say appears here."
+            }
+            if (card != null) LiveCard(card.first, card.second, tint, Modifier.align(Alignment.BottomCenter)
+                .padding(start = 24.dp, end = 24.dp, bottom = maxHeight * .34f).widthIn(max = 520.dp).heightIn(max = maxHeight * .42f)) {
+                if (!granted) TextButton({ permission.launch(Manifest.permission.RECORD_AUDIO) }) { Text("Allow microphone", color = Color.White) }
+            }
+            // Three equal circles: the one that is on is the white one.
+            Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 32.dp)
+                .graphicsLayer { alpha = controls.value; translationY = (1f - controls.value) * 28.dp.toPx() },
+                horizontalArrangement = Arrangement.spacedBy(28.dp)) {
+                val round = Modifier.size(64.dp)
+                if (ended) {
+                    LiveControl("Resume", NiteIcons.Play, round, 26.dp, Color.White, Color.Black) {
+                        granted = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                        attempt++
+                    }
+                } else {
+                    LiveControl(if (paused) "Resume" else "Pause", if (paused) NiteIcons.Play else NiteIcons.Pause,
+                        round, 26.dp, if (paused) Color.White else Glass, if (paused) Color.Black else Color.White, enabled = voice != null) {
+                        paused = !paused
+                        if (paused) voice?.interrupt()
+                    }
+                    val hears = granted && !micOff
+                    LiveControl(if (hears) "Mute microphone" else "Turn on microphone", if (hears) NiteIcons.Mic else NiteIcons.MicOff,
+                        round, 26.dp, if (hears) Glass else Color.White, if (hears) Color.White else Color.Black, enabled = missing == null) {
+                        if (!granted) permission.launch(Manifest.permission.RECORD_AUDIO) else micOff = !micOff
+                    }
+                }
+                LiveControl("End", NiteIcons.Close, round, 26.dp, Color(0xFFE5484D), Color.White, onClick = onClose)
+            }
         }
     }
-    val answer = answerId?.let { preview.takeIf { state.streamingId == answerId } }
-        ?: state.active?.messages?.lastOrNull()?.takeIf { !it.user && heard != null }?.text
+}
 
-    Box(Modifier.fillMaxSize().background(colors.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Spacer(Modifier.weight(1f))
-            PeekBot(
-                Modifier.size(220.dp).clickable(onClickLabel = "Interrupt") { voice?.interrupt() },
-                activity, state.preferences.reducedMotion, interactive = false, voice = { level },
-            )
-            Text(status, Modifier.padding(top = 20.dp).semantics { liveRegion = LiveRegionMode.Polite },
-                style = MaterialTheme.typography.titleMedium, color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
-            // Live transcript: what was heard, and the answer as it is spoken.
-            Column(Modifier.weight(1f).fillMaxWidth().padding(top = 24.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                heard?.let { Text(it, style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant) }
-                answer?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodyLarge, color = colors.onSurface) }
-            }
-            if (BuildConfig.DEBUG && metrics != null) Text(
-                listOfNotNull(metrics.loadMs?.let { "load $it" }, metrics.asrMs?.let { "asr $it" },
-                    metrics.firstAudioMs?.let { "first audio $it" }, metrics.interruptMs?.let { "interrupt $it" })
-                    .joinToString(" · ", postfix = " ms"),
-                style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
-            )
-            Row(Modifier.fillMaxWidth().padding(vertical = 20.dp), horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically) {
-                TextButton({ bangla = !bangla }, Modifier.heightIn(min = 48.dp)) {
-                    Text(if (bangla) "বাংলা" else "English", style = MaterialTheme.typography.titleMedium)
-                }
-                FilledIconButton({ muted = !muted; voice?.muted = muted }, Modifier.size(56.dp), enabled = voice != null,
-                    shape = CircleShape, colors = IconButtonDefaults.filledIconButtonColors(containerColor = colors.surfaceVariant,
-                        contentColor = colors.onSurface)) {
-                    Icon(if (muted) NiteIcons.MicOff else NiteIcons.Mic, if (muted) "Turn microphone on" else "Turn microphone off")
-                }
-                FilledIconButton(onClose, Modifier.size(56.dp), shape = CircleShape, colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = colors.primary, contentColor = colors.onPrimary)) {
-                    Icon(NiteIcons.Close, "End NiteLM Live")
-                }
-            }
-            if (!granted) TextButton({ permission.launch(Manifest.permission.RECORD_AUDIO) }) { Text("Allow microphone") }
-            Spacer(Modifier.height(8.dp))
+private val Glass = Color.White.copy(alpha = .14f)
+private val Quiet = Color.White.copy(alpha = .66f)
+
+/** What was said, or what is wrong, on a dark glass card over the smoke. */
+@Composable
+private fun LiveCard(label: String, text: String, tint: Tint, modifier: Modifier, action: @Composable () -> Unit) {
+    val scroll = rememberScrollState()
+    LaunchedEffect(text) { scroll.scrollTo(scroll.maxValue) } // the newest words stay in view
+    val shape = RoundedCornerShape(25.dp)
+    Column(modifier.fillMaxWidth().clip(shape).background(Color.Black.copy(alpha = .55f))
+        .verticalScroll(scroll).padding(horizontal = 20.dp, vertical = 18.dp)) {
+        Text(label, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = tint.dark)
+        Text(text, Modifier.padding(top = 5.dp), style = MaterialTheme.typography.bodyLarge.copy(fontSize = 19.sp, letterSpacing = (-.3).sp), color = Color.White)
+        action()
+    }
+}
+
+/** A Live control: an icon on a glass circle that gives a little under the finger and springs back. */
+@Composable
+private fun LiveControl(label: String, icon: ImageVector, modifier: Modifier, iconSize: Dp, container: Color, content: Color,
+    enabled: Boolean = true, on: Boolean? = null, onClick: () -> Unit) {
+    val view = LocalView.current
+    val press = remember { MutableInteractionSource() }
+    val pressed by press.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) .93f else 1f, spring(dampingRatio = .7f, stiffness = Spring.StiffnessMedium), label = "press")
+    val faded = if (enabled) 1f else .45f
+    Box(modifier.graphicsLayer { scaleX = scale; scaleY = scale; alpha = faded }.clip(CircleShape).background(container)
+        .clickable(press, indication = null, enabled = enabled, role = Role.Button) {
+            view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK); onClick()
         }
+        .semantics(mergeDescendants = true) { contentDescription = label; if (on != null) toggleableState = ToggleableState(on) },
+        contentAlignment = Alignment.Center) {
+        Crossfade(icon, label = "icon") { Icon(it, null, Modifier.size(iconSize), tint = content) }
     }
 }

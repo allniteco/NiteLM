@@ -22,7 +22,9 @@ data class UiState(val ready: Boolean = false, val conversations: List<Conversat
     val metrics: InferenceMetrics? = null, val loadMs: Long? = null,
     val streamingId: String? = null, val saveFailed: Boolean = false,
     /** The model last activated by the person; it is loaded again by itself whenever none is loaded. */
-    val rememberedModel: String? = null, val thinking: Boolean = true) {
+    val rememberedModel: String? = null, val thinking: Boolean = true,
+    /** NiteLM's colour, by name (see `Tint`); null until one is chosen. */
+    val tint: String? = null) {
     val active get() = conversations.firstOrNull { it.id == activeId }
     /** A message can be sent now: the remembered model is loaded first if it is not already. */
     val canSend get() = ready && !storageError && !generating &&
@@ -68,7 +70,8 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
     private var pendingVoice: String? = null
     init {
         mutable.update { it.copy(rememberedModel = runtimePrefs.getString(LAST_MODEL, null),
-            thinking = runtimePrefs.getBoolean(THINKING, true)) }
+            thinking = runtimePrefs.getBoolean(THINKING, true),
+            tint = runtimePrefs.getString(TINT, null)) }
         app.registerComponentCallbacks(memoryListener)
         if (Build.VERSION.SDK_INT >= 29 && thermalListener != null)
             power.addThermalStatusListener(mainExecutor, thermalListener)
@@ -235,6 +238,12 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         mutable.update { it.copy(thinking = on) }
     }
 
+    /** NiteLM's colour, by name; kept with the runtime settings, outside the saved preferences. */
+    fun setTint(name: String) {
+        runtimePrefs.edit().putString(TINT, name).apply()
+        mutable.update { it.copy(tint = name) }
+    }
+
     fun unload() = modelOperation(RuntimeState.Unloading) {
         unloadCurrent()
         mutable.update { it.copy(runtime = restingState(it)) }
@@ -355,8 +364,30 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** A spoken turn from NiteLM Live: answered briefly, without reasoning, in the current conversation. */
-    fun sendLive(text: String, bangla: Boolean): Boolean = send(text, liveStyle(bangla))
+    /**
+     * A spoken turn from NiteLM Live: answered briefly, without reasoning, in the current conversation. [replacesLast]:
+     * the turn continues the last one (the person had only paused), so it takes that turn's place and its unheard answer.
+     */
+    fun sendLive(text: String, bangla: Boolean, replacesLast: Boolean = false): Boolean {
+        val s = mutable.value
+        val before = s.active ?: return send(text, liveStyle(bangla))
+        // Not the fragment it continues (its send failed and stored nothing): a separate turn, never a lost one.
+        val merged = before.takeIf { replacesLast && !s.generating }?.continueTurn(text) ?: return send(text, liveStyle(bangla))
+        fun put(c: Conversation) = mutable.update { it.copy(conversations = it.conversations.map { old -> if (old.id == c.id) c else old }) }
+        val queued = pendingGeneration
+        if (queued != null) {
+            if (queued.first.id != before.id || !allowsGeneration(merged, merged.messages.last().text, s.preferences)) return false
+            // The fragment is still waiting for the model to load: it waits as the whole turn instead.
+            put(merged)
+            pendingGeneration = merged to merged.messages.last().text
+            save()
+            return true
+        }
+        put(merged.copy(messages = merged.messages.dropLast(1)))
+        if (send(text, liveStyle(bangla))) return true
+        put(before) // the whole turn could not be sent: the fragment stays as it was
+        return false
+    }
 
     fun send(raw: String, voice: String? = null): Boolean {
         val prompt = raw.trim()
@@ -412,8 +443,7 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         messageId: String? = null, voice: String? = null) {
         val p = mutable.value.preferences.let { base ->
             if (voice == null) base
-            else base.copy(customInstructions = listOf(base.customInstructions, voice).filter { it.isNotBlank() }.joinToString("\n"),
-                outputTokens = minOf(base.outputTokens, LIVE_OUTPUT_TOKENS))
+            else base.copy(outputTokens = minOf(base.outputTokens, LIVE_OUTPUT_TOKENS))
         }
         if ((replace || continuing) && !allowsGeneration(c, prompt, p)) {
             if (round > 0) {
@@ -459,7 +489,7 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
             }
             try {
                 var lastReveal = 0L
-                engine.generate(GenerationRequest(prompt, p.mode, c.messages, p, continuing, think))
+                engine.generate(GenerationRequest(prompt, p.mode, c.messages, p, continuing, think, mutable.value.model?.name, style = voice))
                     .transform<GenerationEvent, Any> { event ->
                         if (event !is GenerationEvent.Delta) { emit(event); return@transform }
                         val answer = split.feed(event.text)
@@ -573,6 +603,12 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** NiteLM Live ended: its answer stops, and a turn still waiting for the model to load is no longer answered. */
+    fun stopLive() {
+        if (pendingVoice != null) { pendingGeneration = null; pendingVoice = null }
+        stop()
+    }
+
     fun stop() {
         if (!mutable.value.generating || cancelRequested) return
         cancelRequested = true
@@ -593,6 +629,7 @@ private const val MAX_AUTO_ROUNDS = 12
 private const val LIVE_OUTPUT_TOKENS = 160
 private const val LAST_MODEL = "lastModel"
 private const val THINKING = "thinking"
+private const val TINT = "tint"
 
 /** Reviewed text that may be shown while the answer is still being written. */
 private class Shown(val thought: String, val answer: String, val answering: Boolean)

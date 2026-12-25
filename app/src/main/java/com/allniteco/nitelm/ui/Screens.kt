@@ -21,6 +21,15 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -417,11 +426,11 @@ private data class SettingsLink(
 @Composable
 private fun SettingsIndex(s: UiState, vm: NiteViewModel, go: (Destination) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
-    val groups = remember(s.preferences.theme) {
+    val groups = remember(s.preferences.theme, s.tint) {
         listOf(
             "Your NiteLM" to listOf(
                 SettingsLink("Personalization", "Local profile and response preferences", NiteIcons.PersonOutline, Destination.Personalization),
-                SettingsLink("Appearance", s.preferences.theme.name, NiteIcons.Palette, Destination.Appearance),
+                SettingsLink("Appearance", "${s.preferences.theme.name} · ${Tint.named(s.tint).name} colour", NiteIcons.Palette, Destination.Appearance),
                 SettingsLink("Language & accessibility", "Display and text preferences", NiteIcons.Language, Destination.Accessibility),
             ),
             "On-device intelligence" to listOf(
@@ -431,7 +440,7 @@ private fun SettingsIndex(s: UiState, vm: NiteViewModel, go: (Destination) -> Un
             "Data & support" to listOf(
                 SettingsLink("Privacy Center", "Control your data", NiteIcons.Shield, Destination.Privacy),
                 SettingsLink("Storage management", "Local data and capacity", NiteIcons.Storage, Destination.Storage),
-                SettingsLink("About NiteLM", "Version and dependencies", NiteIcons.Info, Destination.About),
+                SettingsLink("About NiteLM", "Version, credits and dependencies", NiteIcons.Info, Destination.About),
             ),
         )
     }
@@ -536,6 +545,8 @@ private fun SettingsSearchBar(query: String, onQuery: (String) -> Unit, modifier
                     )
                 }
             }
+            Section("Colour")
+            TintPicker(s, vm)
             Section("Motion")
             Panel(tiles = true) {
                 RowItem("Reduced motion", "Disable optional animation", NiteIcons.MotionPhotosOff,
@@ -572,7 +583,27 @@ private fun SettingsSearchBar(query: String, onQuery: (String) -> Unit, modifier
             LinkRow("Manage local data", "Review and delete saved conversations", NiteIcons.Storage) { go(Destination.Storage) }
         }
         Destination.Storage->{val d=remember{device(ctx)};Heading("Storage Management","Manage local conversation data.");Panel{Text(gb(d.freeDisk),style=MaterialTheme.typography.headlineLarge);Note("Free of ${gb(d.totalDisk)} device filesystem capacity")};RowItem("Conversations","${s.conversations.size} saved conversations",NiteIcons.ChatBubbleOutline);LinkRow("Installed models","${s.models.size} · ${gb(s.models.sumOf { it.size })}",NiteIcons.Layers){go(Destination.Installed)};if(s.storageError){Note("Saved conversations are unreadable. The original file was preserved.");TextButton(vm::retryRead){Text("Reload saved data")}};if(s.saveFailed){Note("Changes have not been saved. Free some storage and retry.");TextButton(vm::retrySave){Text("Retry save")}};OutlinedButton(onClick={clear=true},enabled=!s.generating && s.conversations.isNotEmpty()){Text("Delete all conversations")};Note("Deletion removes local records; this is not secure physical erasure.")}
-        Destination.About->{Heading("NiteLM","by AllNite Co.");Mark(92.dp);Text("Version " + com.allniteco.nitelm.BuildConfig.VERSION_NAME,style=MaterialTheme.typography.titleLarge);Note("Local CPU inference with llama.cpp and independently published model weights. No bundled models, analytics or advertisements.");Section("Dependencies");listOf("AndroidX / Jetpack Compose","Kotlin and Kotlin coroutines","Material 3").forEach{RowItem(it,icon=NiteIcons.Description)};}
+        Destination.About -> {
+            Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Mark(92.dp)
+                Text("NiteLM", Modifier.padding(top = 10.dp).semantics { heading() }, style = MaterialTheme.typography.headlineLarge)
+                Text("Version ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Panel(tiles = true) {
+                RowItem("AllNite Co.", "The company behind NiteLM", NiteIcons.Storefront)
+                HorizontalDivider()
+                RowItem("MD. Mehedi Hasan", "Built NiteLM. A developer for fun.", NiteIcons.PersonOutline)
+            }
+            Note("Chats run on your phone with llama.cpp and independently published model weights. No analytics or advertisements.")
+            Section("Dependencies")
+            Panel(tiles = true) {
+                listOf("AndroidX / Jetpack Compose", "Kotlin and Kotlin coroutines", "Material 3").forEachIndexed { index, name ->
+                    if (index != 0) HorizontalDivider()
+                    RowItem(name, icon = NiteIcons.Description)
+                }
+            }
+        }
         else->Unit
     }}
     if(clear)AlertDialog(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp, onDismissRequest={clear=false},title={Text("Delete all conversations?")},text={Text("All saved conversation records will be removed from this application.")},confirmButton={TextButton({vm.clear();clear=false}){Text("Delete all")}},dismissButton={TextButton({clear=false}){Text("Cancel")}})
@@ -589,5 +620,37 @@ private fun thermalLabel(context: Context): String {
         5 -> "Emergency"
         6 -> "Shutdown"
         else -> "Unavailable"
+    }
+}
+
+/** Settings → Appearance → Colour: a moving preview of Live in the chosen colour, and one swatch per colour. */
+@Composable
+private fun TintPicker(s: UiState, vm: NiteViewModel) {
+    val selected = Tint.named(s.tint)
+    val motion = remember { LiveMotion() }
+    RunSmoke(motion, { LiveMood.Listening }, Unit, LocalReducedMotion.current) { 0f to 0f }
+    Panel(tiles = true) {
+        Smoke(Modifier.fillMaxWidth().height(132.dp), selected, motion, closeUp = true)
+        Row(Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 6.dp, vertical = 12.dp)) {
+            Tint.entries.forEach { tint -> Swatch(tint, tint == selected) { vm.setTint(tint.name) } }
+        }
+    }
+    Note("Colours NiteLM Live, buttons and switches.")
+}
+
+@Composable
+private fun RowScope.Swatch(tint: Tint, on: Boolean, onSelect: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val press = remember { MutableInteractionSource() }
+    val pressed by press.collectIsPressedAsState()
+    val scale by androidx.compose.animation.core.animateFloatAsState(if (pressed) .93f else 1f,
+        androidx.compose.animation.core.spring(.7f, androidx.compose.animation.core.Spring.StiffnessMedium), label = "swatch press")
+    Column(Modifier.weight(1f).heightIn(min = 48.dp).graphicsLayer { scaleX = scale; scaleY = scale }
+        .selectable(on, interactionSource = press, indication = null, role = Role.RadioButton, onClick = onSelect),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.size(44.dp).border(2.dp, if (on) colors.onSurface else Color.Transparent, CircleShape).padding(5.dp)
+            .clip(CircleShape).background(tint.glow))
+        Text(tint.name, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.labelMedium, maxLines = 1,
+            color = if (on) colors.onSurface else colors.onSurfaceVariant)
     }
 }

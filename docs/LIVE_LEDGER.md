@@ -1,0 +1,489 @@
+# NiteLM Live engineering ledger
+
+Persistent record for the Live voice production mission (owner request, 2026-12-09). Branch `live-perf`, one local
+commit per verified phase; nothing pushed or merged without the owner. Raw benchmark JSON is kept outside the repo in
+`C:\Users\User\NiteLM-assets\` (file named per run below).
+
+## Devices
+
+| Device | Status |
+| --- | --- |
+| OnePlus CPH2719, 8 cores (4 x 2.2 GHz, 3 x 3.2 GHz, 1 x 3.35 GHz), 7.3 GiB RAM, arm64 (MediaTek) | Available over USB (`HUDMQ875BYXCK7AY`) |
+| Samsung Galaxy A15 | **Not available**: no low-end validation possible until one is attached |
+
+## How latency is measured
+
+`LiveVoiceBenchmarkTest#english` (androidTest): a question the voice itself spoke is fed in real time to the Live
+screen's listening (`LiveVoice.hear`, 32 ms frames); stage 1 is speech end to the turn being heard (endpointing hold
+and final decode included), then the active model until its first speakable piece, then the voice's first audio
+chunk; `speechEndToFirstAudioMs` is their sum. (Until 2026-12-09 stage 1 was Whisper on the whole clip plus a fixed
+500 ms.) Not included: microphone capture buffering and speaker output latency. Round 0 of each run is warm-up and excluded from percentiles. Model: smallest installed (0.8B Q4_K_M).
+
+## Audit findings (phase 1)
+
+Verified by reading code (V), or a hypothesis still to be checked on the device (H).
+
+| # | Finding | Kind | Status |
+| --- | --- | --- | --- |
+| A1 | A turn ends only after 500 ms of VAD silence; ASR starts after that | V | Open: adaptive or speculative endpointing |
+| A2 | ASR is batch Whisper base.en int8 on the whole utterance, after the turn ends; no streaming | V | Open |
+| A3 | The Live style instructions (~35 tokens) were inside the latest user message, so they were re-read every turn | V | Fixed (C2) |
+| A4 | A stop during token decode wiped the kept memory and prefix checkpoint, so interrupted turns re-read the whole prompt | V | Fixed (C1) |
+| A5 | Speech starts at the first sentence end, or a clause end after 20 chars; Pocket TTS takes ~0.9 s for its first chunk of that piece | V (measured) | Open: biggest remaining stage |
+| A6 | Capture uses VOICE_COMMUNICATION with AEC/NS effects, playback uses USAGE_ASSISTANT, and the audio mode is never set to IN_COMMUNICATION, so the platform echo canceller may not see the voice as its reference (self-triggered barge-in risk) | H | Open: needs a speaker test |
+| A7 | Barge-in path: VAD 32 ms frames, 64 ms speech onset, then track pause+flush, with 20 ms playback slices | V | Open: barge-in-to-silence not measured |
+| A8 | The final remainder is spoken from the stored message using offsets taken from the streaming preview; if the two texts differ, speech could repeat or skip | H | Open |
+| A9 | Speech threads take at most half the cores (max 4); the model uses 4 threads; contention between them is unmeasured | V | Open |
+
+## Changes
+
+| # | Change | Commit | Evidence |
+| --- | --- | --- | --- |
+| C0 | 2B/4B allowed in release; 0.8B is the reference | `a6130fd` (main) | Owner imported 2B on device |
+| C1 | `inference.cpp`: an aborted decode (stop) keeps past tokens and the checkpoint; the benchmark now stops like the app (`engine.cancel`) | `fc581bd` | Prompt read p50 1.1-2.9 s to 0.4-0.9 s, 79/138 tokens reused |
+| C2 | `GenerationRequest.style`: the Live style is part of the system message, read once and reused | `570f245` | Baseline vs after below |
+| C3 | Test-only native hooks (token trace, forced batch splits, checkpoint position); PromptReuseTest asserts exact restored state | P1 commit | P1 section |
+
+## Benchmarks (0.8B, English, 20 warm rounds each)
+
+| Stage (ms) | Baseline after C1 p50 / p95 | After C2 p50 / p95 |
+| --- | --- | --- |
+| ASR (Whisper base.en int8) | 349 / 376 | 368 / 408 |
+| Prompt read | 471 / 915 | **200 / 268** |
+| Model to first speakable piece | 914 / 1444 | **621 / 699** |
+| TTS first chunk (Pocket TTS int8) | 951 / 1105 | 921 / 991 |
+| TTS real-time factor | 0.47 / 0.53 | 0.46 / 0.51 |
+| **Speech end to first audio** (incl. 500 ms endpoint) | 2741 / 3479 | **2419 / 2635** |
+
+Files: `bench-0.8b-en-baseline.json`, `bench-0.8b-en-style-in-system.json`. Thermal status 0-1, battery 35-36 C,
+battery saver off. Earlier 2B run for reference (5 rounds, before C1): first audio excl. endpoint 6.1-8.0 s.
+
+## Targets
+
+| Target | Status |
+| --- | --- |
+| Speech end to first audio p50 <= 900 ms, p95 <= 1500 ms | **Not met**: 2419 / 2635 ms. The fixed 500 ms endpoint plus ~920 ms TTS first chunk already exceed 900 ms |
+| Barge-in to audio stop <= 100 ms | Not measured |
+| TTS RTF <= 0.5 | Borderline: p50 0.46, p95 0.51 |
+| WER English <= 5%, Bengali <= 10% | Not measured: no test set defined yet |
+| No underruns, duplicate speech, self-triggered turns, crashes, deadlocks | Not measured |
+| 60-minute session | Not run |
+
+## P1: PromptReuseTest (resolved, C3)
+
+After C2 the test failed on turn 3: "Sheruan" with reused memory, "Sherpa" without (6th word, every run). Evidence from
+per-token traces (token id, top logit, lead over the runner-up; test-only hooks `trace`, `splits`, `checkpointTokens`):
+
+| Comparison (4 turns, 0.8B, greedy) | Tokens | Max top-logit difference |
+| --- | --- | --- |
+| Fresh vs fresh again | identical | 0.0000 |
+| Fresh vs reused | turn 3 diverges at token 6, where fresh's lead was 0.239 | up to 0.2208 before divergence |
+| Reused vs fresh read **in the reused run's batches** | identical | **0.0000** on every turn |
+
+So restoring memory is exact, and the engine is deterministic for a given batching. Qwen3.5's output depends on how
+the prompt is split into batches (up to ~0.2 logits), enough to flip near-ties. The old assertion (same text as a
+differently batched run) tested batch invariance, which the engine never had. The new one is stricter on what reuse
+must guarantee: bit-identical tokens and logits against the matched-batch run, plus fresh = fresh again. It passes
+twice; reused prompt reads 371-453 ms vs 1296-1889 ms fresh on turns 2-4.
+
+Consequence: whether the phone kept the memory (it does not when warm or short on memory) can change a near-tie word.
+Option, not done: always split prompt reading at every message start, so answers no longer depend on it.
+
+## Device benchmark protocol (from 2026-12-09)
+
+All device numbers below that predate this protocol are **invalidated** (several were taken with the phone hot:
+CPU up to 89.5 C, thermal status 2) and are being rerun; WER is not expected to move, latency and RTF may. Runner:
+strictly serial queue. Before each run: (1) every model folder and test set on the phone matches the PC SHA-256
+manifest (no extra .onnx); (2) thermal status 0, battery <= 37 C, CPU <= 60 C, no active cooling device, waiting up to
+45 min, else the queue stops. The thermal probe (status, HAL temperatures, cooling devices, CPU frequencies) is logged
+before and after each run; each result JSON records the SHA-256 of the model files the process actually loaded and of
+the mapped native libraries. Runs heat the phone (CPU ~87 C during a Whisper run); the after-probe shows it.
+
+## P2: streaming ASR (in progress, uncommitted)
+
+**Test sets** (built by a deterministic script: every Nth utterance in sorted order; files outside the repo in
+`NiteLM-assets\asr-bench\sets`): `en-clean` 100 utt / 13.3 min (LibriSpeech test-clean, CC BY 4.0); `en-other` 100 /
+10.4 min (test-other); `en-noisy10` = en-clean + seeded pink noise at 10 dB SNR; `bn-fleurs` 100 / 23.0 min (FLEURS
+bn_in test, CC BY 4.0). Metrics: full-set WER (lower case, punctuation removed; nothing else normalized) is the
+headline; WER without digit/Latin references and CER are reported beside it, never instead of it.
+
+**Models** (licences checked on the model cards): NeMo streaming FastConformer transducer en, 80 ms and 480 ms
+look-ahead, int8 (CC BY 4.0, attribution); Vosk small streaming zipformer bn (Apache-2.0); Omnilingual ASR 300M CTC v2
+int8 (Apache-2.0, offline) queued for Bangla.
+
+`AsrBenchmarkTest` (100 ms chunks for streaming; latency = time after the last sample; thermal recorded):
+
+Invalidated (pre-protocol, warm); kept for reference until the gated reruns land:
+
+| Set | Engine | WER (full) | WER no-digit | CER | Latency p50 / p95 | RTF |
+| --- | --- | --- | --- | --- | --- | --- |
+| en-clean | NeMo 80 ms | **3.0%** | 3.0% | 1.1% | 81 / 121 ms | 0.31 |
+| en-clean | NeMo 480 ms | 4.5% | 4.5% | 2.4% | 55 / 84 ms | 0.12 |
+| bn-fleurs | Vosk small streaming | **27.3%** | 23.2% (n=73) | 10.0% | 40 / 118 ms | 0.12 |
+
+Measurement error found and fixed: the first "whisper" rows (en-clean, en-noisy10) went through `LiveVoice`, which
+already preferred the installed streaming model, so they were NeMo 480 ms and are discarded. Whisper is now built
+directly in the test; its runs are pending.
+
+**Integration** (`LiveVoice.hear`): VAD start (with 320 ms pre-roll) opens an OnlineStream fed frame by frame on the
+ASR thread; the turn ends after 200 ms of VAD silence, +480 ms if the words so far end on a continuation word ("and",
+"the", "um"...), at most 20 s; Whisper stays as the fallback when no complete streaming model is installed. An
+independent code review found 2 important and 3 minor defects (half-installed model broke the fallback; no turn
+length cap; release during a stuck decode; pre-mute audio in the next turn; stale partial text); all fixed. Live
+end-of-speech-to-transcript latency and turn-cut rate on en-clean: running.
+
+**Bangla blocker**: the best streaming model is at 27% WER (published 20.6% on FLEURS). No sherpa-compatible model
+with a published Bangla WER near 10% was found; Omnilingual 300M is the next measurement.
+
+## P2b: microphone reliability (2026-12-12, uncommitted)
+
+**The 30/30 acoustic miss (`mic-mic-en-clean-480.json`, 0 turns, 0 stray) was the test rig, not NeMo.** The PC's only
+active render endpoint is the FxSound virtual device (registry `MMDevices\Audio\Render` DeviceState 1); every physical
+output (Realtek, HDMI, TMN-1 BT speaker, both Nord Buds) is 4 (not present) or 8 (unplugged), so `winsound` played into
+nothing. Evidence: the 2026-12-09 probes at 100 ms resolution show the raw `MIC` source flat at -44 dBFS with no trace of
+the 4 s clip (envelope correlation 0.17); a fresh probe on 2026-12-11 (`MIC`, clip 1089-134686-0000 played 2 s in)
+stayed at -41..-43 dBFS, `VOICE_COMMUNICATION` peaked at 161/32768. A 3-clip rerun with the new gate
+(`mic-rigcheck-3.json`): floor -72.5 dBFS, clips -77..-78 dBFS, all `inaudible`, no WER reported.
+
+**Rig hardening** (`tools/mic_accuracy.py`, moved into the repo): the phone saves its raw capture
+(`micTranscripts` writes `live-mic-<label>.pcm`); each clip's capture level is measured against the room floor and a miss
+is classed `inaudible` (rig) or `dropped` (pipeline). With no audible clip the run is a rig failure and gets no WER.
+`--replay <label> <tag>` feeds a saved capture through the same `LiveVoice.hear` path in real time. `LiveEchoTest` now
+asks for the microphone itself (OnePlus refuses `pm grant`).
+
+**Pipeline defects found with the injected set** (`inject30`: the first 30 en-clean clips at file level with 2.5 s
+digital-silence gaps, fed through `hear()` in real time on CPH2719; **injected, not acoustic**):
+
+| Run | Change | WER | Missed | Split | Stray | Final decode p50 / p95 / max |
+| --- | --- | --- | --- | --- | --- | --- |
+| baseline | as found | 15.4% | 0 | 11 | 0 | (not kept) |
+| A | 300 ms tail flush, 800 ms pre-roll | 9.3% | 0 | 11 | 0 | |
+| C | + continued turns (below) | **5.1%** | **0** | **0** | **0** | 85 / 180 / 196 ms |
+| D | + re-decode the whole continued turn | 25.4% | 2 | 0 | 0 | 95 / 3910 / 8516 ms (rejected) |
+| E | (= C), CPU 85 C at start | 5.2% | 0 | 0 | 0 | 99 / 284 / 793 ms |
+| F | + continued turn decodes on in its still-open stream; merge race fixes | **2.7%** | **0** | **0** | **0** | 94 / 185 / 217 ms |
+
+Baseline JSON was overwritten by run A (the replay label had no tag; fixed); its figures are from the session output.
+Files: `NiteLM-assets\bench\mic-inject30-replay-{A,B,C,D,E}.json` and `.log` (B is invalid: the test let an interrupted
+answer "finish", which the app never does).
+
+1. **Final words cut** (V): the live path called `inputFinished()` with no trailing silence; the 480 ms model decodes in
+   650 ms windows (`window_size` 65, `chunk_shift` 56 in the encoder metadata), so the last words never decoded. Fixed:
+   700 ms of silence before `inputFinished()`. `AsrBenchmarkTest` padded only 300 ms and also cut words ("land of [oz]",
+   "no land [in sight]"), so the P2 NeMo WERs above are understated as accuracy; its `TAIL` is now 700 ms (rerun pending).
+2. **First words lost** (V): mostly splits, not VAD onset: "well [~500 ms pause] if I don't know..." made "well" its own
+   turn, which decoded to "" and was dropped. Pre-roll 320 to 800 ms for soft onsets.
+3. **Unintended splits** (V): a turn ends after 200 ms of VAD silence. Silero on the PC (same model, threshold 0.5)
+   predicts splits in 12/30 clips at 200 ms, 4/30 at 500 ms, 2/30 even at 800 ms: no fixed hold fixes it at a usable
+   latency. Fixed by **continued turns**: the 200 ms endpoint stays, but speech that resumes before any audio of the
+   answer has played stops that answer and is delivered as one turn (`LiveVoice(onContinued)`); the Live screen sends it
+   with `sendLive(replacesLast = true)`, which drops the fragment and its unheard partial answer. Speech after the answer
+   has started playing is still a barge-in. The test models the app's first audio as 1.5 s after a turn (measured p50
+   is 2.4 s), so continuations are under-counted, not over-counted.
+
+**Offline WER reconciled** (`asr-bench-en-clean-nemo-480ms-tail700.json`, 2026-12-12, same 100 clips and the same
+model SHA-256 as the 4.5% run, 4 threads, thermal status 0 at start, 1 at end): **2.84%** (60/2111 words), p50/p95 flush
+latency 72 / 146 ms, RTF 0.12, 0 cut. The earlier 4.55% (96/2111) had the last word wrong or missing in 37/100 clips
+(300 ms tail); now 6/100. The P2 NeMo rows above are superseded for accuracy; 80 ms and other sets not rerun.
+
+**Merge-joint loss, quantified** (run E against the 700 ms-tail offline decode of the same 30 clips, word alignment):
+live 5.25% vs offline 2.37%; of the live-only errors, **15 words (2.54% of 591) are deletions**, nearly all the first
+word after a pause ("and", "the", "like", "august", "oh"), plus 5 other errors. Open defect: a fresh stream after the pause
+misses it (re-decoding the whole turn fixed it but backed the recognizer up by seconds, run D).
+
+**Merge-joint loss fixed (run F, 2026-12-12, thermal status 0, CPU 54 C before / 65 C after):** cause: every continued
+turn opened a fresh recognizer stream (the fragment's was closed with `inputFinished()`), and the cache-aware encoder
+starting from an empty cache drops short words in its first chunk; the pre-roll audio was there, the left context was
+not. Now a turn ends by flushing with the 700 ms of silence but without `inputFinished()`, and the stream stays open while
+the turn may still continue; a continued turn decodes on in it, and its text (greedy transducer output only grows) is the
+whole turn: no re-decoding, no text joining. Any other turn starts a fresh stream as before. Same 30 clips:
+live-only deletions **15 -> 2 words (2.54% -> 0.34%)**, live WER 2.71% vs 2.37% offline, 0 duplicated n-grams in E and F,
+30 turns each; final decode p50/p95 94/185 ms vs 99/284 ms (E). The 2 left: "oh" said alone before a ~600 ms pause (NeMo
+emits nothing for it; that fragment is dropped as empty) and "a" mid-stream. Files: `joint-E.txt`, `joint-F.txt`,
+`joint.py` in `NiteLM-assets\bench`. Rejected alternatives: re-decoding the whole turn (run D: seconds of backlog);
+overlapping previous audio into a fresh stream (needs text de-duplication at the seam, a duplicate risk).
+
+**Merge audit** (2026-12-12): KV state cannot go stale: `reuse_memory` keeps only the token prefix the new prompt shares
+(`shared_prefix`), so the merged prompt re-reads from the fragment on (exactness: `PromptReuseTest`). The interrupted
+partial answer is persisted in `runGeneration`'s `finally` before `generating = false`, and the Live screen only sends
+after that. Two defects found and fixed: (1) the replace dropped the last user message unconditionally, so a fragment
+whose send had failed would have deleted an earlier genuine turn; now `Conversation.continueTurn` replaces only the
+message the merged text starts with, a turn still waiting for the model is updated in place, and a failed merged send
+restores the fragment (`DomainTest.continuedTurnReplacesOnlyItsFragment`: no duplicate, earlier turn kept, noise re-ask
+stays one message); (2) the continue decision on the recognizer thread was not atomic with the answer's first audio, so
+~20 ms of it could play before being stopped; both now take `lock`. Run E predates these two fixes (they change no
+transcript); not re-measured on the device.
+
+**Acoustic status: not run.** 2026-12-12: the newly connected output is the OnePlus Nord Buds 2r (earbuds); a raw `MIC`
+probe during a 10 s clip read -39..-46 dBFS (room level), and an owner `smoke5` attempt at 00:37 captured 99 s with nothing
+audible (mostly digital zero, one -36 dBFS spike) and 0 turns (`mic-smoke5-owner.pcm`). Needs a loudspeaker as the
+Windows output.
+
+**Owner-spoken acoustic runs on `9408f85` (2026-12-12; no loudspeaker, so a person reads known prompts to the phone,
+`mic_accuracy.py --spoken`; NOT loudspeaker playback, not comparable to the injected runs).** CPH2719, uicheck build, airplane
+mode + Wi-Fi off verified ("no active network") and restored after each run (this phone keeps Wi-Fi up in airplane mode;
+the first offline attempt aborted on that and the switch now covers Wi-Fi). Thermal status 0 before every run (die 43-60 C).
+
+| Run | Prompts | Captured | Missed (inaudible/dropped) | Split | Stray | WER | Verdict |
+|---|---|---|---|---|---|---|---|
+| spoken-smoke5 | p01-05 | speech at -43..-58 dBFS, Silero <=0.64 s per sentence | 5 (2/3) | 0 | 0 | 100% | capture fail: speech far too quiet |
+| capture A/B | 1 sentence x 4 sources | all loud (voice -12, comm -10, recognition -16, mic -15 dBFS peak) | - | - | - | - | **void**: the clips decode to other speech, not the sentence (`asr-bench-owner-nemo-480.json`, ab-*), so they say nothing about the owner's voice |
+| spoken-smoke5b | p01-05 | continuous loud speech 78 of 105 s, no WAIT gaps | - | - | - | unscored | invalid: background speech; phone dropped off USB before transcripts were pulled |
+| **spoken-smoke5c** | p01-05 | 5/5 audible (-20..-24 dBFS) | **0** | **0** | 2 | **8.3%** (3/36) | **pass**: "said a timer", "can he explain how rainbow"; the 2 strays were real sound 30 s after the last prompt (-11 dBFS), not silence |
+| **spoken30b** | same 30 | 30/30 audible | **2** (0/2, VAD) | **0** | 0 | **18.0%** | **fail**: 2 one-word misses, first-word errors in 8 turns |
+| spoken30 | 30 mixed (8 with a mid-sentence pause, 7 one/two-word, 5 long) | 20 audible | 15 (10/5) | 3 | 1 | 111% | **invalid run** (owner confirmed after listening to the clips: other voices, not the prompts); speech in the windows (37 s by Silero) produced unrelated transcripts. Not a pass and not a recognition result; to be repeated |
+
+spoken30 stays in the record as an invalid run: the owner reviewed `spoken30-p03.wav`, `-p09.wav`, `-p25.wav` and they
+hold other voices, not the prompts.
+
+**spoken30b (2026-12-12 17:11-17:17, quiet room, owner reading; offline verified and restored; thermal status 0, die 43 C
+before / 63 C after; battery 13%):** 30/30 audible (-17..-32 dBFS), **missed 2** ("Wait", "Sure": captured at -29/-27 dBFS
+but Silero scores them speech for only 32/64 ms, under the 64 ms onset, so no turn started: a VAD miss on short
+one-syllable words, not capture), **split 0, stray 0, duplicates 0**, 9 continued turns (8 prompts with a mid-sentence pause
++ 1), **joint deletions 0** across the 8 pauses (word after the pause: 6 right, "octopuses"->"octopus", "fourteen"->"fort"),
+**WER 18.0%** (44/245 words, misses included). Final decode p50/p95/max **66/138/224 ms** (n=37). Errors concentrate at turn
+starts: 8 of 28 recognised turns have a wrong first word ("our core is the moon", "and he explained", "vastly good
+morning", "otty stup times"); turn middles and long sentences are near-clean (p29 26/26, p25 1 error in 21). Not a pass:
+2 misses and the onset errors are open defects.
+
+**Diagnosis (same day):** the spoken30b prompt windows (1 s lead, 0.5 s tail) decoded offline on the phone in one stream
+(`AsrBenchmarkTest`, set `owner`, `NiteLM-assets\bench\set-owner`) give **42 errors vs 44 live** on the same 245 words, with
+the same first-word errors ("our call is the moon", "ottier did", "fast good morning"). So the turn-start errors are in the
+audio and the model (accent or capture processing, not separated yet), not in Live's turn handling; no pipeline fix is
+claimed for them. "Sure" decodes right and "Wait" as "point" offline: those two misses are the VAD's. Silero on this
+recording: both one-word prompts start a turn at threshold .2-.3, none at .4-.5; nothing outside the prompts exceeded .19.
+
+**Short-word onset, attempt (uncommitted, 2026-12-12):** a second Silero at .3 may start a turn while nothing is answered
+(interruption keeps .5). Replay G had a bug (a turn it started ended a frame later on the .5 VAD's silence: 29 empty
+turns, first words lost, decode p95 1.2 s). Replay H, fixed (spoken30b replayed through `hear()`, same build otherwise):
+missed 2 -> **1** ("Sure" now heard, "Wait" still not), errors 44 -> **40**, but **1 new false turn**: "cannot" from a
+non-speech knock (-19 dBFS, Silero .10 on the PC) 7 s after p29. Trade-off not accepted yet; H latency not recorded (log
+rolled over). Evidence: `mic-spoken30b-replay-{G,H}.json`, `-G.log`. Rejected (owner: the sound after p29 is not a voice;
+a pitch check could not separate it, it was more periodic than "wait").
+
+**Short-word onset, adopted (2026-12-13):** keep Silero at .5 but, while nothing is answered, let a single 32 ms frame of
+speech start a turn (a second VAD with `minSpeechDuration` under one frame); interruption keeps two frames. On the PC this
+catches "wait" (1 frame over .5) and "sure" (2) and leaves the non-speech sound (max .10) alone. Phone replays, run at once
+on the owner's instruction (no cool-down; CPU 60-70 C; the phone was also busy: systemui ~100% CPU, 290 MB RAM free,
+3.2 GB swap, ChatGPT running):
+
+| Replay | Missed | Split | Stray | WER | Joint deletions | Continued | Final decode p50/p95/max |
+|---|---|---|---|---|---|---|---|
+| spoken30b I (owner audio; live run on `9408f85`: 2 missed, 44 errors) | **0** | 0 | 0 | 18.4% (45/245) | - | 2 (was 9) | 120 / 652 / 1112 ms |
+| inject30 J (vs F) | 0 | 0 | 0 | **2.71%** (= F) | **0** (F: 2) | 14 | 122 / 781 / 1790 ms (F: 94/185/217) |
+
+Mid-sentence pauses now mostly stay inside one turn (fewer continued turns, same text, 0 splits). Latency is **not
+attributed**: the slow decodes come in bursts while the phone was loaded and hot, and the change itself adds one Silero call
+per frame on the microphone thread, not on the recognizer's. Needs a like-for-like A/B on an idle phone before any latency
+claim; acoustic validation (owner-spoken 30 on this build) still owed. Evidence: `mic-spoken30b-replay-I.{json,log}`,
+`mic-inject30-replay-J.{json,log}`.
+
+**Latency A/B (2026-12-13, inject30, alternating builds on the same loaded phone: 78-86 C, thermal status 0-1, load
+average 22-31, launcher on screen):** `9408f85` vs `a5719f1`, two runs each, all four WER 2.71%, 0 missed/split/stray.
+Pooled final decode p50/p95/max: **old 126/392/4740 ms (n=104), fix 123/361/647 ms (n=86)**; per run old 132/424/4740 and
+122/339/853, fix 94/256/361 and 141/404/647. The fix adds no measurable latency; run J's slow bursts and the gap to F
+(94/185/217, cooler and less loaded) are the phone's load and heat. Evidence: `mic-inject30-replay-AB{1,2}-{base,fix}.{json,log}`,
+`apk-9408f85.apk`, `apk-a5719f1.apk`.
+
+**Acoustic validation on `a5719f1` (spoken30c, 2026-12-13 01:08, owner reading the 30 prompts in a quiet room; airplane
+mode + Wi-Fi off verified and restored; thermal status 0, CPU 83 C before / 53 C after, phone loaded, load average ~16):**
+30/30 audible (-22..-33 dBFS), **missed 0, split 0, stray 0, merge duplicates 0**, 6 continued turns, **joint deletions 0**
+across the 8 pauses, **WER 14.3%** (35/245; spoken30b on `9408f85`: 18.0% with 2 missed). Final decode p50/p95/max
+**64/149/169 ms** (n=36). Turn-taking passes. Recognition does not reach ChatGPT-class: first-word errors remain ("sir
+diamond for ten minutes", "ottier did"), one repeated word inside a single turn ("how far is is the moon"; not a merge,
+the turn was one stream; speaker or recognizer not separated), and the final consonant of two one-word turns is lost
+("sto", "wa"; spoken30b had "stop" right). Evidence: `mic-spoken30c{.json,-raw.json,.pcm,.log}`.
+
+**ASR diagnosis and model comparison (2026-12-13; owner audio decoded per clip on the phone with `AsrBenchmarkTest`;
+no TTS work).**
+
+*Capture.* Live's capture (`VOICE_COMMUNICATION` + `AcousticEchoCanceler` + the `NoiseSuppressor` Live enables itself)
+gates quiet sound to exact digital zero: in spoken30c, 13-46% of samples inside speech spans are exactly 0; onsets jump
+from 0 to full level ("What year": 0, 5, 3, 3486 per 10 ms peak), final releases fade into zeros ("Stop" -> "sto").
+Dual capture (`micProbe -e dual unprocessed`, two recorders at once, 12 diagnostic sentences, `diag-*.wav`): processed
+81% exact zeros vs unprocessed 2%. The first dual attempt captured no speech and is kept aside (`void-diag1`).
+
+*Models* (sherpa-onnx 2.0.3, all int8; licences: NeMo FastConformer CC-BY-4.0, Moonshine code and English weights MIT,
+LICENSE file read). WER on owner audio:
+
+| Set (words) | NeMo 480 ms (Live) | NeMo 80 ms | Whisper base.en | Moonshine base v2 |
+|---|---|---|---|---|
+| spoken30b clips, 1 s lead (245) | 17.1% | 15.5% | **14.3%** | 71.0% |
+| spoken30c clips, 1 s lead (245) | **13.5%** | 14.7% | 28.6% | 55.1% |
+| spoken30b, speech-trimmed | 20.4% | 15.5% | **13.5%** | 24.9% |
+| spoken30c, speech-trimmed | 16.3% | 22.4% | **14.7%** | 18.4% |
+| diag processed, cut at shared silences (51) | 17.6% | 23.5% | **11.8%** | 64.7% |
+| diag unprocessed, same cuts (51) | 19.6% | 13.7% | **9.8%** | 90.2% |
+| decode latency p50 (per clip) | 53-103 ms | 159-249 ms | 451-533 ms | 118-187 ms |
+
+Moonshine returns nothing when a clip has long silence around the speech (padded "Yes" and "Tell me a fun fact about
+octopuses" -> empty; trimmed -> both exact); in Live it would get VAD-trimmed turns. My energy trimming is crude and also
+cut speech (NeMo got worse trimmed), so the trimmed rows understate every model. **No candidate is near 5% on this
+speaker**; Whisper base.en is the most consistent (9.8-14.7%) but ~0.5 s per turn and not streaming. Unprocessed capture
+helped NeMo 80 and Whisper on the same speech and not NeMo 480: suggestive, 51 words, not conclusive. Next: a larger
+held-out owner set captured dual, and stronger models (Parakeet TDT 0.6B, Whisper small.en, Moonshine streaming medium),
+each needing a download. Evidence: `asr-bench-{owner,owner30c,towner,towner30c,diag*,tdiag*}-*.json`, `set-*`,
+`capture_dual.py`.
+
+**dev40 (2026-12-13): 40 new conversational sentences (257 words), owner reading, processed + unprocessed captured at
+the same moment (`dev40-*.wav`, `capture_dual.py`), cut at the same 40 Silero segments (+-300 ms) and decoded per segment
+on the phone; scored as one joined transcript with spelling-only normalization identical for every engine
+(`dev40_score.py`). Development set: model and capture are chosen on it; validation needs a fresh held-out set.**
+
+| Engine (licence) | Processed (Live) | Unprocessed | Decode p50 / p95 | Peak PSS |
+|---|---|---|---|---|
+| NeMo FastConformer 480 ms streaming (CC-BY-4.0, Live) | 22.2% | 23.0% | 72 / 161 ms | - |
+| NeMo 80 ms streaming | 21.0% | 21.4% | 207 / 297 ms | - |
+| Whisper base.en (MIT) | 17.9% | 16.0% | 364 / 546 ms | - |
+| Moonshine base v2 (MIT) | 23.7% | 20.2% | 116 / 172 ms | - |
+| **Parakeet TDT 0.6B v2 int8, offline (CC-BY-4.0)** | **8.2%** | **8.2%** | 286 / 501 ms (227 / 427) | ~880 MB |
+| Parakeet unified 0.6B int8 "560ms" (NVIDIA Open Model License) | 8.2% | 7.4% | 1315 / 3134 ms | ~920 MB |
+| Whisper small.en int8 (MIT) | not measured: the phone disconnected mid-run | | | ~925 MB |
+
+Parakeet TDT 0.6B cuts the error on the owner's speech to about a third of Live's current model; the remaining errors are
+mostly real ("ephemeral" -> "a female", "draining" -> "training", "No" -> "Know") plus spelling ("summarise"). It is
+offline (decodes the turn after it ends; ~230-290 ms on this phone, under the 900 ms response budget's ASR share but
+3-4x the streaming model's flush) and needs ~650 MB of model files and ~880 MB PSS while decoding: storage, RAM and
+low-end fallback must be decided before adoption. The unified "560ms" package is buffered, not cache-aware, and sherpa-onnx
+documents its ONNX build as non-streaming; at 1.3-1.7 s per turn it is rejected. Capture: processed vs unprocessed is
+within noise for Parakeet (8.2 / 8.2), so the noise suppressor's gating matters less to the strong model. ASR paused here
+on the owner's instruction (UI milestone first); next: Whisper small.en on dev40, RAM of the current Live pipeline for
+comparison, then a Parakeet integration (VAD turn -> offline decode, streaming NeMo kept for partials or as the low-end
+fallback) and held-out acoustic validation. Evidence: `asr-bench-dev40-*-*.json`, `rss-*.txt`.
+
+**Parakeet whole-turn decoding in Live (2026-12-13, emulator, x86_64 Android emulator, 4 GB; not a phone figure).**
+Whisper small.en on dev40 (emulator): 11.3% processed / 9.7% unprocessed at decode p50 ~730 ms; Parakeet TDT on the same
+clips 7.8% / 8.6% (phone: 8.2 / 8.2), p50 ~150 ms. Whisper small.en is rejected (less accurate, ~5x slower).
+`LiveVoice` now loads an optional whole-turn model from `voice/asr-en-final` (Parakeet TDT 0.6B v2 int8, `nemo_transducer`)
+when the streaming model is in place and over 1.5 GB is available: the streaming NeMo model still runs on every frame and
+decides the end of the turn (turn-taking unchanged); at the end, the turn's audio (pre-roll included; a continued turn's
+audio since its stream opened) is transcribed by Parakeet instead of reading the stream. Not installed by the app: no
+model delivery or manifest change. Replay of the whole dev40 processed capture (324 s, real time, `micTranscripts -e
+replay dev40`), streaming only vs with Parakeet:
+
+| | Turns | Missed | Split | Stray | Joint WER | ASR after end of turn p50 / p95 |
+|---|---|---|---|---|---|---|
+| NeMo 480 ms only (current Live) | 39 | 1 | 0 | 0 | 21.0% (54/257) | ~30 / 65 ms |
+| + Parakeet whole turn | 39 | 1 | 0 | 0 | **6.2% (16/257)** | 224 / 315 ms |
+
+Turn assignment was checked by hand: all 39 turns are one sentence each in order (sentence 11 "Hmm let me think about it"
+came as a turn and its continuation, joined by Live). The missed turn is sentence 5, "Okay": it is in the capture
+(~-39 dBFS, about 10 dB under the rest; both Parakeet and Whisper small.en read the 1.8 s slice as "Okay.") but Silero
+gives it at most 0.17 (threshold .5), and lifting the gain 6-18 dB before Silero does not change that (0.05-0.18). An
+open endpointing defect of Silero on a soft short word, not of recognition; not fixed. Remaining Parakeet errors:
+"could you" -> "could we", "No" -> "Know", "draining" -> "training", "a joke about computers" -> "a joke about
+Competer", "a flat tire" -> "the flat of tire", "reminder for my dentist appointment" -> "reminder from a dentist
+apartment", "how do you" -> "how do we", "What's a good" -> "What's good", a stutter ("my n neighbour"), an added "after".
+Emulator latency is x86, not the phone's: Parakeet adds ~200 ms to the end of each turn here (phone per-clip decode was
+230-290 ms p50); the phone figure, RAM and the response-time budget need measuring there. The 6.2% is a development-set
+figure (the set the model was chosen on). Held-out set for the acoustic validation: `tools/mic_heldout_en.tsv` (40 new
+sentences, 238 words, none from dev40 or mic_prompts_en), run with `mic_accuracy.py --spoken tools/mic_heldout_en.tsv
+<label> 40 --offline` after copying Parakeet to `files/voice/asr-en-final`. `mic_accuracy.py` now normalizes spelling only
+(digits, contractions, British spellings), identically for reference and recognizer. Evidence: `bench/emu/`,
+`replay_score.py`, `dev40-segments.json`, `set-okay/`. Evidence: `mic-spoken30b{.json,-raw.json,.pcm,.log}`. No joint-deletion, duplicate or latency figures are claimed from owner-spoken
+runs yet. Raw evidence: `mic-spoken-smoke5*.{json,pcm}`, `mic-spoken30*.{json,pcm}`, `capture-ab-*.wav`, `capture_ab.py`.
+
+**Thermal note:** the 85 C reading at the start of run E was the HAL `CPU` sensor (type 0; GPU/NPU/TPU/SOC report the
+same die value), raised by background media scanning and Spotify, not by the test; thermal status stayed 0 and no cooling
+device was active. Run E's latency may be inflated; its accuracy is not assumed unaffected. Before the tail700 run the die
+had cooled to 42 C.
+
+**Limitations (open):** merge-joint deletions (above); once first audio gets faster (target 900 ms), pauses longer than
+that become barge-ins again. Not yet measured: acoustic 5/5 and 30/30, real-voice accuracy through `VOICE_COMMUNICATION`
+(its processing outputs exact digital zeros below a gate: 81% of the 12-09 probe), offline with the network off.
+
+## P3: voice first audio (in progress)
+
+Pocket TTS int8, 2 threads, median of 5 (`TtsBenchmarkTest`); invalidated (pre-protocol), rerun queued:
+
+| Piece | First audio | RTF | Note |
+| --- | --- | --- | --- |
+| 5 chars | 453 ms | 0.78 | |
+| 29 chars | 1001 ms | 0.63 | |
+| 68 chars | 2096 ms | 0.62 | |
+| 119 chars | 3044 ms | 0.61 | |
+
+Cause (sherpa-onnx 2.0.3 source, `offline-tts-pocket-impl.h`): every latent frame of a piece is generated before any
+audio is decoded, so first audio = the whole piece. Flow steps 5 to 1 change it by ~10% only. Supertonic 3 int8
+(model OpenRAIL-M): slower (1.1 s for 5 chars, 6.7 s for 119; not streaming); rejected for now.
+
+Patch (`tools/sherpa-onnx/pocket-stream.patch`, build `tools/sherpa-onnx/build-patched.ps1`): decode audio every few
+frames while generating (first chunk 2 frames, then 15). Verified so far: builds against ONNX Runtime 1.28.2 that is
+byte-identical to the AAR's; 139/139 JNI exports and the same 6 dependencies as stock; all LOAD segments 16 KB aligned.
+Reproducibility: the build folder path was embedded (fixed with `-ffile-prefix-map`); then two builds differed only in the GNU build ID, because ThinLTO names promoted local symbols `.llvm.<hash of source path>` in `.symtab` and the build ID hashes the whole unstripped file. The code was identical (same SHA-256 with the build ID removed). Fixed by stripping at link (`-Wl,-s`). **Verified**: two clean builds in different folders give the same library
+(arm64 `106438E2...FAADD`) and AAR (`b5396e6f...7ced`); still 139/139 JNI exports, same 6 dependencies, 16 KB LOAD
+alignment. Native builds run at most 4 jobs, one at a time (`-Jobs`; 8 jobs ran the PC out of memory). Not yet
+accepted: needs seeded sample-level comparison with stock, chunk-boundary continuity, stop latency, memory loop, and a
+blind human listening test (`make_listening_test`), and no regression in any of them.
+
+## Phase 1A: session lifecycle and microphone privacy (2026-12-24/25, uncommitted, awaiting Codex review)
+
+Evidence, APKs, scripts and hashes: `C:\Users\User\NiteLM-assets\phase1a\` (start with `README.md`). Device: OnePlus
+CPH2719, Android 16, isolated package `com.allniteco.nitelm.phase1a`, Qwen3.5 0.8B Q4_K_M. The recorder and speaker are
+real; the questions are injected over the microphone's frames, so no timing here is microphone-to-speaker.
+
+Rules the code now keeps (`LiveVoice.kt`, `LivePlatform.kt`): each thread releases what only it uses, as its last task,
+with no time limit; one session's models at a time in the process (`SessionGate`), so **every `LiveVoice` must be
+stopped** or the next one waits; `Ended` is final and only a new session listens again; no callback after `stop()`.
+
+| Check | Old code (40b433b) | Phase 1A |
+| --- | --- | --- |
+| Lifecycle tests on the PC (real threads, fake models) | first 17 all fail, voice freed while speaking | 20/20, 500 random schedules; all 91 unit tests pass |
+| Another app takes the audio (phone) | still recording 5 s later | 6/6, recorder off in 112-141 ms, never back by itself |
+| Android silences the microphone (phone, privacy switch) | not run | session ends, recorder stopped 119 ms after Android marked it silenced (n = 1) |
+| Leaving the app (phone) | off in 1.0 s | off in 0.9-1.1 s |
+| Live opened and left 120 times in 10 ways (phone) | not run | 120/120, recorder off <= 156 ms, all released <= 1.9 s, main thread held <= 1.7 ms |
+| Live screen, 30 trips in 6 ways (phone) | not run | 30/30 |
+| 30 min conversation (phone) | not run | 157 turns, 52 talked over, 0 errors, no steady memory growth (see below) |
+
+The phone results are from the final build (`silenced-app.apk`, 2026-12-25). "Leaving the app" is from the build before the
+silenced-microphone fix; the screen test, which includes leaving, passed again on the final one.
+
+The 30 min session in numbers (thermal status 0, battery 31.6 to 34.1 C, on USB): speech heard to first token P50 2,029 /
+P95 2,702 ms; first audio P50 3,835 / P95 5,252 ms; barge-in P50 206 / P95 307 ms; 106 playback underruns; about 2.5 cores
+busy. **All far from the targets**; underruns were not compared with the old code over a long run. The build before the fix:
+137 turns, first audio P50 4,564 / P95 7,007 ms, at 33.5 to 35.4 C (thermal status 0 to 1), so not a like-for-like speedup.
+
+- Network: blocked at the start (checked from inside the app) and again from 15:06:09 to the end. A USB drop at 15:05 made the
+  script lift the block for up to a minute, so this run is not offline throughout; the 30 min run on the earlier build was.
+- Memory: native in use 2,550 MB, then 1,979 MB once the app freed its own idle chat model, then 2,550 MB again after the app
+  left the screen for 28 s and reloaded it on return (15:17:48). The test holds a second copy; the app alone has one.
+- A first attempt ended after 83 turns when another app took the audio; it does not count.
+
+Disproved: the old code does release the microphone when the app goes to the background.
+**Defect (P1), found by hand, fixed:** Live opened during an internet call was granted the audio and stayed open for 24 s,
+until closed, with a recorder Android marked `silenced` throughout (`device/manual.log`, `manual.audio.txt`). Nothing was
+heard, but Live did not say so. Now the session ends with `MIC_SILENCED` when Android reports the recorder silenced
+(`isClientSilenced`, Android 10 and newer). The new lifecycle test failed before the fix; on the phone it passes with the
+microphone switched off by the privacy switch (`device/fix-silenced.*`). Repeated by hand during a real
+internet call (`device/fix-call.*`): Live was opened twice and ended itself both times, the recorder stopped 27 and 39 ms after
+Android marked it silenced. What the screen said was not recorded.
+
+Not verified on the phone: Live started during a carrier phone call (audio refused from the start), access withdrawn while
+listening (OnePlus refuses `appops`/`pm grant` to ADB; the owner skipped the check by hand; PC tests cover the session ending, not Android reporting it), and anything acoustic. Fails before and after alike:
+`NavigationTest` `floatingDestinationsRetainTheDraftAndHomeBackStack`, `setupOpensModelStore`,
+`opensSettingsAndAppearance`, `opensModeSelector`.
+
+## Live screen redesign (2026-12-25)
+
+Voice companions and the language switch are gone; Live is English only. The stage is one bank of smoke that follows the
+voice's level and pitch, in the colour chosen in Settings. On the CPH2719: GPU 6 ms per frame (P99 7 ms), frame P50 13 ms
+at a 60 fps cap, 228 frames, microphone muted. `screenLifecycle` 6/6, now with pause and resume in place of the language
+switch, and a check that the chat behind Live cannot be reached. Pitch response was checked with injected levels only.
+Not checked: large text, animations turned off, phones older than Android 13 (their version was only drawn on this phone).
+
+## Hypotheses to test (from research, unverified)
+
+- A6: the platform echo canceller likely has no proper reference in MODE_NORMAL with USAGE_ASSISTANT; candidate fix is
+  MODE_IN_COMMUNICATION + USAGE_VOICE_COMMUNICATION + `setCommunicationDevice(speaker)`, which may lower TTS audio
+  quality. Must be measured: false barge-in rate over 5 min of playback at 50%/100% volume, barge-in latency x20.
+  Candidate implemented behind `LiveVoice(communication = true)` (default off); `LiveEchoTest#echoSoak`
+  (`-e communication`, `-e volume`, `-e minutes`) counts self-interruptions and self-heard turns per minute spoken.
+
+## Next actions
+
+0. P2b: connect a physical PC speaker, then `python tools/mic_accuracy.py <en-clean> smoke5 5` and `... ctl30 30`
+   (must report `audible` = n), and repeat with the phone's network off.
+1. Finish P2 measurements (Whisper baseline, en-other, en-noisy10, live endpointing, Omnilingual bn).
+2. Validate the patched Pocket TTS (above) and run the listening test with the owner.
+3. A6/A7 speaker and barge-in tests on the device.

@@ -1,0 +1,14 @@
+# 01 · Projects, persistence and Android UX
+
+## Implementation
+
+- Add data/NiteDatabase.kt, data/ChatRepository.kt, data/LegacySnapshotMigration.kt, entities and DAOs. Update core/{Domain,LocalStore,NiteViewModel}.kt and ui/{NiteApp,HomeScreen,ConversationDrawer,Screens,ChatMenu}.kt, app/build.gradle.kts and version catalog. Select stable Room 2.8 family, compatible KSP, exported schemas and room-testing. Record exact resolved versions in the implementation change. The legacy reader remains a recovery adapter.
+- Schema: Project(id, title, createdAt, archivedAt); Thread(id, projectId, title, parentId?, pinned, bookmarked, updatedAt); Message(id, threadId, ordinal, role, text, incomplete, demo, generationId?); AppState for active thread and migration marker. Enforce foreign keys and unique thread ordinal. Keep existing message and thread IDs. Map each exact legacy label to a deterministic namespaced ID. Keep spelling and existing settings.
+- Read immutable JSON and validate before writing. Insert rows and marker with source digest atomically. Preserve invalid original bytes and expose export/retry. Retry uncommitted migration. After commit Room is authoritative. No indefinite dual writes or destructive fallback. Explicitly distinguish modern NiteLM migration from existing legacy NiteScan recovery.
+- Persist user turn and assistant placeholder in one transaction. Keep streamed tokens in UI state. Checkpoint partial text at most once per second plus terminal and lifecycle flush. On restart recover abandoned placeholders as incomplete. Terminal writes match generation ID and are idempotent.
+- Preserve search, pin, bookmark, branch, duplicate, rename, share, Markdown export and settings. Branch through the selected ordinal with new row IDs. Move by project ID. Archive preserves access. Search supports Unicode and bounded paging. First-use model card shows download size, storage fit, host, and offline import as a distinct action.
+- Compact drawer and sheet, expanded list-detail. Existing Nite shapes, theme and reduced motion. Preserve drafts, IME and back behavior across rotation. Explicit accessibility actions for swipe or long-press alternatives, 48 dp targets, RTL, keyboard traversal and 200% system font.
+
+## Gates and rollback
+
+Add LegacySnapshotMigrationTest, ChatRepositoryTest, ProjectNavigationTest. Extend ConversationStorage, Navigation, LocalSettings and ProductionJourney. Exercise 10k messages, exact IDs and ordering, corrupt and duplicate IDs, disk full, interrupted migration, retry, wrong generation callback, branch and preferences. Warm project list p95 ≤300 ms with 100 projects and 10k messages on reference. Migration p95 ≤5 s with progress and zero main-thread disk I/O. On precommit failure use preserved legacy recovery. After writes roll back UI via a forward build that still reads Room, or provide export. A stale JSON snapshot cannot be made authoritative.

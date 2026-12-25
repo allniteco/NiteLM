@@ -269,7 +269,7 @@ fun NiteApp(
         }
     }
 
-    NiteTheme(state.preferences) {
+    NiteTheme(state.preferences, Tint.named(state.tint)) {
         val colors = MaterialTheme.colorScheme
         val emptyChat = state.ready && state.active?.messages.isNullOrEmpty()
         val showEmptyHome = emptyChat && route == Destination.Chat
@@ -401,7 +401,7 @@ fun NiteApp(
                     // from the top of the screen to the header's bottom edge (no frosted glass).
                     if (!showEmptyHome) Box(
                         Modifier.align(Alignment.TopCenter).fillMaxWidth().height(headerHeight + 24.dp)
-                            .background(Brush.verticalGradient(listOf(colors.background, Color.Transparent))),
+                            .background(Brush.verticalGradient(0f to colors.background, .7f to colors.background.copy(alpha = .94f), 1f to Color.Transparent)),
                     )
                     // The header belongs to the page in the reference, so it moves with the same transition.
                     transition.AnimatedContent(Modifier.fillMaxWidth().align(Alignment.TopCenter), transitionSpec = pageTransition) { route ->

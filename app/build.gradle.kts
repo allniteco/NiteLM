@@ -22,9 +22,11 @@ fun publicHttpsProperty(name: String, defaultUrl: String? = null): String {
     return value
 }
 // NiteLM Live's speech runtime (Apache-2.0, bundles ONNX Runtime, MIT): the official sherpa-onnx Android release, pinned by
-// SHA-256 and cached outside the build directory. Pass -PnitelmSherpaAar=<path> to use a verified local copy instead.
+// SHA-256 and cached outside the build directory. Pass -PnitelmSherpaAar=<path> to use a verified local copy instead;
+// a locally rebuilt AAR (e.g. the patched Pocket TTS in docs/LIVE_LEDGER.md) also needs its own -PnitelmSherpaSha256.
 val sherpaVersion = "2.0.3"
-val sherpaSha256 = "4c766e2e74c9d33d595338c21fe3b305c73ba45d47e96a235675c33142a2ec50"
+val sherpaSha256 = providers.gradleProperty("nitelmSherpaSha256").orNull?.lowercase()
+    ?: "4c766e2e74c9d33d595338c21fe3b305c73ba45d47e96a235675c33142a2ec50"
 val sherpaAar: File = providers.gradleProperty("nitelmSherpaAar").map { file(it) }.orNull
     ?: gradle.gradleUserHomeDir.resolve("caches/nitelm/sherpa-onnx-$sherpaVersion.aar")
 fun sha256(file: File): String = file.inputStream().use { input ->
@@ -83,6 +85,8 @@ android {
             buildConfigField("boolean", "PRODUCTION_MODEL_GATE", "true")
         }
     }
+    // Host tests run LiveVoice, whose only Android calls are Log and SystemClock.
+    testOptions { unitTests.isReturnDefaultValues = true }
     lint { abortOnError = true }
 }
 androidComponents {
