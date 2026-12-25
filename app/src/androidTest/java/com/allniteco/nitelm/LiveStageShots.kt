@@ -52,6 +52,17 @@ class LiveStageShots {
         // The same speech level at a low and a high pitch: the smoke should differ only by pitch.
         shoot(LiveMood.Speaking, .6f, 90f, "pitch-low")
         shoot(LiveMood.Speaking, .6f, 340f, "pitch-high")
+        // Loud speech must not light the screen up: the average over a few seconds stays that of listening.
+        fun brightness(m: LiveMood, level: Float, hz: Float) = (1..6).map {
+            instrumentation.runOnMainSync { repeat(45) { motion.step(1 / 60f, level, m, hz) } }
+            settle()
+            val shot = Bitmap.createScaledBitmap(instrumentation.uiAutomation.takeScreenshot().copy(Bitmap.Config.ARGB_8888, false), 54, 120, true)
+            IntArray(54 * 120).also { shot.getPixels(it, 0, 54, 0, 0, 54, 120) }.map { (it shr 16 and 255) + (it shr 8 and 255) + (it and 255) }.average()
+        }.average()
+        val listening = brightness(LiveMood.Listening, .02f, 0f)
+        val speaking = brightness(LiveMood.Speaking, .9f, 200f)
+        android.util.Log.i("NiteLiveSession", "BRIGHTNESS listening $listening speaking $speaking")
+        org.junit.Assert.assertTrue("listening $listening, speaking $speaking", speaking < listening * 1.3)
         for (t in Tint.entries) {
             instrumentation.runOnMainSync { tint.value = t }
             shoot(LiveMood.Speaking, .5f, 160f, "tint-${t.name.lowercase()}")

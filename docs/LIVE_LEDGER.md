@@ -472,6 +472,11 @@ at a 60 fps cap, 228 frames, microphone muted. `screenLifecycle` 6/6, now with p
 switch, and a check that the chat behind Live cannot be reached. Pitch response was checked with injected levels only.
 Not checked: large text, animations turned off, phones older than Android 13 (their version was only drawn on this phone).
 
+Smoke movement, same day: modelled on frames captured from ChatGPT voice on the CPH2719 (the bank heaves and tilts at random,
+no net drift, brightness 0.77 at rest and 0.78 speaking). Ours now sloshes the same way and follows pitch through a loose
+spring. Mean screen brightness, injected levels: listening 105.7, loud speech 108.7 of 765 (first attempt failed the check at
+97.8 and 134.2). GPU P50 7 / P99 8 ms, frame P50 17 / P99 23 ms, before the brightness fix. `screenLifecycle` 6/6.
+
 ## Hypotheses to test (from research, unverified)
 
 - A6: the platform echo canceller likely has no proper reference in MODE_NORMAL with USAGE_ASSISTANT; candidate fix is
