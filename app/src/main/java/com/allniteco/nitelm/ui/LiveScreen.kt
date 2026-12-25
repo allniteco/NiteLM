@@ -62,6 +62,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -97,6 +98,23 @@ import com.allniteco.nitelm.core.UiState
 import com.allniteco.nitelm.core.nextUtterance
 
 /**
+ * What one voice session heard and is answering. Every session gets its own, so whatever an older one still reports
+ * cannot reach the conversation of the next.
+ */
+@Stable
+private class LiveTurns {
+    var problem by mutableStateOf<String?>(null)
+    /** The answer being spoken, by message id, and how much of it has been handed to the voice. */
+    var answerId by mutableStateOf<String?>(null)
+    var awaitingAnswer by mutableStateOf(false)
+    var spoken by mutableIntStateOf(0)
+    var heard by mutableStateOf<String?>(null)
+    var pending by mutableStateOf<String?>(null)
+    /** [pending] continues the turn already sent, and takes its place. */
+    var replacing by mutableStateOf(false)
+}
+
+/**
  * NiteLM Live: a spoken conversation with your voice companion, entirely on the device. It listens all the time, answers when you
  * pause, and stops the moment you talk over it. Turns are saved in the current conversation like typed messages.
  * The microphone runs only while this screen is in front.
@@ -112,64 +130,64 @@ internal fun LiveScreen(state: UiState, vm: NiteViewModel, onClose: () -> Unit) 
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
     LaunchedEffect(Unit) { if (!granted) permission.launch(Manifest.permission.RECORD_AUDIO) }
     BackHandler(onBack = onClose)
-    // Privacy: leaving the app ends the session, so the microphone is never open in the background.
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { onClose() }
-
     val missing = remember(bangla) { LiveVoice.missing(context, bangla) }
-    var problem by remember { mutableStateOf<String?>(null) }
-    /** The answer being spoken, by message id, and how much of it has been handed to the voice. */
-    var answerId by remember { mutableStateOf<String?>(null) }
-    var awaitingAnswer by remember { mutableStateOf(false) }
-    var spoken by remember { mutableIntStateOf(0) }
-    var heard by remember { mutableStateOf<String?>(null) }
-    var pending by remember { mutableStateOf<String?>(null) }
-    /** [pending] continues the turn already sent, and takes its place. */
-    var replacing by remember { mutableStateOf(false) }
     val main = remember { Handler(Looper.getMainLooper()) }
+    /** A session that ended by itself is only replaced when the person taps Resume. */
+    var attempt by remember { mutableIntStateOf(0) }
 
-    val voice = remember(bangla, granted, missing) {
-        if (!granted || missing != null) null else LiveVoice(context, bangla,
-            onHeard = { text -> main.post { pending = text; replacing = false; heard = text } },
-            onInterrupt = { main.post { answerId = null; awaitingAnswer = false; vm.stop() } },
-            onError = { message -> main.post { problem = message } },
+    val (voice, turns) = remember(bangla, granted, missing, attempt) {
+        val turns = LiveTurns()
+        val voice = if (!granted || missing != null) null else LiveVoice(context, bangla,
+            onHeard = { text -> turns.pending = text; turns.replacing = false; turns.heard = text },
+            onInterrupt = { turns.answerId = null; turns.awaitingAnswer = false; vm.stop() },
+            onError = { message -> turns.problem = message },
             // Not sent yet: the continuation simply grows the waiting turn.
-            onContinued = { text -> main.post { if (pending == null) replacing = true; pending = text; heard = text } })
+            onContinued = { text -> if (turns.pending == null) turns.replacing = true; turns.pending = text; turns.heard = text },
+            onEnded = { reason ->
+                turns.problem = reason
+                turns.pending = null; turns.answerId = null; turns.awaitingAnswer = false
+                vm.stopLive()
+            },
+            callbacks = { main.post(it) })
+        voice to turns
     }
     DisposableEffect(voice) {
-        problem = null
-        if (voice != null && !LiveVoice.hasMemory(context)) problem = "Memory is low: close other apps if NiteLM Live is slow"
+        if (voice != null && !LiveVoice.hasMemory(context)) turns.problem = "Memory is low: close other apps if NiteLM Live is slow"
         voice?.start()
-        onDispose { voice?.stop(); vm.stop() }
+        onDispose { voice?.stop(); vm.stopLive() }
     }
+    // Privacy: leaving the app ends the session, so the microphone is never open in the background. Stopped here, not by
+    // onClose alone: Compose does not recompose a stopped activity, so the effect above would wait for its return.
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { voice?.stop(); vm.stopLive(); onClose() }
     val live = voice?.state?.collectAsState()?.value ?: LiveState.Loading
 
     // A finished turn is sent as soon as the previous answer has stopped.
-    LaunchedEffect(pending, state.generating, state.canSend) {
-        val text = pending ?: return@LaunchedEffect
+    LaunchedEffect(turns, turns.pending, state.generating, state.canSend) {
+        val text = turns.pending ?: return@LaunchedEffect
         if (state.generating) return@LaunchedEffect
-        pending = null
-        if (vm.sendLive(text, bangla, replacing)) { awaitingAnswer = true; spoken = 0 } else voice?.finishAnswer()
+        turns.pending = null
+        if (vm.sendLive(text, bangla, turns.replacing)) { turns.awaitingAnswer = true; turns.spoken = 0 } else voice?.finishAnswer()
     }
-    LaunchedEffect(state.streamingId) {
-        if (awaitingAnswer && state.streamingId != null) { answerId = state.streamingId; awaitingAnswer = false; spoken = 0 }
+    LaunchedEffect(turns, state.streamingId) {
+        if (turns.awaitingAnswer && state.streamingId != null) { turns.answerId = state.streamingId; turns.awaitingAnswer = false; turns.spoken = 0 }
     }
     // Each sentence is spoken as soon as it has been written (and passed review).
     val preview by vm.streamingPreview.collectAsState()
-    LaunchedEffect(preview, answerId) {
-        if (answerId == null || state.streamingId != answerId) return@LaunchedEffect
+    LaunchedEffect(turns, preview, turns.answerId) {
+        if (turns.answerId == null || state.streamingId != turns.answerId) return@LaunchedEffect
         while (true) {
-            val (piece, end) = nextUtterance(preview, spoken, final = false) ?: break
+            val (piece, end) = nextUtterance(preview, turns.spoken, final = false) ?: break
             voice?.speak(piece)
-            spoken = end
+            turns.spoken = end
         }
     }
-    LaunchedEffect(state.generating) {
-        val id = answerId ?: return@LaunchedEffect
+    LaunchedEffect(turns, state.generating) {
+        val id = turns.answerId ?: return@LaunchedEffect
         if (state.generating) return@LaunchedEffect
         val text = state.active?.messages?.firstOrNull { it.id == id }?.text.orEmpty()
-        nextUtterance(text, spoken, final = true)?.let { voice?.speak(it.first) }
+        nextUtterance(text, turns.spoken, final = true)?.let { voice?.speak(it.first) }
         voice?.finishAnswer()
-        answerId = null
+        turns.answerId = null
     }
 
     val companion = VoiceCompanion.named(state.companion)
@@ -182,6 +200,7 @@ internal fun LiveScreen(state: UiState, vm: NiteViewModel, onClose: () -> Unit) 
     // Low-memory phones and Android before 13 get the drawn smoke instead of the shader.
     val simple = remember { context.getSystemService(ActivityManager::class.java).isLowRamDevice || Build.VERSION.SDK_INT < 33 }
     var muted by remember(voice) { mutableStateOf(false) }
+    val ended = live == LiveState.Ended
     val mood = when {
         muted -> LiveMood.Held
         else -> when (live) {
@@ -190,6 +209,7 @@ internal fun LiveScreen(state: UiState, vm: NiteViewModel, onClose: () -> Unit) 
             LiveState.Hearing -> LiveMood.Hearing
             LiveState.Thinking -> LiveMood.Thinking
             LiveState.Speaking -> LiveMood.Speaking
+            LiveState.Ended -> LiveMood.Held
         }
     }
     val motion = remember { LiveMotion() }
@@ -218,7 +238,7 @@ internal fun LiveScreen(state: UiState, vm: NiteViewModel, onClose: () -> Unit) 
     val status = when {
         !granted -> "NiteLM Live needs the microphone"
         missing != null -> "Voice models for ${if (bangla) "Bangla" else "English"} aren't installed on this device"
-        problem != null -> problem!!
+        turns.problem != null -> turns.problem!!
         muted -> "On hold"
         else -> when (live) {
             LiveState.Loading -> "Getting ready"
@@ -226,10 +246,11 @@ internal fun LiveScreen(state: UiState, vm: NiteViewModel, onClose: () -> Unit) 
             LiveState.Hearing -> "Listening"
             LiveState.Thinking -> "Thinking"
             LiveState.Speaking -> "Speak anytime to interrupt"
+            LiveState.Ended -> "Paused"
         }
     }
-    val answer = answerId?.let { preview.takeIf { state.streamingId == answerId } }
-        ?: state.active?.messages?.lastOrNull()?.takeIf { !it.user && heard != null }?.text
+    val answer = turns.answerId?.let { preview.takeIf { state.streamingId == turns.answerId } }
+        ?: state.active?.messages?.lastOrNull()?.takeIf { !it.user && turns.heard != null }?.text
     val ink = colors.onBackground
     val stage = stageColor(companion, dark, colors.background)
 
@@ -284,7 +305,7 @@ internal fun LiveScreen(state: UiState, vm: NiteViewModel, onClose: () -> Unit) 
                 // Live transcript: what was heard, and the answer as it is spoken.
                 Column(Modifier.weight(1f).fillMaxWidth().padding(top = 16.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    heard?.let { Text(it, style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp), color = ink.copy(alpha = .55f), textAlign = TextAlign.Center) }
+                    turns.heard?.let { Text(it, style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp), color = ink.copy(alpha = .55f), textAlign = TextAlign.Center) }
                     answer?.takeIf { it.isNotBlank() }?.let {
                         Text(it, style = MaterialTheme.typography.bodyLarge, color = ink, textAlign = TextAlign.Center)
                     }
@@ -293,9 +314,12 @@ internal fun LiveScreen(state: UiState, vm: NiteViewModel, onClose: () -> Unit) 
                 Row(Modifier.padding(top = 12.dp, bottom = 20.dp).graphicsLayer {
                     alpha = controls.value; translationY = (1f - controls.value) * 28.dp.toPx()
                 }, horizontalArrangement = Arrangement.spacedBy(56.dp)) {
-                    LiveControl(if (muted) "Resume" else "Hold", if (muted) NiteIcons.Play else NiteIcons.Pause,
+                    LiveControl(if (muted || ended) "Resume" else "Hold", if (muted || ended) NiteIcons.Play else NiteIcons.Pause,
                         if (dark) Color.White.copy(alpha = .14f) else Color.Black.copy(alpha = .07f), ink, enabled = voice != null) {
-                        muted = !muted; voice?.muted = muted
+                        if (ended) {
+                            granted = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                            attempt++
+                        } else { muted = !muted; voice?.muted = muted }
                     }
                     LiveControl("End", NiteIcons.Close, Color(0xFFE5484D), Color.White, onClick = onClose)
                 }

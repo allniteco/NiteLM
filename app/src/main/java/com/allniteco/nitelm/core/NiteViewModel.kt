@@ -603,6 +603,12 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** NiteLM Live ended: its answer stops, and a turn still waiting for the model to load is no longer answered. */
+    fun stopLive() {
+        if (pendingVoice != null) { pendingGeneration = null; pendingVoice = null }
+        stop()
+    }
+
     fun stop() {
         if (!mutable.value.generating || cancelRequested) return
         cancelRequested = true

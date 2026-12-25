@@ -188,6 +188,10 @@ class AsrBenchmarkTest {
         }
     }
 
+    /** One Live session holds the speech models at a time: without this the next test would wait for them forever. */
+    private var live: LiveVoice? = null
+    @org.junit.After fun releaseLive() { live?.stop() }
+
     /** The Live screen's listening, fed [samples] in real time and then silence until the turn is heard. */
     private fun live(bangla: Boolean, onTurn: () -> Unit): (FloatArray) -> Triple<String, Long, Long> {
         val heard = java.util.concurrent.LinkedBlockingQueue<Pair<String, Long>>()
@@ -195,6 +199,7 @@ class AsrBenchmarkTest {
         val streamDir = args.getString("stream")?.let { File(target.filesDir, "asr-models/$it") }
         streamDir?.listFiles()?.filter { it.extension == "onnx" || it.name == "tokens.txt" }?.forEach { identity.use(it.path) }
         val voice = LiveVoice(target, bangla, { heard.put(it to SystemClock.elapsedRealtime()) }, {}, {}, streamingModel = streamDir)
+        live = voice
         voice.load()
         recordVoiceFiles(identity, target.filesDir, bangla)
         return { samples ->

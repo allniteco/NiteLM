@@ -85,6 +85,8 @@ android {
             buildConfigField("boolean", "PRODUCTION_MODEL_GATE", "true")
         }
     }
+    // Host tests run LiveVoice, whose only Android calls are Log and SystemClock.
+    testOptions { unitTests.isReturnDefaultValues = true }
     lint { abortOnError = true }
 }
 androidComponents {

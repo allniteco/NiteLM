@@ -416,6 +416,54 @@ alignment. Native builds run at most 4 jobs, one at a time (`-Jobs`; 8 jobs ran 
 accepted: needs seeded sample-level comparison with stock, chunk-boundary continuity, stop latency, memory loop, and a
 blind human listening test (`make_listening_test`), and no regression in any of them.
 
+## Phase 1A: session lifecycle and microphone privacy (2026-12-24/25, uncommitted, awaiting Codex review)
+
+Evidence, APKs, scripts and hashes: `C:\Users\User\NiteLM-assets\phase1a\` (start with `README.md`). Device: OnePlus
+CPH2719, Android 16, isolated package `com.allniteco.nitelm.phase1a`, Qwen3.5 0.8B Q4_K_M. The recorder and speaker are
+real; the questions are injected over the microphone's frames, so no timing here is microphone-to-speaker.
+
+Rules the code now keeps (`LiveVoice.kt`, `LivePlatform.kt`): each thread releases what only it uses, as its last task,
+with no time limit; one session's models at a time in the process (`SessionGate`), so **every `LiveVoice` must be
+stopped** or the next one waits; `Ended` is final and only a new session listens again; no callback after `stop()`.
+
+| Check | Old code (40b433b) | Phase 1A |
+| --- | --- | --- |
+| Lifecycle tests on the PC (real threads, fake models) | first 17 all fail, voice freed while speaking | 20/20, 500 random schedules; all 91 unit tests pass |
+| Another app takes the audio (phone) | still recording 5 s later | 6/6, recorder off in 112-141 ms, never back by itself |
+| Android silences the microphone (phone, privacy switch) | not run | session ends, recorder stopped 119 ms after Android marked it silenced (n = 1) |
+| Leaving the app (phone) | off in 1.0 s | off in 0.9-1.1 s |
+| Live opened and left 120 times in 10 ways (phone) | not run | 120/120, recorder off <= 156 ms, all released <= 1.9 s, main thread held <= 1.7 ms |
+| Live screen, 30 trips in 6 ways (phone) | not run | 30/30 |
+| 30 min conversation (phone) | not run | 157 turns, 52 talked over, 0 errors, no steady memory growth (see below) |
+
+The phone results are from the final build (`silenced-app.apk`, 2026-12-25). "Leaving the app" is from the build before the
+silenced-microphone fix; the screen test, which includes leaving, passed again on the final one.
+
+The 30 min session in numbers (thermal status 0, battery 31.6 to 34.1 C, on USB): speech heard to first token P50 2,029 /
+P95 2,702 ms; first audio P50 3,835 / P95 5,252 ms; barge-in P50 206 / P95 307 ms; 106 playback underruns; about 2.5 cores
+busy. **All far from the targets**; underruns were not compared with the old code over a long run. The build before the fix:
+137 turns, first audio P50 4,564 / P95 7,007 ms, at 33.5 to 35.4 C (thermal status 0 to 1), so not a like-for-like speedup.
+
+- Network: blocked at the start (checked from inside the app) and again from 15:06:09 to the end. A USB drop at 15:05 made the
+  script lift the block for up to a minute, so this run is not offline throughout; the 30 min run on the earlier build was.
+- Memory: native in use 2,550 MB, then 1,979 MB once the app freed its own idle chat model, then 2,550 MB again after the app
+  left the screen for 28 s and reloaded it on return (15:17:48). The test holds a second copy; the app alone has one.
+- A first attempt ended after 83 turns when another app took the audio; it does not count.
+
+Disproved: the old code does release the microphone when the app goes to the background.
+**Defect (P1), found by hand, fixed:** Live opened during an internet call was granted the audio and stayed open for 24 s,
+until closed, with a recorder Android marked `silenced` throughout (`device/manual.log`, `manual.audio.txt`). Nothing was
+heard, but Live did not say so. Now the session ends with `MIC_SILENCED` when Android reports the recorder silenced
+(`isClientSilenced`, Android 10 and newer). The new lifecycle test failed before the fix; on the phone it passes with the
+microphone switched off by the privacy switch (`device/fix-silenced.*`). Repeated by hand during a real
+internet call (`device/fix-call.*`): Live was opened twice and ended itself both times, the recorder stopped 27 and 39 ms after
+Android marked it silenced. What the screen said was not recorded.
+
+Not verified on the phone: Live started during a carrier phone call (audio refused from the start), access withdrawn while
+listening (OnePlus refuses `appops`/`pm grant` to ADB; the owner skipped the check by hand; PC tests cover the session ending, not Android reporting it), and anything acoustic. Fails before and after alike:
+`NavigationTest` `floatingDestinationsRetainTheDraftAndHomeBackStack`, `setupOpensModelStore`,
+`opensSettingsAndAppearance`, `opensModeSelector`.
+
 ## Hypotheses to test (from research, unverified)
 
 - A6: the platform echo canceller likely has no proper reference in MODE_NORMAL with USAGE_ASSISTANT; candidate fix is
