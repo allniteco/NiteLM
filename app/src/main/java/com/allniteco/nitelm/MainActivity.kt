@@ -1,5 +1,6 @@
 package com.allniteco.nitelm
 
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.animation.ValueAnimator
@@ -39,6 +40,7 @@ class MainActivity : ComponentActivity() {
             launchReleased = false
             configureLaunchTransition { launchReleased = true }
         }
+        if (savedInstanceState == null) receive(intent)
         setContent {
             val state by vm.state.collectAsStateWithLifecycle()
             LaunchedEffect(state.ready, state.preferences.theme) { if (state.ready) applyNightMode(state.preferences.theme) }
@@ -49,6 +51,25 @@ class MainActivity : ComponentActivity() {
                     launchReleased = launchReleased,
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        receive(intent)
+    }
+
+    /** Text or a file shared from another app. */
+    private fun receive(intent: Intent?) {
+        // Opened again from recents, the old share is not repeated.
+        if (intent == null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        when (intent.action) {
+            Intent.ACTION_SEND -> {
+                val file = androidx.core.content.IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, android.net.Uri::class.java)
+                val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+                if (file != null || text != null) vm.receive(text, file)
+            }
+            Intent.ACTION_PROCESS_TEXT -> intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()?.let { vm.receive(it, null) }
         }
     }
 

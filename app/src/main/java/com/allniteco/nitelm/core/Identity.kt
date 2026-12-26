@@ -1,5 +1,7 @@
 package com.allniteco.nitelm.core
 
+import com.allniteco.nitelm.distribution.ModelCatalog
+
 private val plainName = Regex("""[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}""")
 
 /**
@@ -18,7 +20,8 @@ private fun underlying(model: String?): String {
         ?: return "an open-source language model"
     // Who made what, as plain positive facts: small models turn "not by AllNite Co." into "I was not made by AllNite Co.",
     // and without a maker they credit AllNite Co. with the model.
-    val maker = if (base.startsWith("qwen", ignoreCase = true)) " made by Alibaba's Qwen team" else ""
+    val maker = if (base.startsWith("qwen", ignoreCase = true)) " made by Alibaba's Qwen team"
+    else ModelCatalog.artifacts.firstOrNull { it.name == base }?.let { " made by ${it.publisher}" }.orEmpty()
     return "$base, an open-source model$maker"
 }
 

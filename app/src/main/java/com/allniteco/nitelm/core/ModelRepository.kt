@@ -7,6 +7,7 @@ import com.allniteco.nitelm.BuildConfig
 import com.allniteco.nitelm.distribution.DownloadRejected
 import com.allniteco.nitelm.distribution.HuggingFaceTransfer
 import com.allniteco.nitelm.distribution.ModelArtifact
+import com.allniteco.nitelm.distribution.MAX_MODEL_BYTES
 import com.allniteco.nitelm.distribution.ModelCatalog
 import com.allniteco.nitelm.distribution.REFERENCE_SHA256
 import com.allniteco.nitelm.distribution.STORAGE_RESERVE
@@ -29,7 +30,21 @@ internal fun requireAdmittedModel(hash: String, bytes: Long, production: Boolean
 
 data class ModelSelection(val uri: Uri, val name: String, val size: Long?,
     val architecture: String? = null, val modelName: String? = null, val preflightError: String? = null)
-data class LocalModel(val sha256: String, val name: String, val architecture: String, val size: Long) {
+/** Whether a model can write its reasoning before the answer: never, when asked to, or every time. */
+enum class Reasoning { None, Optional, Always }
+
+private val reasonsAlways = Regex("""(?i)\b(r1|reasoning|thinking|qwq)\b""")
+
+/** Read from the chat template: a switch means the model reasons on request; the reasoning models without one always do. */
+internal fun reasoningOf(name: String, template: String?): Reasoning = when {
+    template == null -> Reasoning.None
+    "enable_thinking" in template && "<think>" in template -> Reasoning.Optional
+    "think>" in template && reasonsAlways.containsMatchIn(name) -> Reasoning.Always
+    else -> Reasoning.None
+}
+
+data class LocalModel(val sha256: String, val name: String, val architecture: String, val size: Long,
+    val reasoning: Reasoning = Reasoning.Optional) {
     val referenceArtifact get() = sha256 == ModelRepository.REFERENCE_SHA
     val label get() = ModelRepository.knownLabel(sha256) ?: "$architecture · user import"
 }
@@ -54,7 +69,7 @@ class ModelRepository(private val context: Context) {
             val metadata = readGguf(source)
             val architecture = metadata["general.architecture"]
             selected.copy(architecture = architecture, modelName = metadata["general.name"]?.take(100),
-                preflightError = if (architecture != ARCHITECTURE) "This GGUF architecture is unsupported" else null)
+                preflightError = if (!chats(metadata)) "This file is not a chat model NiteLM can run" else null)
         } catch (e: IOException) {
             selected.copy(preflightError = "The GGUF header could not be read")
         } catch (e: IllegalArgumentException) {
@@ -144,7 +159,7 @@ class ModelRepository(private val context: Context) {
     }
 
     internal fun installVerified(source: File, artifact: ModelArtifact, check: () -> Unit) {
-        if (!artifact.enabled) throw DownloadRejected("This model is not enabled for download")
+        if (!artifact.available) throw DownloadRejected("This model is not enabled for download")
         if (!directory.isDirectory && !directory.mkdirs()) throw DownloadRejected("Could not create model storage")
         HuggingFaceTransfer.verify(source, artifact.bytes, artifact.sha256, check)
         val model = try {
@@ -196,26 +211,34 @@ class ModelRepository(private val context: Context) {
     private fun inspect(file: File, hash: String): LocalModel {
         val metadata = readGguf(file.inputStream())
         val architecture = metadata["general.architecture"]
-        if (architecture != ARCHITECTURE) throw IOException("Unsupported GGUF architecture: ${architecture ?: "unknown"}")
-        val name = knownArtifacts.entries.firstOrNull { it.value.first == hash }?.key?.removeSuffix("-Q4_K_M.gguf")
+        if (architecture == null || !chats(metadata)) throw IOException("Unsupported GGUF architecture: ${architecture ?: "unknown"}")
+        val name = ModelCatalog.artifacts.firstOrNull { it.sha256 == hash }?.name
             ?: metadata["general.name"]?.take(100) ?: "Imported model"
-        return LocalModel(hash, name, architecture, file.length())
+        return LocalModel(hash, name, architecture, file.length(), reasoningOf(name, metadata[TEMPLATE]))
     }
 
     companion object {
         private val SHA256 = Regex("[0-9a-f]{64}")
-        private const val ARCHITECTURE = "qwen35"
-        private const val MAX_IMPORT_BYTES = 6L * 1024 * 1024 * 1024
+        private const val MAX_IMPORT_BYTES = MAX_MODEL_BYTES
+        /** Chat models the bundled llama.cpp runs as text. Others would load slowly and then fail, or need parts NiteLM lacks. */
+        internal val architectures = setOf("qwen35", "qwen3", "qwen2", "llama", "gemma", "gemma2", "gemma3", "gemma3n", "gemma4",
+            "phi3", "mistral3", "smollm3", "granite", "granitehybrid", "lfm2", "lfm3", "olmo2", "exaone4", "ernie4_5",
+            "hunyuan-dense", "falcon-h1", "minicpm", "internlm2", "nemotron", "stablelm", "glm4", "cohere2", "seed_oss", "apertus")
+
+        internal fun chats(metadata: Map<String, String>) =
+            metadata["general.architecture"] in architectures
         const val REFERENCE_NAME = "Qwen3.5-0.8B-Q4_K_M.gguf"
         const val REFERENCE_SHA = REFERENCE_SHA256
         private val knownArtifacts = ModelCatalog.artifacts.associate {
-            it.filename to (it.sha256 to "Qwen · ${it.parameters} · Q4_K_M")
+            it.filename to (it.sha256 to "${it.publisher} · ${it.parameters} · Q4_K_M")
         }
 
         internal fun knownLabel(sha256: String): String? =
             knownArtifacts.values.firstOrNull { it.first == sha256 }?.second
     }
 }
+
+internal const val TEMPLATE = "tokenizer.chat_template"
 
 internal class GgufHeader(private val file: DataInput, private val skipBytes: (Long) -> Unit) {
     private var remaining = 64L * 1024 * 1024
@@ -280,6 +303,7 @@ internal class GgufHeader(private val file: DataInput, private val skipBytes: (L
             if (!keys.add(key)) throw IOException("Duplicate GGUF metadata key")
             val type = u32()
             if (key in setOf("general.architecture", "general.name") && type == 8) metadata[key] = string(4096)
+            else if (key == TEMPLATE && type == 8) metadata[key] = string(256 * 1024)
             else skipValue(type)
         }
         return metadata

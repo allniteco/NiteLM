@@ -155,21 +155,30 @@ class NativeEngine(context: Context) : IntelligenceEngine {
             checkHeat(initialHeat)
             // Reasoning is kept short (about half a minute on a phone CPU); if it runs out before it concludes, the
             // view model asks again without reasoning, and a long answer is carried on as usual.
-            val thinking = request.thinking && !request.continuing && request.mode != Mode.Lite
-            val output = if (thinking) minOf(p.outputTokens, THINKING_TOKENS) else p.outputTokens
+            val thinking = request.thinking && !request.continuing && (request.mode != Mode.Lite || request.alwaysThinks)
+            val output = when {
+                // It cannot be asked again without reasoning, so it gets room to finish.
+                thinking && request.alwaysThinks -> maxOf(p.outputTokens, p.context / 2)
+                thinking -> minOf(p.outputTokens, THINKING_TOKENS)
+                else -> p.outputTokens
+            }
             val budget = hardware(initialHeat).budget(p.context, output, p.threads)
             if (cancelled()) return@withLock
             val start = SystemClock.elapsedRealtime()
             emit(GenerationEvent.Phase(RuntimeState.Preparing))
             val relevant = inferenceHistory(request.conversation, p.useChatContext, budget.context)
             val inputUser = relevant.indexOfLast { it.user }
+            // Leaves room for NiteLM's own instructions, and a third of the rest for the conversation so far.
+            val room = (budget.context - budget.output - tokens(request.prompt) - 320) * 2 / 3
+            val preface = if (room > 0) request.preface?.invoke(room) else null
             val messages = relevant
                 .mapIndexed { index, message ->
                     val role = if (message.user) "u" else "a"
-                    val content = if (message.user && index == inputUser && (p.customInstructions.isNotBlank() || p.localName.isNotBlank())) {
+                    val content = if (message.user && index == inputUser && (p.customInstructions.isNotBlank() || p.localName.isNotBlank() || preface != null)) {
                         buildString {
                         if (p.localName.isNotBlank()) append("Preferred name: ").appendLine(p.localName)
                         if (p.customInstructions.isNotBlank()) append("Response preferences: ").appendLine(p.customInstructions)
+                        if (preface != null) appendLine(preface)
                         append("\nCurrent request:\n").append(message.text)
                     }
                     } else if (request.continuing && index == relevant.lastIndex && !message.user) {

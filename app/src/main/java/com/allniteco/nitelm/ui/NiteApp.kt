@@ -84,6 +84,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 import com.allniteco.nitelm.core.*
+import com.allniteco.nitelm.distribution.ModelArtifact
+import com.allniteco.nitelm.distribution.ModelCatalog
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
@@ -115,7 +117,9 @@ fun NiteApp(
 ) {
     var routeName by rememberSaveable { mutableStateOf(Destination.Chat.name) }
     var backStack by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
-    var modelId by rememberSaveable { mutableStateOf(CandidateCatalog.models.first().id) }
+    var openModel by rememberSaveable { mutableStateOf(ModelCatalog.reference.toJson()) }
+    val pickFile = rememberFilePicker(vm::attach)
+    val storeSearch = remember { StoreSearch() }
     var modeSheet by rememberSaveable { mutableStateOf(false) }
     var toolsSheet by rememberSaveable { mutableStateOf(false) }
     var live by rememberSaveable { mutableStateOf(false) }
@@ -261,6 +265,15 @@ fun NiteApp(
             throw cancelled
         }
     }
+    val shared by vm.shared.collectAsStateWithLifecycle()
+    LaunchedEffect(shared) {
+        shared?.let {
+            draft.setTextAndPlaceCursorAtEnd(it)
+            vm.sharedTaken()
+            routeName = Destination.Chat.name
+            backStack = arrayListOf()
+        }
+    }
     val snack = remember { SnackbarHostState() }
     LaunchedEffect(state.notice) {
         state.notice?.let { notice ->
@@ -378,12 +391,13 @@ fun NiteApp(
                                             }
                                         }
                                         Destination.History, Destination.Projects ->
-                                            HistoryScreen(state, ::openChat, { go(Destination.Projects) },
+                                            HistoryScreen(state, vm.library, ::openChat, { go(Destination.Projects) },
                                                 screen == Destination.Projects, ::manage)
                                         Destination.Branches -> ManageScreen(state, vm, ::openChat)
-                                        Destination.Models -> ModelsScreen(state, vm, { modelId = it; go(Destination.Details) }, ::go)
+                                        Destination.Models -> ModelsScreen(state, vm, storeSearch, { openModel = it.toJson(); go(Destination.Details) }, ::go)
                                         Destination.Details -> ModelDetails(
-                                            CandidateCatalog.models.firstOrNull { it.id == modelId } ?: CandidateCatalog.models.first(), ::go)
+                                            remember(openModel) { (ModelArtifact.fromJson(openModel) ?: ModelCatalog.reference)
+                                                .let { open -> ModelCatalog.artifacts.firstOrNull { it.sha256 == open.sha256 } ?: open } }, state, vm, ::go)
                                         Destination.Intelligence -> IntelligenceScreen(state, vm, ::go)
                                         Destination.Installed, Destination.Downloads, Destination.Recommend, Destination.Hardware,
                                         Destination.Configuration, Destination.Benchmarks, Destination.Import ->
@@ -467,6 +481,8 @@ fun NiteApp(
                                     trailing = { TextButton(vm::retrySave) { Text("Retry save") } })
                                 if (state.storageError) RowItem("Saved data is unreadable", "The original file was preserved.", NiteIcons.Storage,
                                     trailing = { TextButton(vm::retryRead) { Text("Reload") } })
+                                SlashPrompts(vm.library, draft)
+                                ChatFiles(vm.library, state.active)
                                 Composer(
                                     draft, state.generating, {
                                         dismissComposer()
@@ -560,7 +576,11 @@ fun NiteApp(
                         draft.setTextAndPlaceCursorAtEnd(prompt)
                     }
                 }
-                RowItem("Import a GGUF model", "Install a model from local storage", NiteIcons.AttachFile,
+                RowItem("Add a file", "PDF, Word, Excel, PowerPoint or text. It stays on this phone.", NiteIcons.AttachFile,
+                    onClick = { toolsSheet = false; pickFile() })
+                RowItem("Saved prompts", "Or type / in the message field", NiteIcons.Bolt,
+                    onClick = { toolsSheet = false; draft.setTextAndPlaceCursorAtEnd("/") })
+                RowItem("Import a GGUF model", "Install a model from local storage", NiteIcons.FileOpen,
                     onClick = { toolsSheet = false; go(Destination.Import) })
                 RowItem("Choose an intelligence mode", icon = NiteIcons.Tune,
                     onClick = { toolsSheet = false; modeSheet = true })
@@ -762,6 +782,11 @@ private fun ChatScreen(
         }
     }
     val conversation = state.active
+    // The answer being written, or the last one written: it finishes fading in as a message of the chat.
+    var writtenId by remember { mutableStateOf<String?>(null) }
+    if (state.streamingId != null && state.streamingId != writtenId) writtenId = state.streamingId
+    val written = remember(writtenId) { mutableMapOf<Int, Writing>() }
+    val fades = !LocalReducedMotion.current
     val visibleMessages = remember(conversation?.messages, state.streamingId) {
         conversation?.messages.orEmpty().filterNot { it.id == state.streamingId }
     }
@@ -853,7 +878,7 @@ private fun ChatScreen(
                 val done = traces[message.id]?.takeIf { it.end != null && it.steps.isNotEmpty() }
                 Column {
                 if (done != null) ThinkingPanel(done, live = false, reducedMotion = state.preferences.reducedMotion)
-                MessageView(
+                CompositionLocalProvider(LocalWriting provides (fades && message.id == writtenId), LocalWritten provides written) { MessageView(
                     message,
                     canRegenerate = canRetry,
                     canContinue = canRetry && !message.user && !message.demo && message.incomplete,
@@ -863,16 +888,16 @@ private fun ChatScreen(
                     regenerate = vm::regenerate,
                     toggleBookmark = { vm.modify(conversation.id) { it.copy(bookmarked = !it.bookmarked) } },
                     manage = { go(Destination.Branches) },
-                )
+                ) }
                 }
             }
             if (state.generating) item("stream") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                CompositionLocalProvider(LocalWriting provides fades) { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     state.streamingId?.let { traces[it] }?.let { ThinkingPanel(it, live = true, reducedMotion = state.preferences.reducedMotion) }
                         ?: Text(state.runtime.label, color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
                     val preview by vm.streamingPreview.collectAsStateWithLifecycle()
-                    RichText(preview)
-                }
+                    CompositionLocalProvider(LocalWritten provides written) { RichText(preview) }
+                } }
             }
         }
       }
@@ -971,6 +996,8 @@ private fun MessageView(
         }
     } else Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         SelectionContainer { RichText(message.text) }
+        if (message.sources.isNotEmpty()) Text("From " + message.sources.joinToString(", "), style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (message.incomplete) Text("Incomplete response", color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.labelMedium)
         Row(Modifier.offset(x = (-10).dp), verticalAlignment = Alignment.CenterVertically) {

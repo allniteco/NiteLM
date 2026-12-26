@@ -23,20 +23,27 @@ enum class Destination(val label: String) {
     Settings("Settings"), Personalization("Personalization"), Appearance("Appearance"), Accessibility("Language & Accessibility"), Privacy("Privacy Center"),
     Storage("Storage Management"), About("About NiteLM"), Projects("Projects")
 }
-data class Message(val id: String = UUID.randomUUID().toString(), val user: Boolean, val text: String, val demo: Boolean = false, val incomplete: Boolean = false)
+data class Message(val id: String = UUID.randomUUID().toString(), val user: Boolean, val text: String, val demo: Boolean = false, val incomplete: Boolean = false,
+    /** The files, with their pages, that an answer drew on. */
+    val sources: List<String> = emptyList())
 data class Conversation(val id: String = UUID.randomUUID().toString(), val title: String = "New conversation", val messages: List<Message> = emptyList(), val pinned: Boolean = false, val bookmarked: Boolean = false, val project: String = "Personal", val parentId: String? = null, val updatedAt: Long = System.currentTimeMillis())
 fun defaultInferenceThreads(): Int = ((Runtime.getRuntime().availableProcessors() + 1) / 2).coerceIn(1, 4)
 data class Preferences(val theme: ThemeChoice = ThemeChoice.Light, val mode: Mode = Mode.Adaptive, val reducedMotion: Boolean = false, val textScale: Float = 1f, val context: Int = 2048, val temperature: Float = 1f, val topP: Float = 1f, val threads: Int = defaultInferenceThreads(), val outputTokens: Int = 512, val topK: Int = 20, val seed: Int = -1, val presencePenalty: Float = 2f, val localName: String = "", val customInstructions: String = "", val useChatContext: Boolean = true)
-data class ModelCandidate(val id: String, val name: String, val parameters: String, val tier: String, val capability: String, val publisher: String, val description: String)
-object CandidateCatalog {
-    val models = listOf(
-        ModelCandidate("qwen-lite", "Qwen 3.5 · 0.8B", "0.8B", "Lite", "Chat", "Qwen", "Lightweight candidate for basic assistance."),
-        ModelCandidate("qwen-standard", "Qwen 3.5 · 2B", "2B", "Standard", "Chat", "Qwen", "Balanced candidate for everyday conversations."),
-        ModelCandidate("qwen-advanced", "Qwen 3.5 · 4B", "4B", "Advanced", "Chat", "Qwen", "Candidate for more demanding text tasks."),
-        ModelCandidate("qwen-9b", "Qwen 3.5 · 9B", "9B", "Advanced", "Chat", "Qwen", "Candidate for high-memory devices.")
-    )
-    fun filter(query: String, category: String): List<ModelCandidate> = models.filter {
-        (category == "All" || it.capability == category) && listOf(it.name,it.publisher,it.tier,it.description).any { value -> value.contains(query, true) }
+/**
+ * The sampling the makers of a model family advise. The defaults suit Qwen3.5; once the person has chosen their own
+ * values, those are used with every model.
+ */
+internal fun Preferences.tunedFor(architecture: String): Preferences {
+    val untouched = Preferences()
+    if (architecture == "qwen35" || temperature != untouched.temperature || topP != untouched.topP || topK != untouched.topK ||
+        presencePenalty != untouched.presencePenalty) return this
+    return when {
+        architecture == "qwen3" -> copy(temperature = .6f, topP = .95f, topK = 20, presencePenalty = 1.5f)
+        architecture == "qwen2" -> copy(temperature = .7f, topP = .8f, topK = 20, presencePenalty = 0f)
+        architecture.startsWith("gemma") -> copy(temperature = 1f, topP = .95f, topK = 64, presencePenalty = 0f)
+        architecture.startsWith("lfm") || architecture.startsWith("granite") || architecture == "mistral3" ->
+            copy(temperature = .2f, topP = .9f, topK = 50, presencePenalty = 0f)
+        else -> copy(temperature = .6f, topP = .9f, topK = 40, presencePenalty = 0f)
     }
 }
 enum class RuntimeState(val label: String) {
@@ -59,7 +66,11 @@ sealed interface GenerationEvent {
 }
 data class GenerationRequest(val prompt: String, val mode: Mode, val conversation: List<Message>, val configuration: Preferences = Preferences(), val continuing: Boolean = false, val thinking: Boolean = false, val model: String? = null,
     /** Fixed style for every turn (NiteLM Live): part of the system message, so it is read once and then reused. */
-    val style: String? = null)
+    val style: String? = null,
+    /** A model that reasons whether asked to or not. */
+    val alwaysThinks: Boolean = false,
+    /** What to put before the latest request, in at most this many tokens: memories, facts and passages from files. */
+    val preface: (suspend (room: Int) -> String?)? = null)
 interface IntelligenceEngine {
     val isDemo: Boolean
     fun generate(request: GenerationRequest): Flow<GenerationEvent>

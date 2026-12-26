@@ -103,8 +103,25 @@ bool load_cpu_backend() {
 }
 bool abort_decode(void * state) { return static_cast<Session *>(state)->cancelled.load(); }
 bool continue_load(float, void * state) { return !abort_decode(state); }
+// Some templates (Gemma, Mistral) refuse two messages in a row from one speaker, or a system message. Only for those,
+// neighbours are joined and then the system message is moved into the first request.
+common_chat_params render(Session & s, const common_chat_templates_inputs & input) {
+    try { return common_chat_templates_apply(s.templates.get(), input); } catch (const std::exception &) {}
+    auto joined = input;
+    joined.messages.clear();
+    for (const auto & message : input.messages) {
+        if (!joined.messages.empty() && joined.messages.back().role == message.role) joined.messages.back().content += "\n\n" + message.content;
+        else joined.messages.push_back(message);
+    }
+    try { return common_chat_templates_apply(s.templates.get(), joined); } catch (const std::exception &) {}
+    if (joined.messages.size() < 2 || joined.messages[0].role != "system" || joined.messages[1].role != "user")
+        throw std::runtime_error("The chat template cannot be used");
+    joined.messages[1].content = joined.messages[0].content + "\n\n" + joined.messages[1].content;
+    joined.messages.erase(joined.messages.begin());
+    return common_chat_templates_apply(s.templates.get(), joined);
+}
 std::vector<llama_token> prompt_tokens(Session & s, common_chat_templates_inputs & input) {
-    const auto prompt = common_chat_templates_apply(s.templates.get(), input).prompt;
+    const auto prompt = render(s, input).prompt;
     const auto * vocab = llama_model_get_vocab(s.model.get());
     std::vector<llama_token> tokens;
     bool first = true;

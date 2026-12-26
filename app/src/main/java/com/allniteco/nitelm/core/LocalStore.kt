@@ -36,7 +36,8 @@ class LocalStore(private val context: Context) {
         return Snapshot((0 until cs.length()).map { i ->
             val c = cs.getJSONObject(i); val ms = c.getJSONArray("messages")
             Conversation(c.getString("id"), c.getString("title"), (0 until ms.length()).map { j ->
-                val m = ms.getJSONObject(j); Message(m.getString("id"),m.getBoolean("user"),m.getString("text"),m.optBoolean("demo"),m.optBoolean("incomplete"))
+                val m = ms.getJSONObject(j); Message(m.getString("id"),m.getBoolean("user"),m.getString("text"),m.optBoolean("demo"),m.optBoolean("incomplete"),
+                    m.optJSONArray("sources")?.let { a -> (0 until a.length()).map(a::getString) }.orEmpty())
             },c.optBoolean("pinned"),c.optBoolean("bookmarked"),c.optString("project","Personal"),c.optString("parentId").takeIf { it.isNotEmpty() }, c.optLong("updatedAt"))
         },p,root.optString("activeId").takeIf { it.isNotEmpty() })
     }
@@ -49,7 +50,7 @@ class LocalStore(private val context: Context) {
         val p = snapshot.preferences
         val root = JSONObject().put("preferences",JSONObject().put("theme",p.theme.name).put("mode",p.mode.name).put("reducedMotion",p.reducedMotion).put("textScale",p.textScale.toDouble()).put("context",p.context).put("temperature",p.temperature.toDouble()).put("topP",p.topP.toDouble()).put("threads",p.threads).put("outputTokens",p.outputTokens).put("topK",p.topK).put("seed",p.seed).put("presencePenalty",p.presencePenalty.toDouble()).put("localName",p.localName).put("customInstructions",p.customInstructions).put("useChatContext",p.useChatContext))
         root.put("activeId", snapshot.activeId.orEmpty())
-        root.put("conversations",JSONArray().apply { snapshot.conversations.forEach { c -> put(JSONObject().put("id",c.id).put("title",c.title).put("pinned",c.pinned).put("bookmarked",c.bookmarked).put("project",c.project).put("parentId",c.parentId ?: "").put("updatedAt",c.updatedAt).put("messages",JSONArray().apply { c.messages.forEach { m -> put(JSONObject().put("id",m.id).put("user",m.user).put("text",m.text).put("demo",m.demo).put("incomplete",m.incomplete)) } })) } })
+        root.put("conversations",JSONArray().apply { snapshot.conversations.forEach { c -> put(JSONObject().put("id",c.id).put("title",c.title).put("pinned",c.pinned).put("bookmarked",c.bookmarked).put("project",c.project).put("parentId",c.parentId ?: "").put("updatedAt",c.updatedAt).put("messages",JSONArray().apply { c.messages.forEach { m -> put(JSONObject().put("id",m.id).put("user",m.user).put("text",m.text).put("demo",m.demo).put("incomplete",m.incomplete).apply { if (m.sources.isNotEmpty()) put("sources", JSONArray(m.sources)) }) } })) } })
         val out = file.startWrite()
         try { out.write(root.toString().encodeToByteArray()); file.finishWrite(out) } catch(e: Exception) { file.failWrite(out); throw e }
     }

@@ -109,7 +109,7 @@ class HardwareBenchmarkTest {
             "com.allniteco.nitelm.phase08", "com.allniteco.nitelm.phase081")) { "Use an isolated benchmark package" }
         if (args.getString("hardwareOffline") == "true")
             assertNull(target.getSystemService(ConnectivityManager::class.java).activeNetwork)
-        val artifact = ModelCatalog.artifacts.single { it.parameters == tier }
+        val artifact = ModelCatalog.artifacts.single { it.enabled && it.parameters == tier }
         val installed = File(target.filesDir, "models/${artifact.sha256}.gguf")
         val source = installed.takeIf { it.isFile } ?: File(target.filesDir, "phase04-fixture.gguf")
         val hashStart = SystemClock.elapsedRealtime()

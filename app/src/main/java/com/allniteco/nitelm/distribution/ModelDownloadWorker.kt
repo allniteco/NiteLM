@@ -29,6 +29,7 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -72,11 +73,16 @@ internal class ModelDownloads(private val context: Context) {
             progress.getLong(SPEED, 0), workInfo.outputData.getString(MESSAGE))
     }
 
+    /** Changes each time any model finishes downloading. */
+    fun finished() = work.getWorkInfosByTagFlow(ModelDownloadWorker::class.java.name)
+        .map { all -> all.filter { it.state == WorkInfo.State.SUCCEEDED && DISCARD !in it.tags }.mapTo(mutableSetOf()) { it.id } }
+        .distinctUntilChanged()
+
     fun start(artifact: ModelArtifact) {
-        if (!artifact.enabled || !Build.SUPPORTED_ABIS.contains("arm64-v8a")) return
+        if (!artifact.available || !Build.SUPPORTED_ABIS.contains("arm64-v8a")) return
         work.enqueueUniqueWork(key(artifact), ExistingWorkPolicy.KEEP,
             OneTimeWorkRequestBuilder<ModelDownloadWorker>()
-                .setInputData(workDataOf(HASH to artifact.sha256))
+                .setInputData(workDataOf(HASH to artifact.sha256, ARTIFACT to artifact.toJson()))
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
                 .build())
@@ -88,7 +94,7 @@ internal class ModelDownloads(private val context: Context) {
         work.enqueueUniqueWork(key(artifact), ExistingWorkPolicy.REPLACE,
             OneTimeWorkRequestBuilder<ModelDownloadWorker>()
                 .addTag(DISCARD)
-                .setInputData(workDataOf(HASH to artifact.sha256, DISCARD to true))
+                .setInputData(workDataOf(HASH to artifact.sha256, ARTIFACT to artifact.toJson(), DISCARD to true))
                 .build())
     }
 
@@ -101,7 +107,9 @@ internal class ModelDownloads(private val context: Context) {
 
 class ModelDownloadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
-        val artifact = ModelCatalog.artifacts.firstOrNull { it.enabled && it.sha256 == inputData.getString(HASH) }
+        val hash = inputData.getString(HASH)
+        val artifact = (ModelCatalog.artifacts.firstOrNull { it.sha256 == hash }
+            ?: inputData.getString(ARTIFACT)?.let(ModelArtifact::fromJson)?.takeIf { it.sha256 == hash })?.takeIf { it.available }
             ?: return@withContext Result.failure()
         transfers.withLock {
             val part = ModelDownloads.part(applicationContext, artifact)
@@ -197,6 +205,7 @@ class ModelDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
 }
 
 private const val HASH = "artifact_hash"
+private const val ARTIFACT = "artifact"
 private const val DISCARD = "discard"
 private const val SPEED = "bytes_per_second"
 private const val BYTES = "downloaded_bytes"

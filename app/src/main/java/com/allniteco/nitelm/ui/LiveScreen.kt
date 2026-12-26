@@ -17,12 +17,17 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -46,7 +51,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -57,7 +61,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -246,13 +252,16 @@ internal fun LiveScreen(state: UiState, vm: NiteViewModel, onClose: () -> Unit) 
         ?: state.active?.messages?.lastOrNull()?.takeIf { !it.user && turns.heard != null }?.text
     val tint = Tint.named(state.tint)
 
-    // Arrival: the smoke fades in, then the controls settle from below.
+    // Arrival: light runs round the edge of the screen from the bottom while the glass rises into place, then the
+    // controls settle from below.
+    val edge = remember { Animatable(if (reduced) 1f else 0f) }
     val arrive = remember { Animatable(if (reduced) 1f else 0f) }
     val controls = remember { Animatable(if (reduced) 1f else 0f) }
     LaunchedEffect(Unit) {
         if (reduced) return@LaunchedEffect
-        launch { arrive.animateTo(1f, tween(600)) }
-        delay(120)
+        launch { arrive.animateTo(1f, spring(dampingRatio = .82f, stiffness = 110f)) }
+        launch { edge.animateTo(1f, tween(1250, easing = CubicBezierEasing(.45f, .05f, .25f, 1f))) }
+        delay(380)
         controls.animateTo(1f, spring(dampingRatio = 1f, stiffness = Spring.StiffnessMediumLow))
     }
 
@@ -263,18 +272,30 @@ internal fun LiveScreen(state: UiState, vm: NiteViewModel, onClose: () -> Unit) 
         .semantics { contentDescription = "Interrupt NiteLM" }
     // The whole screen is Live's: no touch, and no screen reader, reaches the chat behind it.
     Box(Modifier.fillMaxSize().background(StageBlack).pointerInput(Unit) {}.semantics { paneTitle = "NiteLM Live" }) {
-        Smoke(Modifier.fillMaxSize().then(interrupt).graphicsLayer { alpha = arrive.value }, tint, motion)
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            // Words need room: the glass makes way for them, and comes back.
+            val words = captions && !ended || problem != null
+            val aside by animateFloatAsState(if (words) 1f else 0f, if (reduced) snap() else spring(dampingRatio = .85f, stiffness = 160f), label = "aside")
+            val tall = maxHeight
+            val side = minOf(maxWidth * 1.02f, maxHeight * .52f)
+            LiveStage(Modifier.fillMaxSize().then(interrupt), tint, motion, { edge.value }, Modifier.size(side).graphicsLayer {
+                val a = arrive.value
+                val s = (.35f + .65f * a) * (1f - .42f * aside)
+                scaleX = s; scaleY = s
+                alpha = (a * 1.6f).coerceIn(0f, 1f)
+                translationY = tall.toPx() * ((1f - a) * .32f - .06f - .19f * aside)
+            })
+        }
         BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-            Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp).heightIn(min = 48.dp)) {
-                LiveControl("Captions", NiteIcons.Captions, Modifier.align(Alignment.CenterStart).size(48.dp), 22.dp,
-                    if (captions) Color.White else Glass, if (captions) Color.Black else Color.White, on = captions) {
-                    if (problem != null && problem == turns.problem && !ended) turns.problem = null else captions = !captions
-                }
-                AnimatedContent(status, Modifier.align(Alignment.Center).semantics { liveRegion = LiveRegionMode.Polite },
-                    transitionSpec = {
-                        if (reduced) EnterTransition.None togetherWith ExitTransition.None
-                        else fadeIn(tween(200)) togetherWith fadeOut(tween(120))
-                    }, label = "status") { Text(it, style = MaterialTheme.typography.bodyMedium, color = Quiet) }
+            val low = maxHeight < 520.dp
+            AnimatedContent(status, Modifier.align(Alignment.BottomCenter).padding(bottom = if (low) 100.dp else 148.dp)
+                .graphicsLayer { alpha = controls.value }.semantics { liveRegion = LiveRegionMode.Polite },
+                transitionSpec = {
+                    if (reduced) EnterTransition.None togetherWith ExitTransition.None
+                    else (fadeIn(tween(260, 60)) + slideInVertically(tween(320, easing = FastOutSlowInEasing)) { it / 3 }) togetherWith
+                        (fadeOut(tween(140)) + slideOutVertically(tween(200)) { -it / 3 })
+                }, label = "status") {
+                Text(it, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium, letterSpacing = (-.2).sp), color = Quiet)
             }
             val card = when {
                 problem != null -> (if (granted && missing == null) "NiteLM Live" else "Microphone".takeIf { !granted } ?: "Voice models") to problem
@@ -284,14 +305,18 @@ internal fun LiveScreen(state: UiState, vm: NiteViewModel, onClose: () -> Unit) 
                 else -> "Captions" to "What you and NiteLM say appears here."
             }
             if (card != null) LiveCard(card.first, card.second, tint, Modifier.align(Alignment.BottomCenter)
-                .padding(start = 24.dp, end = 24.dp, bottom = maxHeight * .34f).widthIn(max = 520.dp).heightIn(max = maxHeight * .42f)) {
+                .padding(start = 28.dp, end = 28.dp, bottom = if (low) 140.dp else 204.dp).widthIn(max = 520.dp).heightIn(max = maxHeight * .38f)) {
                 if (!granted) TextButton({ permission.launch(Manifest.permission.RECORD_AUDIO) }) { Text("Allow microphone", color = Color.White) }
             }
-            // Three equal circles: the one that is on is the white one.
-            Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 32.dp)
+            // Equal circles in one row: the ones that are on are white.
+            Row(Modifier.align(Alignment.BottomCenter).padding(bottom = if (low) 16.dp else 36.dp)
                 .graphicsLayer { alpha = controls.value; translationY = (1f - controls.value) * 28.dp.toPx() },
-                horizontalArrangement = Arrangement.spacedBy(28.dp)) {
-                val round = Modifier.size(64.dp)
+                horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                val round = Modifier.size(62.dp)
+                LiveControl("Captions", NiteIcons.Captions, round, 25.dp,
+                    if (captions) Color.White else Glass, if (captions) Color.Black else Color.White, on = captions) {
+                    if (problem != null && problem == turns.problem && !ended) turns.problem = null else captions = !captions
+                }
                 if (ended) {
                     LiveControl("Resume", NiteIcons.Play, round, 26.dp, Color.White, Color.Black) {
                         granted = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -318,16 +343,15 @@ internal fun LiveScreen(state: UiState, vm: NiteViewModel, onClose: () -> Unit) 
 private val Glass = Color.White.copy(alpha = .14f)
 private val Quiet = Color.White.copy(alpha = .66f)
 
-/** What was said, or what is wrong, on a dark glass card over the smoke. */
+/** What was said, or what is wrong: large, plain words under the glass. */
 @Composable
 private fun LiveCard(label: String, text: String, tint: Tint, modifier: Modifier, action: @Composable () -> Unit) {
     val scroll = rememberScrollState()
     LaunchedEffect(text) { scroll.scrollTo(scroll.maxValue) } // the newest words stay in view
-    val shape = RoundedCornerShape(25.dp)
-    Column(modifier.fillMaxWidth().clip(shape).background(Color.Black.copy(alpha = .55f))
-        .verticalScroll(scroll).padding(horizontal = 20.dp, vertical = 18.dp)) {
+    Column(modifier.fillMaxWidth().verticalScroll(scroll)) {
         Text(label, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = tint.dark)
-        Text(text, Modifier.padding(top = 5.dp), style = MaterialTheme.typography.bodyLarge.copy(fontSize = 19.sp, letterSpacing = (-.3).sp), color = Color.White)
+        // A new speaker's words start afresh.
+        key(label) { CompositionLocalProvider(LocalWriting provides !LocalReducedMotion.current) { MarkupText(text, modifier = Modifier.padding(top = 5.dp), style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold, fontSize = 22.sp, lineHeight = 29.sp, letterSpacing = (-.4).sp), color = Color.White) } }
         action()
     }
 }

@@ -5,8 +5,15 @@
     <application android:label="@string/app_name" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:theme="@style/Theme.NiteLM" android:allowBackup="false" android:supportsRtl="true" android:usesCleartextTraffic="false">
         <service android:name="androidx.work.impl.foreground.SystemForegroundService" android:foregroundServiceType="dataSync" tools:node="merge" />
         <service android:name=".core.GenerationService" android:exported="false" android:foregroundServiceType="shortService" />
-        <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="stateUnchanged|adjustResize" android:enableOnBackInvokedCallback="true">
+        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask" android:windowSoftInputMode="stateUnchanged|adjustResize" android:enableOnBackInvokedCallback="true">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+            <!-- singleTask above: a second copy of the app would overwrite the first one's saved chats. -->
+            <intent-filter android:label="NiteLM"><action android:name="android.intent.action.SEND"/><category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="text/*"/><data android:mimeType="application/pdf"/>
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document"/>
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"/>
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.presentationml.presentation"/></intent-filter>
+            <intent-filter android:label="Ask NiteLM"><action android:name="android.intent.action.PROCESS_TEXT"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="text/plain"/></intent-filter>
         </activity>
     </application>
 </manifest>

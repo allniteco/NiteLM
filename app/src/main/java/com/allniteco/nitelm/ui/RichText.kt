@@ -285,17 +285,20 @@ internal fun RichText(
     val blocks = remember(text) { markdownBlocks(text) }
     val ink = color.takeOrElse { style.color.takeOrElse { LocalContentColor.current } }
     Column(verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 12.dp)) {
-        blocks.forEach { block ->
+        blocks.forEachIndexed { index, block ->
             when (block.kind) {
-                MarkdownKind.Code -> Text(block.text, fontFamily = FontFamily.Monospace, color = ink,
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(selectedChrome())
-                        .horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
-                    style = MaterialTheme.typography.bodyMedium, softWrap = false)
+                MarkdownKind.Code -> {
+                    val writing = rememberWritingInk(block.text, index)
+                    Text(block.text, fontFamily = FontFamily.Monospace, color = ink,
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(selectedChrome())
+                            .horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp).then(writing?.modifier ?: Modifier),
+                        style = MaterialTheme.typography.bodyMedium, softWrap = false, onTextLayout = writing?.onLayout)
+                }
                 MarkdownKind.Heading -> MarkupText(block.text,
-                    if (compact) style.copy(fontWeight = FontWeight.SemiBold) else MaterialTheme.typography.titleLarge, color = ink)
+                    if (compact) style.copy(fontWeight = FontWeight.SemiBold) else MaterialTheme.typography.titleLarge, color = ink, block = index)
                 MarkdownKind.Quote -> MarkupText(block.text, style.copy(fontStyle = FontStyle.Italic), Modifier.padding(start = 12.dp),
-                    color = if (color != Color.Unspecified) ink else MaterialTheme.colorScheme.onSurfaceVariant)
-                MarkdownKind.Paragraph -> MarkupText(block.text, style, color = ink)
+                    color = if (color != Color.Unspecified) ink else MaterialTheme.colorScheme.onSurfaceVariant, block = index)
+                MarkdownKind.Paragraph -> MarkupText(block.text, style, color = ink, block = index)
                 MarkdownKind.Math -> MathBlock(block.text, style, ink)
                 MarkdownKind.Table -> MarkdownTable(block.text, if (compact) style else MaterialTheme.typography.bodyMedium, ink)
                 MarkdownKind.Rule -> HorizontalDivider(Modifier.padding(vertical = 4.dp))
@@ -312,12 +315,15 @@ internal fun MarkupText(
     modifier: Modifier = Modifier,
     color: Color = Color.Unspecified,
     textAlign: TextAlign? = null,
+    /** Its place in the answer, so an answer that has just ended goes on fading in. */
+    block: Int? = null,
 ) {
     val markup = remember(text) { inlineMarkup(text) }
     val ink = color.takeOrElse { style.color.takeOrElse { LocalContentColor.current } }
     val inline = if (markup.math.isEmpty()) emptyMap() else mathContent(markup.math, style, ink)
-    Text(markup.text, modifier, color = ink, style = if (textAlign != null) style.copy(textAlign = textAlign) else style,
-        inlineContent = inline)
+    val writing = rememberWritingInk(markup.text.text, block)
+    Text(markup.text, modifier.then(writing?.modifier ?: Modifier), color = ink, style = if (textAlign != null) style.copy(textAlign = textAlign) else style,
+        inlineContent = inline, onTextLayout = writing?.onLayout ?: {})
 }
 
 @Composable

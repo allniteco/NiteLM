@@ -477,6 +477,16 @@ no net drift, brightness 0.77 at rest and 0.78 speaking). Ours now sloshes the s
 spring. Mean screen brightness, injected levels: listening 105.7, loud speech 108.7 of 765 (first attempt failed the check at
 97.8 and 134.2). GPU P50 7 / P99 8 ms, frame P50 17 / P99 23 ms, before the brightness fix. `screenLifecycle` 6/6.
 
+## Glass orb and edge light (2026-12-26)
+
+The smoke now lives inside a ball of glass, and light runs round the edge of the screen from the bottom when Live opens, then
+stays as a soft rim that follows the voice. On the CPH2719 (Android 16, 31 °C, charging, microphone muted): GPU P50 4 / P99 6 ms,
+frame P50 11 / P99 16 ms, 0 janky of 1,089 frames. Mean screen brightness, injected levels: listening 95.0, loud speech 114.3 of 765
+(limit 1.3 times). `screenLifecycle` passed. `NavigationTest` 8 of 12: the four failures are the ones listed above.
+`RunSmoke` uses the infinite-animation clock, so a page showing the colour preview counts as idle in tests.
+Large text was checked on an emulator only, on the screen without voice models. Not checked: a real spoken conversation with the
+new look, animations turned off, phones older than Android 13 (their version was only drawn on this phone).
+
 ## Hypotheses to test (from research, unverified)
 
 - A6: the platform echo canceller likely has no proper reference in MODE_NORMAL with USAGE_ASSISTANT; candidate fix is

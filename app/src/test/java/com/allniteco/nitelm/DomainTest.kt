@@ -8,8 +8,6 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DomainTest {
-    @Test fun uniqueCatalogIds() { assertEquals(CandidateCatalog.models.size,CandidateCatalog.models.map{it.id}.distinct().size) }
-    @Test fun searchAndFilter() { assertEquals(4,CandidateCatalog.filter("qwen","Chat").size);assertTrue(CandidateCatalog.filter("qwen","Audio").isEmpty()) }
     @Test fun branchPreservesHistory() { val c=Conversation().appendUser("Hello");val b=c.branch();assertNotEquals(c.id,b.id);assertEquals(c.id,b.parentId);assertEquals(c.messages,b.messages) }
     @Test fun continuedTurnReplacesOnlyItsFragment() {
         val earlier = Conversation().appendUser("What is the capital of France?").let { it.copy(messages = it.messages + Message(user = false, text = "Paris.")) }

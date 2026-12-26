@@ -36,8 +36,6 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
     private val engine = NativeEngine(app)
     private val models = ModelRepository(app)
     private val downloads = ModelDownloads(app)
-    internal val download = downloads.observe(ModelCatalog.reference)
-        .stateIn(viewModelScope, SharingStarted.Eagerly, ModelDownload())
     private val power = app.getSystemService(PowerManager::class.java)
     private var cancelRequested = false
     private var importJob: Job? = null
@@ -62,6 +60,13 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
     private val writes = Channel<Snapshot>(Channel.CONFLATED)
     // Kept apart from the conversation file: a tiny settings file that survives restarts and app updates.
     private val runtimePrefs = app.getSharedPreferences("nitelm-runtime", android.content.Context.MODE_PRIVATE)
+    val library = Library(app, viewModelScope, ::notice)
+    /** Text shared from another app, waiting to be put in the message field. */
+    private val incoming = MutableStateFlow<String?>(null)
+    val shared = incoming.asStateFlow()
+    /** Models the person found on Hugging Face and started downloading. */
+    private val foundModels = MutableStateFlow(runtimePrefs.getStringSet(FOUND, emptySet()).orEmpty().mapNotNull(ModelArtifact::fromJson))
+    internal val found = foundModels.asStateFlow()
     /** Each answer's stages and reasoning, kept for this session by message id. */
     val traces = androidx.compose.runtime.mutableStateMapOf<String, Trace>()
     /** A message sent while the remembered model was still loading; it runs as soon as the model is ready. */
@@ -85,6 +90,7 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
             val saved = withContext(Dispatchers.IO) {
                 try { store.read() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
             }
+            library.load()
             val installed = installedModels.await()
             mutable.update { state ->
                 val runtime = if (installed.isEmpty()) RuntimeState.NoModel else RuntimeState.Available
@@ -103,9 +109,7 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
                 .distinctUntilChanged().collect { GenerationService.keep(app, it) }
         }
         viewModelScope.launch {
-            download.filter { it.phase == DownloadPhase.Completed }.collect {
-                refreshInstalled()
-            }
+            downloads.finished().collect { refreshInstalled() }
         }
         viewModelScope.launch(Dispatchers.IO) {
             for (snapshot in writes) {
@@ -154,7 +158,7 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
     fun notice(text: String?) { mutable.update { it.copy(notice=text) } }
     fun open(id: String?) { if(mutable.value.generating && mutable.value.activeId!=id) { notice("Stop the current generation before changing conversations."); return }; mutable.update { if(it.activeId==id) it else it.copy(activeId=id) }; save() }
     fun modify(id: String, transform: (Conversation)->Conversation) { mutable.update { s -> s.copy(conversations=s.conversations.map { if(it.id==id) transform(it) else it }) }; save() }
-    fun delete(id: String) { if(mutable.value.generating && mutable.value.activeId==id) return; mutable.update { it.copy(conversations=it.conversations.filterNot { c->c.id==id }, activeId=it.activeId.takeUnless { a->a==id }) }; save() }
+    fun delete(id: String) { if(mutable.value.generating && mutable.value.activeId==id) return; mutable.update { it.copy(conversations=it.conversations.filterNot { c->c.id==id }, activeId=it.activeId.takeUnless { a->a==id }) }; save(); library.forget { it == id } }
     fun branch(id: String, throughMessage: String? = null) {
         if (mutable.value.generating) return
         val original = mutable.value.conversations.firstOrNull { it.id == id } ?: return
@@ -164,6 +168,7 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
             if (index < 0) return
             branch.copy(messages = branch.messages.take(index + 1))
         }
+        library.share(id, result.id)
         mutable.update { it.copy(conversations = it.conversations + result, activeId = result.id) }
         save()
     }
@@ -172,10 +177,11 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         if (mutable.value.generating) return
         val original = mutable.value.conversations.firstOrNull { it.id == id } ?: return
         val copy = original.branch().copy(title = "${original.title} (copy)", parentId = null)
+        library.share(id, copy.id)
         mutable.update { it.copy(conversations = it.conversations + copy, activeId = copy.id) }
         save()
     }
-    fun clear() { if(mutable.value.generating) return; mutable.update { it.copy(conversations=emptyList(),activeId=null) }; save() }
+    fun clear() { if(mutable.value.generating) return; mutable.update { it.copy(conversations=emptyList(),activeId=null) }; save(); library.forget { true } }
     fun select(uri: Uri) {
         modelOperation(RuntimeState.Validating) {
             val selected = withContext(Dispatchers.IO) { models.selection(uri) }
@@ -206,9 +212,42 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun downloadModel() = downloads.start(ModelCatalog.reference)
-    fun pauseDownload() = downloads.pause(ModelCatalog.reference)
-    fun cancelDownload() = downloads.discard(ModelCatalog.reference)
+    internal fun download(artifact: ModelArtifact) = downloads.observe(artifact)
+    internal fun startDownload(artifact: ModelArtifact) {
+        if (ModelCatalog.artifacts.none { it.sha256 == artifact.sha256 }) keepFound { found -> found.filter { it.sha256 != artifact.sha256 } + artifact }
+        downloads.start(artifact)
+    }
+    internal fun pauseDownload(artifact: ModelArtifact) = downloads.pause(artifact)
+    internal fun cancelDownload(artifact: ModelArtifact) {
+        downloads.discard(artifact)
+        keepFound { found -> found.filter { it.sha256 != artifact.sha256 } }
+    }
+    private fun keepFound(change: (List<ModelArtifact>) -> List<ModelArtifact>) {
+        foundModels.update(change)
+        runtimePrefs.edit().putStringSet(FOUND, foundModels.value.mapTo(mutableSetOf()) { it.toJson() }).apply()
+    }
+
+    /** Adds a file to the open conversation, starting one if none is open. */
+    fun attach(uri: Uri) {
+        val s = mutable.value
+        if (!s.ready) return
+        val chat = s.active ?: Conversation().also { new ->
+            mutable.update { it.copy(conversations = it.conversations + new, activeId = new.id) }
+            save()
+        }
+        library.add(uri, chat.id, null)
+    }
+
+    /** Text or a file sent here from another app opens a new conversation; nothing is sent until the person does. */
+    fun receive(text: String?, file: Uri?) {
+        viewModelScope.launch {
+            state.first { it.ready }
+            if (!mutable.value.generating) open(null)
+            if (file != null) attach(file)
+            incoming.value = text?.take(60_000)?.takeIf { it.isNotBlank() }
+        }
+    }
+    fun sharedTaken() { incoming.value = null }
 
     fun activate(model: LocalModel) = modelOperation(RuntimeState.Loading) {
         val start = SystemClock.elapsedRealtime()
@@ -306,8 +345,7 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
                 if (phase == RuntimeState.Loading) pendingGeneration?.let { (conversation, prompt) ->
                     pendingGeneration = null
                     val voice = pendingVoice.also { pendingVoice = null }
-                    if (mutable.value.model != null) runGeneration(conversation, prompt, voice = voice, think = voice == null && mutable.value.thinking &&
-                        mutable.value.preferences.mode != Mode.Lite)
+                    if (mutable.value.model != null) runGeneration(conversation, prompt, voice = voice, think = thinks(voice != null))
                     else notice("The model could not be loaded. Your message is saved; send it again once a model is active.")
                 }
             }
@@ -399,14 +437,24 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         }
         val c = (s.active ?: Conversation()).appendUser(prompt)
         if (!allowsGeneration(c, prompt, s.preferences)) return false
+        memoryIn(prompt)?.let { library.remember(it); notice("Added to memory") }
         mutable.update { it.copy(conversations = it.conversations.filterNot { old -> old.id == c.id } + c, activeId = c.id) }
         save()
         if (s.model == null) {
             pendingGeneration = c to prompt
             pendingVoice = voice
             ensureModel()
-        } else runGeneration(c, prompt, voice = voice, think = voice == null && s.thinking && s.preferences.mode != Mode.Lite)
+        } else runGeneration(c, prompt, voice = voice, think = thinks(voice != null))
         return true
+    }
+
+    /** Whether the next answer starts with reasoning: some models never do, some always do, and speech never waits for it. */
+    private fun thinks(spoken: Boolean) = mutable.value.let { s ->
+        when (s.model?.reasoning ?: Reasoning.Optional) {
+            Reasoning.None -> false
+            Reasoning.Always -> true
+            Reasoning.Optional -> !spoken && s.thinking && s.preferences.mode != Mode.Lite
+        }
     }
 
     fun regenerate() {
@@ -431,7 +479,7 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun allowsGeneration(c: Conversation, prompt: String, p: Preferences): Boolean {
         val context = inferenceHistory(c.messages, p.useChatContext, p.context).map { it.text }
-        if (!ContentSafety.allowsRequest(prompt, "${p.localName} ${p.customInstructions}", context)) {
+        if (!ContentSafety.allowsRequest(prompt, "${p.localName} ${p.customInstructions} ${library.personal(c.project)}", context)) {
             notice(ContentSafety.refusal)
             return false
         }
@@ -439,12 +487,13 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun runGeneration(c: Conversation, prompt: String, replace: Boolean = false, continuing: Boolean = false,
-        round: Int = 0, think: Boolean = mutable.value.thinking && !continuing && mutable.value.preferences.mode != Mode.Lite,
+        round: Int = 0, think: Boolean = !continuing && thinks(spoken = false),
         messageId: String? = null, voice: String? = null) {
         val p = mutable.value.preferences.let { base ->
             if (voice == null) base
             else base.copy(outputTokens = minOf(base.outputTokens, LIVE_OUTPUT_TOKENS))
-        }
+        }.tunedFor(mutable.value.model?.architecture ?: "qwen35")
+        val always = mutable.value.model?.reasoning == Reasoning.Always
         if ((replace || continuing) && !allowsGeneration(c, prompt, p)) {
             if (round > 0) {
                 mutable.update { it.copy(generating = false, runtime = RuntimeState.Completed, streamingId = null) }
@@ -471,6 +520,7 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
             var completed = false
             var hitLimit = false
             var withheld = false
+            var sources = existing?.sources.orEmpty()
             var shown = ""
             var lastPartial = SystemClock.elapsedRealtime()
             val review = ResponseReview(prefix)
@@ -483,13 +533,17 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
                         current.messages.lastOrNull()?.id == message.id -> current.messages.dropLast(1)
                         else -> current.messages
                     }
-                    current.copy(messages = messages + message.copy(text = text, incomplete = incomplete),
+                    current.copy(messages = messages + message.copy(text = text, incomplete = incomplete, sources = sources),
                         updatedAt = System.currentTimeMillis())
                 }
             }
             try {
                 var lastReveal = 0L
-                engine.generate(GenerationRequest(prompt, p.mode, c.messages, p, continuing, think, mutable.value.model?.name, style = voice))
+                engine.generate(GenerationRequest(prompt, p.mode, c.messages, p, continuing, think, mutable.value.model?.name, style = voice,
+                    alwaysThinks = always, preface = { room ->
+                        // Spoken answers skip files: reading passages first would hold up the reply.
+                        library.ground(c, prompt, room, files = voice == null).also { sources = it.sources }.preface()
+                    }))
                     .transform<GenerationEvent, Any> { event ->
                         if (event !is GenerationEvent.Delta) { emit(event); return@transform }
                         val answer = split.feed(event.text)
@@ -551,7 +605,9 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
                     val approved = withContext(Dispatchers.Default) { review.finish() }
                     if (!cancelRequested) response.append(approved)
                 }
-                if (response.length == initialLength && !cancelRequested && !(think && !split.closed)) {
+                if (always && think && !split.closed && hitLimit)
+                    notice("The model ran out of room while thinking. Raise the context and output limits in Inference configuration.")
+                else if (response.length == initialLength && !cancelRequested && !(think && !split.closed)) {
                     notice("The model returned no additional text. Try rephrasing or regenerating.")
                 }
             } catch (_: ContentWithheld) {
@@ -586,7 +642,7 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
                 val ok = result == RuntimeState.Completed && completed && !cancelRequested && !withheld
                 when {
                     // The model used its whole budget thinking: answer now, without reasoning.
-                    ok && think && !split.closed && response.length == initialLength && round < MAX_AUTO_ROUNDS && voice == null ->
+                    ok && think && !always && !split.closed && response.length == initialLength && round < MAX_AUTO_ROUNDS && voice == null ->
                         runGeneration(c, prompt, replace, continuing = false, round = round + 1, think = false, messageId = message.id)
                     // A reply that fills its output limit carries on by itself until the model ends it, as one answer.
                     // shortcut: stops after MAX_AUTO_ROUNDS so a looping model can't run forever; the Continue action remains.
@@ -630,6 +686,7 @@ private const val LIVE_OUTPUT_TOKENS = 160
 private const val LAST_MODEL = "lastModel"
 private const val THINKING = "thinking"
 private const val TINT = "tint"
+private const val FOUND = "foundModels"
 
 /** Reviewed text that may be shown while the answer is still being written. */
 private class Shown(val thought: String, val answer: String, val answering: Boolean)

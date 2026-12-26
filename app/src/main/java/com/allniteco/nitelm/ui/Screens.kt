@@ -41,9 +41,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.allniteco.nitelm.core.*
 import com.allniteco.nitelm.BuildConfig
 import com.allniteco.nitelm.distribution.DownloadPhase
+import com.allniteco.nitelm.distribution.FoundRepository
+import com.allniteco.nitelm.distribution.HuggingFaceSearch
 import com.allniteco.nitelm.distribution.HuggingFaceTransfer
 import com.allniteco.nitelm.distribution.ModelArtifact
 import com.allniteco.nitelm.distribution.ModelCatalog
+import com.allniteco.nitelm.distribution.ModelDownload
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.Dispatchers
@@ -55,7 +58,7 @@ import java.io.IOException
 @Composable private fun Page(bottom: Dp = 0.dp, content:@Composable ColumnScope.()->Unit) { Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = LocalPageTopPadding.current, bottom = bottom).padding(horizontal = 16.dp, vertical = 16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) { content() } }
 @Composable private fun LinkRow(title:String,desc:String,icon:ImageVector,onClick:()->Unit) { RowItem(title,desc,icon,onClick=onClick) }
 @Composable private fun Empty(title:String,desc:String,icon:ImageVector,action:String?=null,onAction:()->Unit={}) { Panel { Icon(icon,null,tint=MaterialTheme.colorScheme.primary,modifier=Modifier.size(32.dp));Text(title,style=MaterialTheme.typography.titleLarge);Text(desc,style=MaterialTheme.typography.bodyMedium);if(action!=null)TextButton(onClick=onAction){Text(action)} } }
-@Composable fun HistoryScreen(s:UiState,open:(String)->Unit,projects:()->Unit,projectOnly:Boolean,manage:(String)->Unit) {
+@Composable fun HistoryScreen(s:UiState,library:Library,open:(String)->Unit,projects:()->Unit,projectOnly:Boolean,manage:(String)->Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf<String?>(null) }
     val projectCounts = remember(s.conversations) { s.conversations.groupingBy { it.project }.eachCount().toSortedMap() }
@@ -91,7 +94,8 @@ import java.io.IOException
                 }
             }
         }
-        if(!projectOnly)item{LinkRow("Projects","Organize your conversations",NiteIcons.Folder,projects)}
+        if (projectOnly && selected != null) item("project") { ProjectPanel(library, selected) }
+        if(!projectOnly)item{LinkRow("Projects","Conversations with their own files and instructions",NiteIcons.Folder,projects)}
         if(items.isEmpty())item { Empty("No conversations found","Start a new conversation or change the search filter.",NiteIcons.ChatBubbleOutline) }
         itemsIndexed(items, key = { _, conversation -> conversation.id }) { index, conversation ->
             if (search.isEmpty() && (index == 0 || items[index - 1].pinned != conversation.pinned)) {
@@ -158,48 +162,88 @@ import java.io.IOException
     if((rename||project)&&c!=null) AlertDialog(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp, onDismissRequest={rename=false;project=false},title={Text(if(rename)"Rename conversation" else "Move to project")},text={OutlinedTextField(text,{text=it},singleLine=true, shape = NiteChrome.fieldShape, colors = niteFieldColors())},confirmButton={TextButton(onClick={vm.modify(c.id){if(rename)it.copy(title=text.trim().take(100))else it.copy(project=text.trim().take(50))};rename=false;project=false},enabled=text.isNotBlank()){Text("Save")}},dismissButton={TextButton(onClick={rename=false;project=false}){Text("Cancel")}})
     if(deletion&&c!=null)AlertDialog(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp, onDismissRequest={deletion=false},title={Text("Delete conversation?")},text={Text("This removes the saved conversation from NiteLM.")},confirmButton={TextButton(onClick={vm.delete(c.id);deletion=false;open(null)}){Text("Delete")}},dismissButton={TextButton(onClick={deletion=false}){Text("Cancel")}})
 }
-@Composable fun ModelsScreen(s:UiState,vm:NiteViewModel,details:(String)->Unit,go:(Destination)->Unit) {
-    var query by rememberSaveable{mutableStateOf("")}
-    val models=CandidateCatalog.filter(query.trim(),"All")
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal=16.dp).testTag("model-store-list"),contentPadding=PaddingValues(top = LocalPageTopPadding.current, bottom = LocalPageBottomPadding.current + 12.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-        item{Heading("AI Model Store","Download or import models for offline text chat")}
+/** The store's search and place in the list, kept while a model is looked at. */
+@Stable
+internal class StoreSearch {
+    var query by mutableStateOf("")
+    var online by mutableStateOf<List<FoundRepository>?>(null)
+    val list = LazyListState()
+}
+
+@Composable internal fun ModelsScreen(s:UiState,vm:NiteViewModel,store:StoreSearch,details:(ModelArtifact)->Unit,go:(Destination)->Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val info = remember { device(context) }
+    val query = store.query
+    val online = store.online
+    var searching by remember { mutableStateOf(false) }
+    val models = remember(query) { ModelCatalog.filter(query).filter { it.available } }
+    // Everything on Hugging Face is only for builds that may run models AllNite Co. has not checked.
+    val canSearch = !BuildConfig.PRODUCTION_MODEL_GATE
+    fun ask(work: suspend () -> Unit) {
+        if (searching) return
+        searching = true
+        scope.launch {
+            try { work() } catch (e: IOException) { vm.notice(e.message ?: "Hugging Face could not be reached") } finally { searching = false }
+        }
+    }
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal=16.dp).testTag("model-store-list"),store.list,contentPadding=PaddingValues(top = LocalPageTopPadding.current, bottom = LocalPageBottomPadding.current + 12.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+        item{Heading("AI Model Store","Download a model once, then chat without the internet")}
         item {
             OutlinedTextField(
                 value = query,
-                onValueChange = { query = it },
+                onValueChange = { store.query = it; store.online = null },
                 modifier = Modifier.fillMaxWidth(),
                 shape = ContinuousRoundedShape(20.dp),
                 leadingIcon = { Icon(NiteIcons.Search, null) },
                 trailingIcon = if (query.isEmpty()) null else {
-                    { ActionIcon(NiteIcons.Close, "Clear model search", { query = "" }) }
+                    { ActionIcon(NiteIcons.Close, "Clear model search", { store.query = ""; store.online = null }) }
                 },
                 singleLine = true,
                 placeholder = { Text("Search models") }, colors = niteFieldColors())
         }
-        item {
-            LinkRow("Import model", "Select a local GGUF file", NiteIcons.FileOpen) { go(Destination.Import) }
-        }
-        item{Panel(selected=true){Text("Your hardware. Your intelligence.",style=MaterialTheme.typography.titleMedium);Note("Qwen3.5-0.8B Q4_K_M is the reference artifact for local CPU inference. Other candidates are listed for future evaluation.");TextButton(onClick={go(Destination.Recommend)}){Text("Model recommendations")}}}
         item{Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){OutlinedButton({go(Destination.Installed)},Modifier.weight(1f)){Text("Installed")};OutlinedButton({go(Destination.Downloads)},Modifier.weight(1f)){Text("Downloads")}}}
-        if (models.any { it.parameters == ModelCatalog.reference.parameters }) {
-            item { ModelDownloadPanel(s, vm, go) }
+        if (ModelCatalog.reference in models) {
+            item { ModelDownloadPanel(ModelCatalog.reference, s, vm, go) }
         }
-        item{Section("Qwen3.5 model information")}
-        if(models.isEmpty())item{Empty("No matching models","Try a different search.",NiteIcons.Search)}
-        items(models, key = { it.id }) { model ->
-            Panel(tiles = true) {
-                RowItem(model.name, "${model.publisher} · ${model.parameters} parameters",
-                    NiteIcons.Memory,
-                    onClick = { details(model.id) })
+        val (checked, others) = (models - ModelCatalog.reference).partition { it.enabled }
+        listOf("Checked by AllNite Co." to checked, "Popular models" to others).forEach { (title, group) ->
+            if (group.isNotEmpty()) item(title) { Section(title) }
+            items(group, key = { it.sha256 }) { model ->
+                val installed = s.models.any { it.sha256 == model.sha256 }
+                Panel(tiles = true) {
+                    RowItem(model.name, "${model.about}\n${model.publisher} · ${gb(model.bytes)} · " +
+                        (if (installed) "Installed" else if (ramFits(info, model)) "Fits this phone" else "Needs ${model.recommendedRamGiB} GB of memory"),
+                        NiteIcons.Memory, onClick = { details(model) })
+                }
             }
         }
+        if (models.isEmpty() && online == null) item{Empty("No matching models",if (canSearch) "Search all of Hugging Face below." else "Try a different search.",NiteIcons.Search)}
+        if (canSearch) {
+            if (query.isNotBlank() && online == null) item("online") {
+                LinkRow(if (searching) "Searching…" else "Search Hugging Face for “${query.trim()}”", "Sends only these words to huggingface.co", NiteIcons.Search) {
+                    ask { store.online = HuggingFaceSearch.search(query) }
+                }
+            }
+            online?.let { all ->
+                item("online-title") { Section("From Hugging Face") }
+                if (all.isEmpty()) item("online-none") { Note("Nothing found") }
+                items(all, key = { it.id }) { found ->
+                    Panel(tiles = true) {
+                        RowItem(found.id.substringAfter('/'), "${found.id.substringBefore('/')} · ${"%,d".format(found.downloads)} downloads", NiteIcons.Memory,
+                            onClick = { ask { details(HuggingFaceSearch.artifact(found.id)) } })
+                    }
+                }
+            }
+        }
+        item { LinkRow("Import model", "Select a local GGUF file", NiteIcons.FileOpen) { go(Destination.Import) } }
     }
 }
+private fun ramFits(info: DeviceInfo, artifact: ModelArtifact) = info.ram >= (artifact.recommendedRamGiB - 0.5) * (1L shl 30)
 @Composable
-private fun ModelDownloadPanel(state: UiState, vm: NiteViewModel, go: (Destination) -> Unit) {
+private fun ModelDownloadPanel(model: ModelArtifact, state: UiState, vm: NiteViewModel, go: (Destination) -> Unit) {
     val context = LocalContext.current
-    val model = ModelCatalog.reference
-    val download by vm.download.collectAsStateWithLifecycle()
+    val download by remember(model.sha256) { vm.download(model) }.collectAsStateWithLifecycle(ModelDownload())
     val info = remember(download.phase) { device(context) }
     val remaining = if (download.phase == DownloadPhase.Completed) model.bytes
         else (model.bytes - download.bytes).coerceAtLeast(0)
@@ -242,14 +286,14 @@ private fun ModelDownloadPanel(state: UiState, vm: NiteViewModel, go: (Destinati
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 when (phase) {
                     DownloadPhase.Queued, DownloadPhase.Downloading, DownloadPhase.Verifying -> {
-                        TextButton(vm::pauseDownload) { Text("Pause") }
-                        TextButton(vm::cancelDownload) { Text("Cancel download") }
+                        TextButton({ vm.pauseDownload(model) }) { Text("Pause") }
+                        TextButton({ vm.cancelDownload(model) }) { Text("Cancel download") }
                     }
                     DownloadPhase.Idle, DownloadPhase.Paused, DownloadPhase.Failed -> {
                         Button({ consent = true }, enabled = state.ready && arm64 && hasSpace) {
                             Text(if (phase == DownloadPhase.Paused || phase == DownloadPhase.Failed && download.bytes > 0) "Resume" else if (phase == DownloadPhase.Failed) "Retry" else "Download")
                         }
-                        if (phase != DownloadPhase.Idle && download.bytes > 0) TextButton(vm::cancelDownload) { Text("Discard partial") }
+                        if (phase != DownloadPhase.Idle && download.bytes > 0) TextButton({ vm.cancelDownload(model) }) { Text("Discard partial") }
                     }
                     DownloadPhase.Completed, DownloadPhase.Discarding -> Unit
                 }
@@ -260,7 +304,7 @@ private fun ModelDownloadPanel(state: UiState, vm: NiteViewModel, go: (Destinati
         onDismissRequest = { consent = false },
         title = { Text("Download ${model.label}?") },
         text = { Text("Hugging Face hosts this ${gb(model.bytes)} model. The transfer can use mobile data and continue in the background. Chat runs on this device after installation.") },
-        confirmButton = { TextButton({ consent = false; vm.downloadModel() }) { Text("Download model") } },
+        confirmButton = { TextButton({ consent = false; vm.startDownload(model) }) { Text("Download model") } },
         dismissButton = { TextButton({ consent = false }) { Text("Cancel") } },
     )
 }
@@ -268,20 +312,26 @@ private fun ModelDownloadPanel(state: UiState, vm: NiteViewModel, go: (Destinati
 private fun modelFit(info: DeviceInfo, artifact: ModelArtifact, remaining: Long = artifact.bytes): String {
     if (!Build.SUPPORTED_ABIS.contains("arm64-v8a")) return "Requires a 64-bit ARM device"
     if (!HuggingFaceTransfer.checkSpace(info.freeDisk, remaining)) return "Insufficient free storage"
-    if (info.ram < (artifact.recommendedRamGiB - 0.5) * (1L shl 30)) return "Below recommended total RAM"
+    if (!ramFits(info, artifact)) return "Below recommended total RAM"
     if (info.lowMemory || info.freeRam < artifact.bytes + (512L shl 20)) return "Available RAM is low for activation"
     return "Recommended for this device"
 }
 
-@Composable fun ModelDetails(model: ModelCandidate, go: (Destination) -> Unit) {
-    val artifact = ModelCatalog.artifacts.first { it.parameters == model.parameters }
+@Composable internal fun ModelDetails(artifact: ModelArtifact, s: UiState, vm: NiteViewModel, go: (Destination) -> Unit) {
+    val context = LocalContext.current
     Page {
-        Heading(artifact.label, "Qwen · Unsloth quantization")
-        Panel {
-            RowItem("File size", gb(artifact.bytes))
-            RowItem("Recommended RAM", "${artifact.recommendedRamGiB} GiB")
+        Heading(artifact.name, artifact.about)
+        ModelDownloadPanel(artifact, s, vm, go)
+        Panel(tiles = true) {
+            RowItem("Made by", artifact.publisher)
+            HorizontalDivider()
             RowItem("License", artifact.license)
-            Note(if (artifact.enabled) "ARM64 CPU text chat works offline after installation." else "Device validation pending")
+            HorizontalDivider()
+            RowItem("Checked by AllNite Co.", if (artifact.enabled) "Yes, on a phone" else "Not yet. It may be slow or fail to start.")
+            HorizontalDivider()
+            RowItem("Direct link", artifact.url.substringAfter("https://").replace(artifact.revision, artifact.revision.take(7)), NiteIcons.Share, onClick = {
+                context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, artifact.url), "Share link"))
+            })
         }
         TextButton({ go(Destination.Models) }) { Text("Back to Model Store") }
     }
@@ -312,7 +362,11 @@ private fun gb(v:Long)=String.format(java.util.Locale.ROOT,"%.2f GB",v/1e9)
             }
             for (model in s.models) Panel(selected = s.model == model) {
                 RowItem(model.name, "${model.label} · ${gb(model.size)}", NiteIcons.Memory)
-                Note(if (model.referenceArtifact) "Reference model · checksum verified during activation" else "User-imported GGUF")
+                Note(when {
+                    model.referenceArtifact -> "Reference model · checksum verified during activation"
+                    ModelCatalog.artifacts.any { it.sha256 == model.sha256 } -> "Model Store file · checksum verified during activation"
+                    else -> "User-imported GGUF"
+                })
                 Row {
                     if (s.model == model) TextButton(vm::unload, enabled = !s.modelBusy && !s.generating) { Text("Unload") }
                     else TextButton({vm.activate(model)}, enabled = !s.modelBusy && !s.generating) { Text("Activate") }
@@ -331,9 +385,17 @@ private fun gb(v:Long)=String.format(java.util.Locale.ROOT,"%.2f GB",v/1e9)
         Destination.Downloads -> {
             Heading("Model Downloads", "Track model transfers and verification.")
             Note("${gb(d.freeDisk)} free on this device")
-            ModelDownloadPanel(s, vm, go)
+            // The reference model always shows; the others while they are on their way or paused.
+            ModelDownloadPanel(ModelCatalog.reference, s, vm, go)
+            val found by vm.found.collectAsStateWithLifecycle()
+            (ModelCatalog.artifacts.drop(1) + found).filter { it.available }.forEach { model ->
+                key(model.sha256) {
+                    val download by remember { vm.download(model) }.collectAsStateWithLifecycle(ModelDownload())
+                    if (download.phase != DownloadPhase.Idle && download.phase != DownloadPhase.Completed) ModelDownloadPanel(model, s, vm, go)
+                }
+            }
         }
-        Destination.Hardware,Destination.Recommend->{Heading(if(route==Destination.Hardware)"Your device" else "Model Recommendations","Live device information");Panel{RowItem(Build.MANUFACTURER+" "+Build.MODEL,"Android ${Build.VERSION.RELEASE} · ${Build.SUPPORTED_ABIS.joinToString()}",NiteIcons.PhoneAndroid);RowItem("RAM","${gb(d.freeRam)} available of ${gb(d.ram)}",NiteIcons.Memory);RowItem("CPU","${d.cpu} logical processors available to app",NiteIcons.DeveloperBoard);RowItem("Storage","${gb(d.freeDisk)} free",NiteIcons.Storage);RowItem("Battery",if(d.battery in 0..100)"${d.battery}% · ${if(d.charging) "Charging" else "On battery"}" else "Unavailable",NiteIcons.BatteryStd);RowItem("Memory pressure",if(d.lowMemory)"Low memory reported" else "No low-memory flag",NiteIcons.Info);OutlinedButton({d=device(ctx)}){Text("Refresh")}};if(route==Destination.Recommend){Section("Qwen3.5 Q4_K_M");ModelCatalog.artifacts.forEach { artifact -> Panel(selected = artifact.enabled) { Text(artifact.label,style=MaterialTheme.typography.titleLarge); Note("${gb(artifact.bytes)} · ${artifact.recommendedRamGiB} GiB RAM recommended"); Note(if (artifact.enabled) modelFit(d, artifact) else "Device validation pending"); if (artifact.enabled) TextButton({go(Destination.Models)}) { Text("Open Model Store") } } }}else{RowItem("Thermal state","${thermalLabel(ctx)}",NiteIcons.Thermostat)}}
+        Destination.Hardware,Destination.Recommend->{Heading(if(route==Destination.Hardware)"Your device" else "Model Recommendations","Live device information");Panel{RowItem(Build.MANUFACTURER+" "+Build.MODEL,"Android ${Build.VERSION.RELEASE} · ${Build.SUPPORTED_ABIS.joinToString()}",NiteIcons.PhoneAndroid);RowItem("RAM","${gb(d.freeRam)} available of ${gb(d.ram)}",NiteIcons.Memory);RowItem("CPU","${d.cpu} logical processors available to app",NiteIcons.DeveloperBoard);RowItem("Storage","${gb(d.freeDisk)} free",NiteIcons.Storage);RowItem("Battery",if(d.battery in 0..100)"${d.battery}% · ${if(d.charging) "Charging" else "On battery"}" else "Unavailable",NiteIcons.BatteryStd);RowItem("Memory pressure",if(d.lowMemory)"Low memory reported" else "No low-memory flag",NiteIcons.Info);OutlinedButton({d=device(ctx)}){Text("Refresh")}};if(route==Destination.Recommend){Section("Best for this phone");ModelCatalog.artifacts.filter { it.available && ramFits(d, it) }.sortedWith(compareByDescending<ModelArtifact> { it.enabled }.thenByDescending { it.bytes }).take(6).forEach { artifact -> Panel(selected = artifact.enabled) { Text(artifact.name,style=MaterialTheme.typography.titleLarge); Note(artifact.about); Note("${gb(artifact.bytes)} · ${modelFit(d, artifact)}") } };TextButton({go(Destination.Models)}) { Text("Open Model Store") }}else{RowItem("Thermal state","${thermalLabel(ctx)}",NiteIcons.Thermostat)}}
         Destination.Configuration -> InferenceSettings(s.preferences, vm)
 
         Destination.Benchmarks -> {
@@ -349,7 +411,7 @@ private fun gb(v:Long)=String.format(java.util.Locale.ROOT,"%.2f GB",v/1e9)
             }
         }
         Destination.Import -> {
-            Heading("Import a model", "Choose a Qwen3.5 GGUF file from this device.")
+            Heading("Import a model", "Choose a chat model in GGUF format from this device.")
             Panel {
                 Text(s.selection?.name ?: "No file selected", style = MaterialTheme.typography.titleMedium)
                 s.selection?.let { selection ->
@@ -513,6 +575,8 @@ private fun SettingsSearchBar(query: String, onQuery: (String) -> Unit, modifier
             Section("Local profile")
             OutlinedTextField(name, { name = it.take(48) }, Modifier.fillMaxWidth(),
                 label = { Text("Display name") }, singleLine = true, shape = NiteChrome.fieldShape, colors = niteFieldColors())
+            MemorySection(vm.library)
+            PromptSection(vm.library)
             Section("Response preferences")
             OutlinedTextField(instructions, { instructions = it.take(600) }, Modifier.fillMaxWidth(),
                 label = { Text("Custom instructions") }, minLines = 3, maxLines = 6,
@@ -630,7 +694,7 @@ private fun TintPicker(s: UiState, vm: NiteViewModel) {
     val motion = remember { LiveMotion() }
     RunSmoke(motion, { LiveMood.Listening }, Unit, LocalReducedMotion.current) { 0f to 0f }
     Panel(tiles = true) {
-        Smoke(Modifier.fillMaxWidth().height(132.dp), selected, motion, closeUp = true)
+        Box(Modifier.fillMaxWidth().height(176.dp).background(StageBlack), contentAlignment = Alignment.Center) { LiveOrb(Modifier.size(212.dp), selected, motion) }
         Row(Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 6.dp, vertical = 12.dp)) {
             Tint.entries.forEach { tint -> Swatch(tint, tint == selected) { vm.setTint(tint.name) } }
         }
