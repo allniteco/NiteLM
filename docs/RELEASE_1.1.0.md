@@ -13,31 +13,31 @@ Status 2026-12-26: built and checked, **not signed, not uploaded**.
 • Downloads that resume more reliably
 ```
 
-## Privacy policy page (add before release)
+## Privacy policy page (published 2026-12-26)
 
-The public page (Google Sites) does not yet cover what 1.1.0 sends. The policy inside the app already does.
+The public page (Google Sites) now covers what 1.1.0 sends, like the policy inside the app. What was added:
 
-Add to section 3, "AI Model Downloads":
+In section 3, "AI Model Downloads":
 
 > When you browse or search for models, NiteLM asks Hugging Face for that list. It sends only the maker's name, the words you typed or the model link you pasted, together with ordinary connection information such as your IP address. Your prompts and conversations are not sent.
 
-Add as a new section, "Web pages and Wikipedia":
+Section 11, "Web Pages and Wikipedia":
 
 > "Add from the web" is used only when you ask for it. If you enter a link, NiteLM opens that one page over HTTPS, and that website receives your IP address as it would from a browser. If you enter a topic, NiteLM sends only those words to Wikipedia. The text is kept on your device, and nothing from your chats is sent.
 
-Add as a new section, "Other apps on your phone":
+Section 12, "Other Apps on Your Phone":
 
 > NiteLM can fill in an alarm, a timer, a calendar event, an email or a text message. It passes this to the app on your phone that handles it, only when you tap the button. NiteLM cannot read your calendar, alarms, email or messages.
 
-Add to the list in section 6: "Wikipedia: articles you look up by topic." Change the effective date.
+In section 6: "Wikipedia: articles you look up by topic."
 
-## Play declarations, as seen on 2026-12-26 (all last edited 2026-08-21, for NiteScan)
+## Play declarations (submission 14, sent 2026-12-26 with the owner's approval, in review)
 
-| Form | Today | Proposed, for the owner to decide |
+| Form | Before (edited 2026-08-21, for NiteScan) | Submitted |
 | --- | --- | --- |
-| Data safety | "No data collection declared" | Collects data: yes. **Other user-generated content**: the excerpt in an optional report to AllNite Co. (true since 1.0.0). **In-app search history**: words typed into Hugging Face and Wikipedia search. Both optional, app functionality, encrypted in transit, not marked ephemeral. Not shared: Cloudflare is a service provider and searches are user-initiated. Deletion can be requested by email. |
+| Data safety | "No data collection declared" | Collects data: yes. **Other user-generated content**: the excerpt in an optional report to AllNite Co. (true since 1.0.0). **In-app search history**: words typed into Hugging Face and Wikipedia search. Both optional, app functionality, encrypted in transit, not marked ephemeral. Not shared: Cloudflare is a service provider and searches are user-initiated. The deletion link is the privacy page. |
 | Target audience | Every age group, including 5 and under | 18 and over. NiteLM is open-ended AI chat with downloadable third-party models and web pages, and the Families policy applies while any child group is ticked. |
-| Content rating | Answered for the scanner app (3+ / Everyone) | Answer again for AI chat that generates free text. |
+| Content rating | Answered for the scanner app (3+ / Everyone) | All Other App Types. AI text can contain violence, sexual content, offensive language and drugs; nothing visual and none of it the app's purpose. No user sharing, location, purchases, rewards, browser or news. Calculated: Teen, PEGI Parental guidance, USK 12+, Brazil 14+, 12+ elsewhere, the same as ChatGPT and Claude showed that day. |
 
 ## Build record
 
