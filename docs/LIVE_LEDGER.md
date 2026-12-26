@@ -502,6 +502,11 @@ Answers from files (Qwen3.5-0.8B, one Wikipedia article, three questions, three 
 (temperature 1, presence penalty 2) gave invented or garbled facts in about half of 9 answers; temperature 0.3 without the penalty
 gave none in 9. The calmer values are now used when a chat has files, thinking is off and the person has not chosen their own.
 
+In-app download, start to finish (emulator, SmolLM2 135M from Hugging Face): paused, force-closed, resumed, finished in the
+background; 105,454,144 bytes, SHA-256 equal to the pinned `ed5fa30c…`. With the network off it loaded and answered one question
+in 5.9 s. The emulator process itself quit once (exit 5, no app crash logged) during the first try; one repeat was fine, cause
+unknown. The answer it cut off was kept and marked incomplete.
+
 ## Hypotheses to test (from research, unverified)
 
 - A6: the platform echo canceller likely has no proper reference in MODE_NORMAL with USAGE_ASSISTANT; candidate fix is
