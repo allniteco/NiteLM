@@ -5,6 +5,7 @@
 - Qwen3.5-0.8B and the reference GGUF are distributed under Apache 2.0. Retain `QWEN_LICENSE.txt`, the provenance record, and publisher attributions when distributing weights.
 - The model store links to models under other terms, listed in [the license inventory](MODEL_LICENSE_INVENTORY.md). None is bundled.
 - The ideas of files, workspaces, memories, saved prompts and small tools were inspired by AnythingLLM. No AnythingLLM code is used: its mobile app is GPL-3.0.
+- The makers' marks in the model store are from [Lobe Icons](https://github.com/lobehub/lobe-icons) (MIT, copyright 2023 LobeHub; text in `app/src/main/assets/licenses/LOBE_ICONS_LICENSE.txt`). The logos remain trademarks of their owners and are used only to identify who made a model.
 - This project continues to use the existing Kotlin, AndroidX and Jetpack Compose dependencies. The packaged runtime does not require a network permission or an API key.
 
 - Debug builds only (NiteLM Live): sherpa-onnx 2.0.3 (Apache-2.0, k2-fsa) and the ONNX Runtime it bundles (MIT, Microsoft), from the official release AAR pinned by SHA-256 in `app/build.gradle.kts`. Add their license texts here before Live ships in a release build.

@@ -3,7 +3,6 @@ package com.allniteco.nitelm.core
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
-import com.allniteco.nitelm.BuildConfig
 import com.allniteco.nitelm.distribution.DownloadRejected
 import com.allniteco.nitelm.distribution.HuggingFaceTransfer
 import com.allniteco.nitelm.distribution.ModelArtifact
@@ -22,12 +21,6 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
 
-internal fun requireAdmittedModel(hash: String, bytes: Long, production: Boolean = BuildConfig.PRODUCTION_MODEL_GATE) {
-    if (production && ModelCatalog.artifacts.none { it.enabled && it.bytes == bytes && it.sha256 == hash }) {
-        throw IOException("This build can use only approved model files")
-    }
-}
-
 data class ModelSelection(val uri: Uri, val name: String, val size: Long?,
     val architecture: String? = null, val modelName: String? = null, val preflightError: String? = null)
 /** Whether a model can write its reasoning before the answer: never, when asked to, or every time. */
@@ -44,9 +37,9 @@ internal fun reasoningOf(name: String, template: String?): Reasoning = when {
 }
 
 data class LocalModel(val sha256: String, val name: String, val architecture: String, val size: Long,
-    val reasoning: Reasoning = Reasoning.Optional) {
+    val reasoning: Reasoning = Reasoning.Optional, val parameters: String = "", val quant: String = "") {
     val referenceArtifact get() = sha256 == ModelRepository.REFERENCE_SHA
-    val label get() = ModelRepository.knownLabel(sha256) ?: "$architecture · user import"
+    val label get() = ModelRepository.knownLabel(sha256) ?: listOf(parameters, quant).filter { it.isNotEmpty() }.ifEmpty { listOf(architecture) }.joinToString(" · ")
 }
 
 class ModelRepository(private val context: Context) {
@@ -93,13 +86,7 @@ class ModelRepository(private val context: Context) {
 
     suspend fun import(selection: ModelSelection, progress: (Long) -> Unit, authorize: (String) -> Unit = {}, validate: suspend (File) -> Unit): LocalModel {
         if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Could not open private model storage")
-        val maxImport = if (BuildConfig.PRODUCTION_MODEL_GATE) {
-            ModelCatalog.artifacts.filter { it.enabled }.maxOf { it.bytes }
-        } else MAX_IMPORT_BYTES
-        if (BuildConfig.PRODUCTION_MODEL_GATE && (selection.size ?: 0L) > maxImport) {
-            throw IOException("The model is not approved for this build")
-        }
-        val budget = minOf(directory.usableSpace - STORAGE_RESERVE, maxImport)
+        val budget = minOf(directory.usableSpace - STORAGE_RESERVE, MAX_IMPORT_BYTES)
         if (budget <= 0 || (selection.size ?: 0) > budget) throw IOException("Insufficient storage to import this model")
         val digest = MessageDigest.getInstance("SHA-256")
         var copied: Long
@@ -129,7 +116,6 @@ class ModelRepository(private val context: Context) {
             }
             if (selection.size != null && copied != selection.size) throw IOException("The selected file was incomplete or changed during import")
             val hash = digest.digest().joinToString("") { "%02x".format(it) }
-            requireAdmittedModel(hash, copied)
             val expected = knownArtifacts[selection.name]?.first
             if (expected != null && hash != expected) throw IOException("Checksum mismatch for the named model artifact")
             authorize(hash)
@@ -159,7 +145,6 @@ class ModelRepository(private val context: Context) {
     }
 
     internal fun installVerified(source: File, artifact: ModelArtifact, check: () -> Unit) {
-        if (!artifact.available) throw DownloadRejected("This model is not enabled for download")
         if (!directory.isDirectory && !directory.mkdirs()) throw DownloadRejected("Could not create model storage")
         HuggingFaceTransfer.verify(source, artifact.bytes, artifact.sha256, check)
         val model = try {
@@ -174,7 +159,6 @@ class ModelRepository(private val context: Context) {
     }
 
     suspend fun verifiedFile(model: LocalModel): File {
-        requireAdmittedModel(model.sha256, model.size)
         val source = file(model)
         // Hashing a whole model takes seconds; a file this process already verified, unchanged in size and time
         // since, is the same file, so switching back to it loads at once.
@@ -214,7 +198,8 @@ class ModelRepository(private val context: Context) {
         if (architecture == null || !chats(metadata)) throw IOException("Unsupported GGUF architecture: ${architecture ?: "unknown"}")
         val name = ModelCatalog.artifacts.firstOrNull { it.sha256 == hash }?.name
             ?: metadata["general.name"]?.take(100) ?: "Imported model"
-        return LocalModel(hash, name, architecture, file.length(), reasoningOf(name, metadata[TEMPLATE]))
+        return LocalModel(hash, name, architecture, file.length(), reasoningOf(name, metadata[TEMPLATE]),
+            metadata["general.size_label"]?.take(12).orEmpty(), quantNamed(metadata["general.file_type"]))
     }
 
     companion object {
@@ -230,13 +215,17 @@ class ModelRepository(private val context: Context) {
         const val REFERENCE_NAME = "Qwen3.5-0.8B-Q4_K_M.gguf"
         const val REFERENCE_SHA = REFERENCE_SHA256
         private val knownArtifacts = ModelCatalog.artifacts.associate {
-            it.filename to (it.sha256 to "${it.publisher} · ${it.parameters} · Q4_K_M")
+            it.filename to (it.sha256 to "${it.publisher} · ${it.parameters} · ${it.quant}")
         }
 
         internal fun knownLabel(sha256: String): String? =
             knownArtifacts.values.firstOrNull { it.first == sha256 }?.second
     }
 }
+
+/** llama.cpp's own numbering of the ways to compress a model (llama_ftype); the gaps are kinds it no longer reads. */
+private val quantNames = "F32 F16 Q4_0 Q4_1 - - - Q8_0 Q5_0 Q5_1 Q2_K Q3_K_S Q3_K_M Q3_K_L Q4_K_S Q4_K_M Q5_K_S Q5_K_M Q6_K IQ2_XXS IQ2_XS Q2_K_S IQ3_XS IQ3_XXS IQ1_S IQ4_NL IQ3_S IQ3_M IQ2_S IQ2_M IQ4_XS IQ1_M BF16".split(' ')
+internal fun quantNamed(fileType: String?) = fileType?.toIntOrNull()?.let(quantNames::getOrNull)?.takeIf { it != "-" }.orEmpty()
 
 internal const val TEMPLATE = "tokenizer.chat_template"
 
@@ -302,7 +291,8 @@ internal class GgufHeader(private val file: DataInput, private val skipBytes: (L
             val key = string(1024)
             if (!keys.add(key)) throw IOException("Duplicate GGUF metadata key")
             val type = u32()
-            if (key in setOf("general.architecture", "general.name") && type == 8) metadata[key] = string(4096)
+            if (key in setOf("general.architecture", "general.name", "general.size_label") && type == 8) metadata[key] = string(4096)
+            else if (key == "general.file_type" && type == 4) metadata[key] = u32().toString()
             else if (key == TEMPLATE && type == 8) metadata[key] = string(256 * 1024)
             else skipValue(type)
         }

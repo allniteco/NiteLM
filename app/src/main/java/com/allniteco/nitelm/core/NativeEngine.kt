@@ -137,7 +137,8 @@ class NativeEngine(context: Context) : IntelligenceEngine {
 
     override fun generate(request: GenerationRequest) = flow {
         // "Who are you?" always gets NiteLM's own answer, whichever model is loaded.
-        if (!request.continuing) identityAnswer(request.prompt, request.model)?.let { answer ->
+        // Alarms and the like are the phone's to set: the chat shows a button beside this answer.
+        if (!request.continuing) (identityAnswer(request.prompt, request.model) ?: phoneAnswer(request.prompt))?.let { answer ->
             emit(GenerationEvent.Phase(RuntimeState.Generating))
             emit(GenerationEvent.Delta(answer))
             emit(GenerationEvent.Completed)

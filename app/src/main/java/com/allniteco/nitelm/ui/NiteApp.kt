@@ -122,6 +122,7 @@ fun NiteApp(
     val storeSearch = remember { StoreSearch() }
     var modeSheet by rememberSaveable { mutableStateOf(false) }
     var toolsSheet by rememberSaveable { mutableStateOf(false) }
+    var webDialog by rememberSaveable { mutableStateOf(false) }
     var live by rememberSaveable { mutableStateOf(false) }
     val draft = rememberTextFieldState()
     val composerHeight = remember { mutableIntStateOf(0) }
@@ -397,7 +398,7 @@ fun NiteApp(
                                         Destination.Models -> ModelsScreen(state, vm, storeSearch, { openModel = it.toJson(); go(Destination.Details) }, ::go)
                                         Destination.Details -> ModelDetails(
                                             remember(openModel) { (ModelArtifact.fromJson(openModel) ?: ModelCatalog.reference)
-                                                .let { open -> ModelCatalog.artifacts.firstOrNull { it.sha256 == open.sha256 } ?: open } }, state, vm, ::go)
+                                                .let { open -> ModelCatalog.artifacts.firstOrNull { it.sha256 == open.sha256 } ?: open } }, storeSearch, state, vm, { openModel = it.toJson() }, ::go)
                                         Destination.Intelligence -> IntelligenceScreen(state, vm, ::go)
                                         Destination.Installed, Destination.Downloads, Destination.Recommend, Destination.Hardware,
                                         Destination.Configuration, Destination.Benchmarks, Destination.Import ->
@@ -562,6 +563,7 @@ fun NiteApp(
                 }
             }
         }
+        if (webDialog) WebDialog({ webDialog = false }) { webDialog = false; vm.attachFromWeb(it) }
         if (toolsSheet) ModalBottomSheet(
             onDismissRequest = { toolsSheet = false }, containerColor = colors.surface, tonalElevation = 0.dp,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
@@ -578,6 +580,8 @@ fun NiteApp(
                 }
                 RowItem("Add a file", "PDF, Word, Excel, PowerPoint or text. It stays on this phone.", NiteIcons.AttachFile,
                     onClick = { toolsSheet = false; pickFile() })
+                RowItem("Add from the web", "One page you name, or a Wikipedia article. Needs the internet.", NiteIcons.Language,
+                    onClick = { toolsSheet = false; webDialog = true })
                 RowItem("Saved prompts", "Or type / in the message field", NiteIcons.Bolt,
                     onClick = { toolsSheet = false; draft.setTextAndPlaceCursorAtEnd("/") })
                 RowItem("Import a GGUF model", "Install a model from local storage", NiteIcons.FileOpen,
@@ -888,7 +892,11 @@ private fun ChatScreen(
                     regenerate = vm::regenerate,
                     toggleBookmark = { vm.modify(conversation.id) { it.copy(bookmarked = !it.bookmarked) } },
                     manage = { go(Destination.Branches) },
+                    notice = vm::notice,
                 ) }
+                if (!message.user && conversation.messages.last().id == message.id) conversation.messages.getOrNull(conversation.messages.size - 2)?.takeIf { it.user }?.let {
+                    PhoneActionCard(it.text, conversation.updatedAt, vm::notice)
+                }
                 }
             }
             if (state.generating) item("stream") {
@@ -931,12 +939,14 @@ private fun MessageView(
     regenerate: () -> Unit,
     toggleBookmark: () -> Unit,
     manage: () -> Unit,
+    notice: (String) -> Unit,
 ) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     var menu by remember(message.id) { mutableStateOf(false) }
     var reporting by rememberSaveable(message.id) { mutableStateOf(false) }
+    var using by rememberSaveable(message.id) { mutableStateOf(false) }
     fun copy() { clipboard.setText(AnnotatedString(message.text)) }
     fun share() {
         context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
@@ -964,6 +974,7 @@ private fun MessageView(
                 })
             }
             DropdownMenuItem(text = { Text("Share") }, onClick = { menu = false; share() })
+            if (!message.user) DropdownMenuItem(text = { Text("Save or send") }, onClick = { menu = false; using = true })
             if (canRegenerate) DropdownMenuItem(text = { Text(if (message.user) "Retry response" else "Regenerate") },
                 onClick = { menu = false; regenerate() })
             if (canContinue) DropdownMenuItem(text = { Text("Continue response") },
@@ -1016,6 +1027,7 @@ private fun MessageView(
         }
     }
     if (reporting) ReportDialog(message.text) { reporting = false }
+    if (using) UseAnswerSheet(message.text, notice) { using = false }
 }
 
 private val UserBubbleShape = RoundedCornerShape(24.dp)

@@ -1,6 +1,6 @@
 package com.allniteco.nitelm.distribution
 
-import com.allniteco.nitelm.BuildConfig
+import kotlin.math.roundToLong
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -14,7 +14,7 @@ internal data class ModelArtifact(
     val bytes: Long,
     val sha256: String,
     val recommendedRamGiB: Int,
-    /** Checked by AllNite Co. on a phone: the only models a release build accepts. */
+    /** Checked by AllNite Co. on a phone. The others are offered as untested. */
     val enabled: Boolean = false,
     val repository: String = "unsloth/Qwen3.5-$parameters-GGUF",
     /** The file's path in the repository. */
@@ -24,10 +24,11 @@ internal data class ModelArtifact(
     val license: String = "Apache-2.0",
     val about: String = "",
 ) {
-    val label get() = if (name.contains("Q4_K_M")) name else "$name Q4_K_M"
+    /** How the weights were compressed, as its makers write it: "Q4_K_M". */
+    val quant: String get() = quantIn(filename) ?: "GGUF"
+    val label get() = "$name $quant"
+    val brand: Brand? get() = Brand.of(name, publisher)
     val url get() = "https://huggingface.co/$repository/resolve/$revision/$filename"
-    /** Whether this build may download it. */
-    val available get() = enabled || !BuildConfig.PRODUCTION_MODEL_GATE
 
     fun toJson(): String = JSONObject().put("parameters", parameters).put("revision", revision).put("bytes", bytes)
         .put("sha256", sha256).put("ram", recommendedRamGiB).put("repository", repository).put("filename", filename)
@@ -37,7 +38,7 @@ internal data class ModelArtifact(
         private val hash = Regex("[0-9a-f]{64}")
         private val commit = Regex("[0-9a-f]{40}")
         private val repo = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
-        private val path = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,200}\\.gguf", RegexOption.IGNORE_CASE)
+        private val path = Regex("(?:[A-Za-z0-9][A-Za-z0-9._-]{0,95}/){0,2}[A-Za-z0-9][A-Za-z0-9._-]{0,200}\\.gguf", RegexOption.IGNORE_CASE)
 
         /** Only values that make a well-formed Hugging Face address and can be verified after the download. */
         fun valid(a: ModelArtifact) = hash.matches(a.sha256) && commit.matches(a.revision) && repo.matches(a.repository) &&
@@ -55,12 +56,51 @@ internal data class ModelArtifact(
 
 internal const val MAX_MODEL_BYTES = 6L * 1024 * 1024 * 1024
 
+private val quantName = Regex("""(?i)(?:^|[-._/])((?:UD-)?(?:I?Q\d(?:_[A-Z0-9]+)*|BF16|F16|F32))\.gguf$""")
+internal fun quantIn(filename: String) = quantName.find(filename)?.groupValues?.get(1)?.uppercase()
+
+/** "1.7B" or "362M". */
+internal fun parameterLabel(count: Long): String {
+    fun tenth(unit: Double) = ((count / unit * 10).roundToLong() / 10.0).let { if (it % 1.0 == 0.0) it.toLong().toString() else it.toString() }
+    return when {
+        count <= 0 -> ""
+        count >= 995_000_000 -> tenth(1e9) + "B"
+        count >= 995_000 -> (count / 1e6).roundToLong().toString() + "M"
+        else -> (count / 1e3).roundToLong().toString() + "K"
+    }
+}
+
+/** How a model file of some size gets on with a phone's memory. */
+internal enum class Fit(val label: String) { Good("Runs well"), Tight("May be slow"), TooLarge("Too large for this phone") }
+
+/** [ram] is what the phone reports, a little under what its maker advertises. The rest of the sum is NiteLM and Android. */
+internal fun fit(bytes: Long, ram: Long) = when {
+    ram >= (recommendedRam(bytes) - .5) * (1L shl 30) -> Fit.Good
+    bytes * 1.1 + 900_000_000 <= ram * .75 -> Fit.Tight
+    else -> Fit.TooLarge
+}
+
+/**
+ * The version of a model to offer first on a phone with this much memory: Q4_K_M where it runs well, the best quality
+ * when the model is tiny anyway, and otherwise the largest that still runs.
+ */
+internal fun List<ModelArtifact>.bestFor(ram: Long): ModelArtifact? {
+    val plain = filter { !it.quant.endsWith("F16") && it.quant != "F32" }.ifEmpty { this }
+    val good = plain.filter { fit(it.bytes, ram) == Fit.Good }
+    return good.firstOrNull { it.quant.endsWith("Q8_0") && it.bytes < 450_000_000 }
+        ?: good.firstOrNull { it.quant.endsWith("Q4_K_M") }
+        ?: good.filter { it.bytes < 3_300_000_000 }.maxByOrNull { it.bytes }
+        ?: plain.filter { fit(it.bytes, ram) == Fit.Tight }.minByOrNull { it.bytes }
+        ?: plain.minByOrNull { it.bytes }
+}
+
 /** RAM that leaves room for Android beside a model file of this size. */
 internal fun recommendedRam(bytes: Long) = when {
     bytes < 900_000_000 -> 4
     bytes < 1_600_000_000 -> 6
     bytes < 3_300_000_000 -> 8
-    else -> 12
+    bytes < 6_500_000_000 -> 12
+    else -> 16
 }
 
 internal object ModelCatalog {
@@ -210,6 +250,8 @@ internal object ModelCatalog {
             publisher = "TinyLlama", license = "Apache-2.0", about = "An early small chat model."),
     )
     val reference get() = artifacts.first()
+    /** The makers above, in that order. */
+    val brands = artifacts.mapNotNull { it.brand }.distinct()
 
     fun filter(query: String): List<ModelArtifact> = query.trim().split(' ').filter { it.isNotEmpty() }.let { words ->
         artifacts.filter { a -> words.all { word -> listOf(a.name, a.publisher, a.about, a.license).any { it.contains(word, true) } } }

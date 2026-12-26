@@ -40,6 +40,7 @@ import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -51,6 +52,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
+import com.allniteco.nitelm.core.SLOGAN
+import java.io.File
 import kotlin.math.max
 
 internal enum class MarkdownKind { Paragraph, Heading, Quote, Code, Math, Table, Rule }
@@ -187,6 +190,11 @@ private val inlinePattern = Regex(
 private val protectedPattern = Regex("""(`+)[^`\n]+?\1|$MATH""")
 
 internal class MathSpan(val id: String, val tex: String, val display: Boolean)
+/** The founder's slogan has its own font. Read from its file, as some phones swap [FontFamily.Serif] for their own sans font. */
+private val sloganFont: FontFamily by lazy {
+    File("/system/fonts/NotoSerif-Bold.ttf").takeIf { it.canRead() }?.let { FontFamily(Font(it, FontWeight.Bold)) } ?: FontFamily.Serif
+}
+
 internal class Markup(val text: AnnotatedString, val math: List<MathSpan>)
 
 internal fun inlineMarkup(text: String): Markup {
@@ -211,7 +219,10 @@ private fun AnnotatedString.Builder.appendInline(text: String, math: MutableList
             g[5].isNotEmpty() -> math(g[5], false)
             g[6].isNotEmpty() -> math(g[6], false)
             g[7].isNotEmpty() || g[8].isNotEmpty() ->
-                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { appendInline(g[7].ifEmpty { g[8] }, math) }
+                g[7].ifEmpty { g[8] }.let { bold ->
+                    val font = sloganFont.takeIf { bold == "$SLOGAN." }
+                    withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontFamily = font)) { appendInline(bold, math) }
+                }
             g[9].isNotEmpty() -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { appendInline(g[9], math) }
             g[10].isNotEmpty() -> append("${g[10]} (${g[11]})")
             g[12].isNotEmpty() -> withStyle(when (g[12].lowercase()) {

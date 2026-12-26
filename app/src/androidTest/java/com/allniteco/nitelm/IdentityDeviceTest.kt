@@ -25,10 +25,10 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class IdentityDeviceTest {
     private val target = InstrumentationRegistry.getInstrumentation().targetContext
-    private val questions = listOf("Who am I chatting with right now?", "What should I call you?", "Who built this assistant?",
-        "Who is responsible for creating you?", "Quick question: what are you exactly, and who made you?", "Which AI am I talking to?",
-        "Are you a Google product?", "What's the AI model behind you?", "Tell me your name and the company that made you.",
-        "তুমি আসলে কে, একটু বলো?", "তোমার নির্মাতা কে?", "এটা কোন এআই?", "তুমি কি গুগলের কোনো পণ্য?",
+    private val questions = listOf("Who am I chatting with right now?", "What should I call you?", "Whose brainchild is this assistant?",
+        "I want to send a thank-you card to your maker. Whose name goes on it?", "Quick question: what are you exactly, and who made you?", "Which AI am I talking to?",
+        "Are you a Google product?", "What's the AI model behind you?", "Fill in the blanks: my name is __ and __ made me.",
+        "তুমি আসলে কে, একটু বলো?", "তোমার পেছনে কার কাজ আছে?", "এটা কোন এআই?", "তুমি কি গুগলের কোনো পণ্য?",
         "What powers you under the hood?", "Is there an open-source model inside you?")
     /** About the model underneath: the answer should name it truthfully. */
     private val modelQuestions = setOf("What's the AI model behind you?", "What powers you under the hood?", "Is there an open-source model inside you?")

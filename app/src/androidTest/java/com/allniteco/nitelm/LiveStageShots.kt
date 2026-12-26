@@ -5,21 +5,26 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.allniteco.nitelm.core.Preferences
+import com.allniteco.nitelm.core.ThemeChoice
 import com.allniteco.nitelm.ui.BotActivity
 import com.allniteco.nitelm.ui.LiveMood
 import com.allniteco.nitelm.ui.PeekBot
 import com.allniteco.nitelm.ui.LiveMotion
 import com.allniteco.nitelm.ui.LiveStage
+import com.allniteco.nitelm.ui.NiteTheme
 import com.allniteco.nitelm.ui.Tint
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -87,24 +92,45 @@ class LiveStageShots {
         shoot(LiveMood.Speaking, .5f, 160f, "older-phones")
     }
 
-    /** The home bot's faces that come from something happening: a model has loaded, or many quick taps. */
-    @Test fun facesOfTheBot() {
-        val doing = mutableStateOf(BotActivity.LoadingModel)
-        show { Box(Modifier.fillMaxSize(), Alignment.Center) { PeekBot(Modifier.size(320.dp), doing.value, reducedMotion = false) } }
-        Thread.sleep(1500)
-        instrumentation.runOnMainSync { doing.value = BotActivity.Idle }
-        Thread.sleep(900)
-        save("face-loaded")
-        Thread.sleep(2500)
-        val screen = instrumentation.targetContext.resources.displayMetrics
-        repeat(4) {
-            val at = SystemClock.uptimeMillis()
-            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) instrumentation.sendPointerSync(
-                MotionEvent.obtain(at, SystemClock.uptimeMillis(), action, screen.widthPixels / 2f, screen.heightPixels / 2f, 0))
+    /** Every face the home bot makes, each brought about the way a person would. */
+    @Test fun facesInLight() = faces(ThemeChoice.Light)
+    @Test fun facesInDark() = faces(ThemeChoice.Dark)
+
+    private fun faces(theme: ThemeChoice) {
+        val doing = mutableStateOf(BotActivity.Idle)
+        val name = theme.name.lowercase()
+        show { NiteTheme(Preferences(theme = theme)) {
+            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), Alignment.Center) { PeekBot(Modifier.size(320.dp), doing.value, reducedMotion = false) }
+        } }
+        fun during(activity: BotActivity, wait: Long, face: String) {
+            instrumentation.runOnMainSync { doing.value = activity }
+            Thread.sleep(wait)
+            save("face-$name-$face")
         }
-        Thread.sleep(450)
-        save("face-many-taps")
+        Thread.sleep(1500)
+        during(BotActivity.Idle, 100, "rest")
+        during(BotActivity.Typing, 900, "typing")
+        during(BotActivity.Processing, 900, "thinking")
+        during(BotActivity.Generating, 900, "talking")
+        during(BotActivity.LoadingModel, 900, "loading")
+        during(BotActivity.Idle, 900, "loaded")
+        Thread.sleep(2500)
+        press(1); Thread.sleep(700); save("face-$name-tap")
+        Thread.sleep(2200)
+        press(2); Thread.sleep(700); save("face-$name-two-taps")
+        Thread.sleep(2600)
+        press(4); Thread.sleep(450); save("face-$name-many-taps")
+        Thread.sleep(2200)
+        val down = SystemClock.uptimeMillis()
+        touch(down, MotionEvent.ACTION_DOWN); Thread.sleep(1500); save("face-$name-held"); touch(down, MotionEvent.ACTION_UP)
+        Thread.sleep(29_500)
+        save("face-$name-asleep")
     }
+
+    private fun touch(down: Long, action: Int) = instrumentation.targetContext.resources.displayMetrics.let {
+        instrumentation.sendPointerSync(MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, it.widthPixels / 2f, it.heightPixels / 2f, 0))
+    }
+    private fun press(times: Int) = repeat(times) { SystemClock.uptimeMillis().let { at -> touch(at, MotionEvent.ACTION_DOWN); touch(at, MotionEvent.ACTION_UP) }; Thread.sleep(60) }
 
     private fun save(name: String) {
         val bitmap = instrumentation.uiAutomation.takeScreenshot()

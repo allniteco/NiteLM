@@ -31,13 +31,15 @@ fun defaultInferenceThreads(): Int = ((Runtime.getRuntime().availableProcessors(
 data class Preferences(val theme: ThemeChoice = ThemeChoice.Light, val mode: Mode = Mode.Adaptive, val reducedMotion: Boolean = false, val textScale: Float = 1f, val context: Int = 2048, val temperature: Float = 1f, val topP: Float = 1f, val threads: Int = defaultInferenceThreads(), val outputTokens: Int = 512, val topK: Int = 20, val seed: Int = -1, val presencePenalty: Float = 2f, val localName: String = "", val customInstructions: String = "", val useChatContext: Boolean = true)
 /**
  * The sampling the makers of a model family advise. The defaults suit Qwen3.5; once the person has chosen their own
- * values, those are used with every model.
+ * values, those are used with every model. Answers drawn from [files] stay close to the text: with Qwen's own values
+ * the 0.8B model made up figures about an article it had been given.
  */
-internal fun Preferences.tunedFor(architecture: String): Preferences {
+internal fun Preferences.tunedFor(architecture: String, files: Boolean = false): Preferences {
     val untouched = Preferences()
-    if (architecture == "qwen35" || temperature != untouched.temperature || topP != untouched.topP || topK != untouched.topK ||
+    if (temperature != untouched.temperature || topP != untouched.topP || topK != untouched.topK ||
         presencePenalty != untouched.presencePenalty) return this
-    return when {
+    val advised = when {
+        architecture == "qwen35" -> this
         architecture == "qwen3" -> copy(temperature = .6f, topP = .95f, topK = 20, presencePenalty = 1.5f)
         architecture == "qwen2" -> copy(temperature = .7f, topP = .8f, topK = 20, presencePenalty = 0f)
         architecture.startsWith("gemma") -> copy(temperature = 1f, topP = .95f, topK = 64, presencePenalty = 0f)
@@ -45,6 +47,7 @@ internal fun Preferences.tunedFor(architecture: String): Preferences {
             copy(temperature = .2f, topP = .9f, topK = 50, presencePenalty = 0f)
         else -> copy(temperature = .6f, topP = .9f, topK = 40, presencePenalty = 0f)
     }
+    return if (files) advised.copy(temperature = minOf(advised.temperature, .3f), presencePenalty = 0f) else advised
 }
 enum class RuntimeState(val label: String) {
     NoModel("No model installed"), Available("Model available"), Importing("Importing model"),

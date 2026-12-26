@@ -21,7 +21,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -34,11 +33,13 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Constraints
 import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.sin
@@ -66,7 +67,7 @@ internal class LiveMotion(random: Random = Random.Default) {
     /** How far the voice's pitch pushes the smoke: up for a high voice, down for a low one. It overshoots a little, like a fluid. */
     var lift = 0f; private set
     private var liftSpeed = 0f
-    /** How far the smoke has tumbled round inside the glass, in radians: it turns while NiteLM thinks. */
+    /** How far the smoke has turned over inside its body, in radians: it turns while NiteLM thinks. */
     var turn = 0f; private set
     private var turning = 0f
     // Every session drifts its own way.
@@ -142,8 +143,8 @@ internal fun RunSmoke(motion: LiveMotion, mood: () -> LiveMood, key: Any?, reduc
 internal val StageBlack = Color(0xFF030509)
 
 /**
- * Live's stage: a ball of glass with smoke inside, on a near-black screen whose edge glows. The smoke sloshes by itself,
- * swells with the voice and is lifted by a higher pitch; the edge follows the same voice. [arrival] runs the light round
+ * Live's stage: one soft, matte body of smoke on a near-black screen, with a quiet light along the edge. The body drifts
+ * and folds by itself, swells with the voice and rises with a higher pitch; the edge follows the same voice. [arrival] runs the light round
  * the edge as Live opens: 0 is dark, 1 is all the way round. [orb] places and moves the ball.
  */
 @Composable
@@ -210,10 +211,10 @@ private fun EdgeLight(modifier: Modifier, tint: Tint, motion: LiveMotion, arriva
     }
 }
 
-/** How much of the orb's box the glass itself takes; the rest is for its halo. */
+/** How much of the orb's box the body takes at rest; the rest is room to move. */
 internal const val ORB_FILL = .72f
 
-/** The ball of glass with smoke inside. */
+/** The matte body of smoke. */
 @Composable
 internal fun LiveOrb(modifier: Modifier, tint: Tint, motion: LiveMotion, simple: Boolean = simpleStage()) {
     val shader = if (!simple && Build.VERSION.SDK_INT >= 33) remember { RuntimeShader(NOISE + ORB) } else null
@@ -235,16 +236,18 @@ internal fun LiveOrb(modifier: Modifier, tint: Tint, motion: LiveMotion, simple:
         }
     } else Canvas(modifier) {
         motion.frame
-        val radius = size.minDimension / 2 * ORB_FILL * (.97f + .06f * motion.swell)
-        drawCircle(Brush.radialGradient(.7f to tint.deep.copy(alpha = .5f * motion.dim), 1f to Color.Transparent, center = center, radius = radius * 1.35f), radius * 1.35f)
-        val glass = Path().apply { addOval(Rect(center, radius)) }
-        clipPath(glass) {
-            drawRect(StageBlack)
-            rotate(motion.turn * 180f / PI.toFloat()) { puffs(tint, motion, center, radius) }
-            drawCircle(Brush.radialGradient(.72f to Color.Transparent, 1f to tint.glow.copy(alpha = .5f * motion.dim), center = center, radius = radius), radius)
+        val r = size.minDimension / 2 * ORB_FILL * (.9f + .1f * motion.swell)
+        val middle = center - Offset(0f, r * .1f * motion.lift)
+        val body = Path()
+        for (i in 0..72) {
+            val a = i * PI.toFloat() / 36
+            val give = (.035f + .05f * motion.swell) * (sin(2 * a + motion.flow * .9f) + .6f * sin(3 * a - motion.flow * .7f + 1.7f))
+            val at = middle + Offset(cos(a), sin(a)) * (r * (1f + give))
+            if (i == 0) body.moveTo(at.x, at.y) else body.lineTo(at.x, at.y)
         }
-        drawCircle(Brush.radialGradient(0f to Color.White.copy(alpha = .28f * motion.dim), 1f to Color.Transparent,
-            center = center - Offset(radius * .38f, radius * .55f), radius = radius * .4f), radius * .4f, center - Offset(radius * .38f, radius * .55f))
+        fun tone(k: Float) = lerp(StageBlack, lerp(tint.deep, tint.glow, k), .82f).copy(alpha = motion.dim)
+        drawPath(body, Brush.verticalGradient(listOf(tone(.5f), tone(.12f)), middle.y - r, middle.y + r))
+        clipPath(body) { rotate(motion.turn * 180f / PI.toFloat()) { puffs(tint, motion, middle, r) } }
     }
 }
 
@@ -257,18 +260,13 @@ private fun simpleStage(): Boolean {
 @RequiresApi(33)
 private fun RuntimeShader.set(name: String, c: Color) = setFloatUniform(name, c.red, c.green, c.blue)
 
-/** The same smoke, from overlapping soft puffs. */
+/** Slow folds in the body's tone, from a few wide soft puffs. */
 private fun DrawScope.puffs(tint: Tint, motion: LiveMotion, middle: Offset, r: Float) {
-    val top = .75f + .3f * motion.swell + .5f * motion.lift + .12f * motion.heave
-    for (i in 0 until 9) {
-        val drift = sin(motion.flow * (.21f + .03f * i) + i * 2.4f)
-        val lit = i % 3 == 2
-        val across = i / 4f - 1f
-        val at = Offset(middle.x + r * (across + .2f * drift), middle.y + r - r * (top + across * .25f * motion.tilt) * (.35f + .5f * ((i * 5) % 9) / 8f + .1f * drift))
-        val radius = r * (if (lit) .5f else .75f) * (1f + .2f * motion.swell)
-        val color = if (lit) tint.glow else tint.deep
-        drawCircle(Brush.radialGradient(0f to color.copy(alpha = (if (lit) .5f else .6f) * motion.dim), .5f to color.copy(alpha = .22f * motion.dim),
-            1f to Color.Transparent, center = at, radius = radius), radius, at)
+    for (i in 0 until 6) {
+        val a = i * 1.05f + motion.flow * (.11f + .02f * i)
+        val at = middle + Offset(cos(a), sin(a * 1.3f + i)) * (r * .55f)
+        val color = (if (i % 2 == 0) tint.glow else StageBlack).copy(alpha = .16f * motion.dim)
+        drawCircle(Brush.radialGradient(listOf(color, Color.Transparent), at, r * .8f), r * .8f, at)
     }
 }
 
@@ -283,17 +281,6 @@ private const val NOISE = """
         float2 f = p - i;
         float2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
         return mix(mix(hash(i), hash(i + float2(1.0, 0.0)), u.x), mix(hash(i + float2(0.0, 1.0)), hash(i + float2(1.0, 1.0)), u.x), u.y);
-    }
-    float2 turned(float2 p) { return float2(1.6 * p.x - 1.2 * p.y + 7.3, 1.2 * p.x + 1.6 * p.y + 3.1); }
-    // Layered noise around 0.
-    float cloud2(float2 p) { return (0.5 * noise(p) + 0.25 * noise(turned(p))) / 0.75 - 0.5; }
-    float cloud3(float2 p) {
-        float v = 0.5 * noise(p); p = turned(p); v += 0.25 * noise(p); p = turned(p); v += 0.125 * noise(p);
-        return v / 0.875 - 0.5;
-    }
-    float cloud4(float2 p) {
-        float v = 0.5 * noise(p); p = turned(p); v += 0.25 * noise(p); p = turned(p); v += 0.125 * noise(p); p = turned(p); v += 0.0625 * noise(p);
-        return v / 0.9375 - 0.5;
     }
     uniform float2 size;
     uniform float time;
@@ -324,62 +311,49 @@ private const val EDGE = """
         float wide = unit * (7.0 + 15.0 * wave + 13.0 * level + 16.0 * head);
         float soft = exp(-inside / wide);
         float core = exp(-inside / (1.5 * unit));
-        float v = (lit * ((0.20 + 0.40 * wave + 0.10 * level) * soft + 0.34 * core) + head * (0.62 * soft + 0.5 * core)) * dim;
+        float v = (lit * ((0.14 + 0.30 * wave + 0.10 * level) * soft + 0.10 * core) + head * (0.46 * soft + 0.16 * core)) * dim;
         float3 col = mix(base, deep, smoothstep(0.0, 0.42, v));
-        col = mix(col, glow, 0.86 * smoothstep(0.18, 0.95, v));
-        col = mix(col, mix(glow, float3(1.0), 0.7), 0.8 * smoothstep(0.65, 1.2, v));
+        col = mix(col, glow, 0.70 * smoothstep(0.18, 0.95, v));
         return half4(half3(col + (hash(coord) - 0.5) / 255.0), 1.0);
     }
 """
 
-/** Lengths are in radii of the ball, y up. The result is premultiplied, so the halo only adds light. */
+/** Lengths are in radii of the body, y up. The result is premultiplied. Nothing shines: only tone, never white. */
 private const val ORB = """
     uniform float fill;
     uniform float lift;   // the voice's pitch: below 0 for a low voice, above for a high one
-    uniform float3 slosh; // the smoke's height, tilt and bend
+    uniform float3 slosh; // the body's own drift: height, tilt and bend
     uniform float turn;
     half4 main(float2 coord) {
         float radius = 0.5 * min(size.x, size.y) * fill;
         float2 p = (coord - 0.5 * size) / radius * float2(1.0, -1.0);
+        // It leans and rises as a whole, a little taller with a high voice and flatter with a low one.
+        p.y -= 0.12 * lift + 0.025 * slosh.x;
+        p.x += 0.07 * slosh.y * p.y;
+        p *= float2(1.0 + 0.14 * lift, 1.0 - 0.12 * lift);
         float r = length(p);
         float2 dir = p / max(r, 0.001);
-        // The skin of the glass gives a little with the voice, like a drop of liquid.
-        r /= 0.97 + 0.05 * level + (0.02 + 0.055 * level) * (noise(dir * 1.3 + float2(0.6, -0.5) * time + 5.0) - 0.5);
-        float cover = 1.0 - smoothstep(1.0 - 1.6 / radius, 1.0, r);
-        float halo = r > 1.0 ? exp(-(r - 1.0) * 6.0) * (0.20 + 0.16 * level) * (1.0 - smoothstep(1.05, 1.36, r)) * dim : 0.0;
-        if (cover <= 0.0) return half4(half3(mix(deep, glow, 0.35) * halo), 0.0);
+        // No outline is ever quite still: a few wide, slow swells that never line up twice, deeper with the voice.
+        float a2 = dir.x * dir.x - dir.y * dir.y; float b2 = 2.0 * dir.x * dir.y;
+        float a3 = dir.x * (4.0 * dir.x * dir.x - 3.0); float b3 = dir.y * (3.0 - 4.0 * dir.y * dir.y);
+        float swell = 0.55 * (a2 * sin(0.61 * time) + b2 * cos(0.47 * time + 1.0)) +
+            0.45 * (a3 * sin(0.53 * time + 2.1) + b3 * cos(0.71 * time + 0.4));
+        r /= 0.90 + 0.10 * level + (0.030 + 0.055 * level) * swell;
+        float cover = 1.0 - smoothstep(0.90, 1.0, r);
+        if (cover <= 0.0) return half4(0.0);
         r = min(r, 1.0);
-        float z = sqrt(1.0 - r * r);
-        // Thick glass bends what is behind it more towards the edge.
-        float2 g = dir * r * (0.78 + 0.34 * r * r);
+        // Inside, layers drift against each other: the smoke folds and curls without streaming anywhere.
         float ca = cos(turn); float sa = sin(turn);
-        g = float2(ca * g.x - sa * g.y, sa * g.x + ca * g.y);
-        float x = g.x * 0.30;
-        float y = (g.y + 1.0) * 0.30;
-        // One unbroken bank that heaves, tilts and bends; the haze is carried along by its surface.
-        float top = 0.27 + 0.12 * level + 0.24 * lift + 0.055 * slosh.x + 0.42 * x * slosh.y + 1.2 * x * x * slosh.z;
-        float2 q = float2(x * 3.4, (y - 0.6 * (top - 0.27)) * 3.0);
-        // Layers that drift against each other: the smoke folds and curls without streaming anywhere.
-        float2 a = float2(cloud3(q + float2(0.10, -0.05) * time), cloud3(q + float2(5.2 - 0.08 * time, 1.3 + 0.07 * time)));
-        q += 1.1 * a;
-        float2 c = float2(cloud2(q * 2.1 + float2(9.1 - 0.13 * time, 2.7 + 0.06 * time)), cloud2(q * 2.1 + float2(3.3 + 0.09 * time, 7.9 - 0.12 * time)));
-        float n = cloud4(q * 1.5 + 0.9 * c - float2(0.0, 0.04 * time));
-        float e = top - y + 0.30 * n * (0.40 + y) + 0.07 * a.x;
-        float crest = (e - 0.04) / 0.12;
-        // The voice moves the smoke; it does not light it up. Fuller smoke is even a little dimmer, so the screen stays as bright.
-        float d = 0.42 * smoothstep(-0.20, 0.20, e) * (1.0 + 1.1 * n) + 0.36 * exp(-crest * crest) * (1.0 + 1.6 * n);
-        d = clamp(d * (1.0 - 0.36 * (level - 0.25)), 0.0, 1.1) * dim;
-        float3 col = mix(base, deep, smoothstep(0.0, 0.42, d));
-        col = mix(col, glow, 0.84 * smoothstep(0.15, 0.95, d));
-        col = mix(col, mix(glow, float3(1.0), 0.6), 0.6 * smoothstep(0.55, 1.1, d));
-        // The glass: light gathers at its edge, most where it leaves at the lower right, and a thin shine sits on its shoulder.
-        float edge = pow(1.0 - z, 2.6);
-        float side = 0.45 + 0.55 * smoothstep(-0.6, 1.0, dot(dir, float2(0.45, -0.89))) + 0.35 * smoothstep(0.5, 1.0, dot(dir, float2(-0.5, 0.87)));
-        col += mix(glow, float3(1.0), 0.35 * edge) * edge * 0.62 * side * dim;
-        float ring = (r - 0.885) / 0.035;
-        float shoulder = smoothstep(0.80, 1.0, dot(dir, float2(-0.56, 0.83)));
-        col += mix(glow, float3(1.0), 0.75) * (0.42 * exp(-ring * ring) + 0.10 * smoothstep(0.35, 0.95, r)) * shoulder * dim;
-        col += (hash(coord) - 0.5) / 255.0;
+        float2 q = float2(ca * p.x - sa * p.y, sa * p.x + ca * p.y) * 0.62;
+        float2 a = float2(noise(q + float2(0.13, -0.07) * time), noise(q + float2(5.2 - 0.10 * time, 1.3 + 0.09 * time))) - 0.5;
+        float n = noise(q * 1.25 + 1.3 * a + 0.25 * slosh.z - float2(0.0, 0.06 * time)) - 0.5;
+        // Light as it falls on felt or clay: broad, from above, with no spot where it gathers.
+        float up = 0.5 + 0.5 * (0.62 * p.y - 0.16 * p.x + 0.42 * sqrt(1.0 - r * r));
+        float tone = clamp(0.02 + 0.78 * up + (0.34 + 0.16 * level) * n, 0.0, 1.0);
+        // The voice moves the body; it does not light it up. A fuller one is even a little dimmer.
+        tone *= 1.0 - 0.14 * (level - 0.25);
+        float3 col = mix(mix(base, deep, 0.45), mix(deep, glow, 0.62), smoothstep(0.05, 0.95, tone));
+        col = mix(base, col, dim) + (hash(coord) - 0.5) / 255.0;
         return half4(half3(clamp(col, 0.0, 1.0) * cover), cover);
     }
 """

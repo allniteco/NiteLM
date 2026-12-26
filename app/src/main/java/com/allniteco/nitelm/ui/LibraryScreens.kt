@@ -45,6 +45,7 @@ import com.allniteco.nitelm.core.Conversation
 import com.allniteco.nitelm.core.Library
 import com.allniteco.nitelm.core.SavedPrompt
 import com.allniteco.nitelm.core.builtInPrompts
+import com.allniteco.nitelm.core.webAddress
 
 /** Android's file picker, for the kinds of file NiteLM can read. */
 @Composable
@@ -52,6 +53,22 @@ internal fun rememberFilePicker(onFile: (Uri) -> Unit): () -> Unit {
     // Any type: phones label Word and Markdown files in many ways, and an unreadable file is refused with a reason.
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(onFile) }
     return { picker.launch(arrayOf("*/*")) }
+}
+
+/** Asks for the one page or topic to read. */
+@Composable
+internal fun WebDialog(onClose: () -> Unit, onRead: (String) -> Unit) {
+    var text by rememberSaveable { mutableStateOf("") }
+    val address = webAddress(text)
+    AlertDialog(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp, onDismissRequest = onClose, title = { Text("Add from the web") }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            OutlinedTextField(text, { text = it.take(2000) }, singleLine = true, placeholder = { Text("Link or topic") }, shape = NiteChrome.fieldShape, colors = niteFieldColors())
+            Text(when {
+                address != null -> "Reads this one page from ${java.net.URI(address).host} and keeps its text on this phone."
+                else -> "Paste a link to read that page, or type a topic to read its Wikipedia article. Only that is sent. Your chats stay on this phone."
+            }, style = MaterialTheme.typography.bodyMedium)
+        }
+    }, confirmButton = { TextButton({ onRead(text) }, enabled = text.isNotBlank()) { Text("Read") } }, dismissButton = { TextButton(onClose) { Text("Cancel") } })
 }
 
 /** The files added to [chat], above the message field, each removable. */

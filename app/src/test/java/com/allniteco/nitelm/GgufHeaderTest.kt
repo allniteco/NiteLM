@@ -1,6 +1,7 @@
 package com.allniteco.nitelm
 
 import com.allniteco.nitelm.core.GgufHeader
+import com.allniteco.nitelm.core.quantNamed
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
@@ -39,6 +40,17 @@ class GgufHeaderTest {
 
     @Test fun readsValidMetadata() {
         assertEquals("qwen35", parse(2) {}["general.architecture"])
+    }
+
+    @Test fun readsHowBigAModelIsAndHowItWasCompressed() {
+        val read = parse(4) {
+            string("general.size_label"); writeInt(Integer.reverseBytes(8)); string("1.7B")
+            string("general.file_type"); writeInt(Integer.reverseBytes(4)); writeInt(Integer.reverseBytes(15))
+        }
+        assertEquals("1.7B", read["general.size_label"])
+        assertEquals("Q4_K_M", quantNamed(read["general.file_type"]))
+        assertEquals("", quantNamed("1024"))
+        assertEquals("", quantNamed(null))
     }
 
     @Test fun rejectsTruncationAndDuplicatesAfterDescriptiveFields() {

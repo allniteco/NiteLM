@@ -38,3 +38,9 @@ The unsigned candidate manifest resolves to `com.allniteco.nitescan`, local test
 The OSV batch returned no matching advisories for 134 parsed Maven coordinates from the release runtime dependency tree and the pinned llama.cpp Git commit. Coverage depends on published OSV data. Transitive native components and parser behavior still require independent review.
 
 All four pinned Unsloth revisions and all four original Qwen model cards declare Apache-2.0. The Qwen originals list a LICENSE file. Under the Apache license, commercial use is permitted subject to license conditions, including preservation of applicable notices on redistribution. The release bundles license texts and attribution. It does not bundle GGUF weights. Direct download preserves upstream bytes.
+
+## Added on 2026-12-26
+
+- New permission: `com.android.alarm.permission.SET_ALARM`. It is granted at install and only lets NiteLM open the Clock app with an alarm or timer filled in, after a tap.
+- "Add from the web" opens one HTTPS page the person names, or searches English Wikipedia for the topic they type. The published privacy policy and the Data safety form must say so before this version is released; the text in `app/src/main/assets/privacy-policy.txt` already does.
+- The release build now lists every model in the catalogue and the Hugging Face search. Models AllNite Co. has not run say so, and each page shows its licence before downloading.

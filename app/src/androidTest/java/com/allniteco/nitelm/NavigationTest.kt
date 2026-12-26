@@ -14,6 +14,8 @@ class NavigationTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
     @Test fun setupOpensModelStore() {
+        val models = java.io.File(compose.activity.filesDir, "models").listFiles().orEmpty()
+        org.junit.Assume.assumeTrue("Only a phone without a model offers one", models.none { it.extension == "gguf" })
         waitForText("Get a model")
         compose.onNodeWithText("Get a model").performClick()
         waitForText("AI Model Store")
@@ -24,8 +26,8 @@ class NavigationTest {
         openNavigation()
         compose.onNodeWithContentDescription("Settings").performClick()
         compose.onNodeWithText("Appearance", substring = false).performClick()
-        listOf("Light", "Dark").forEach { compose.onNodeWithText(it).assertExists() }
-        listOf("Black", "System").forEach { compose.onNodeWithText(it).assertDoesNotExist() }
+        listOf("Light", "Dark", "System").forEach { compose.onNodeWithText(it).assertExists() }
+        compose.onNodeWithText("Black").assertDoesNotExist()
     }
 
     @Test fun searchesSettingsByDescriptionAndClearsTheFilter() {
@@ -44,7 +46,7 @@ class NavigationTest {
             compose.onAllNodesWithContentDescription("Choose mode").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithContentDescription("Choose mode").performClick()
-        compose.onNodeWithText("Intelligence mode").assertExists()
+        listOf("Fast", "Balanced", "Think").forEach { waitForText(it) }
     }
 
     @Test fun newConversationReturnsFromHistory() {
@@ -172,7 +174,8 @@ class NavigationTest {
         tab("Models").assertIsSelected()
         tab("More").performClick()
         waitForText("Search settings")
-        tab("More").assertIsSelected()
+        // Settings has the whole screen: the dock stays with Home and Models.
+        compose.onNodeWithTag("home-dock").assertDoesNotExist()
         compose.onNodeWithContentDescription("Back").performClick()
         tab("Home").assertIsSelected()
         compose.onNode(hasSetTextAction() and hasText(draft)).assertIsDisplayed()

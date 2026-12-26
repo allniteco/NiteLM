@@ -20,6 +20,18 @@ class LibraryTest {
         "Cleaning. Descale the kettle every month with white vinegar, then rinse it twice.",
         "Warranty. The warranty lasts three years from the date of purchase.").joinToString("\u000C"))
 
+    /** "Where is it?" shares no word with the sentence that says so, which in an article is the first one. */
+    @Test fun theOpeningOfAFileIsAlwaysGiven() {
+        val article = passages("Wikipedia: Sundarbans", "The Sundarbans is a mangrove forest in India and Bangladesh.\n\n" + (1..400).joinToString(" ") { "Animals such as deer live among the $it trees." })
+        val chosen = relevant("In which countries is it and what animals live there?", article, article.toSet(), 700)
+        assertEquals(article.first(), chosen.first())
+        assertTrue(chosen.size > 1 && chosen.distinct().size == chosen.size)
+        assertTrue(chosen.sumOf { tokens(it.text) + 12 } <= 700)
+        // A project's file that was not added to this chat is only searched.
+        assertTrue(relevant("Who won the football?", article, emptySet(), 700).isEmpty())
+        assertEquals(article.first(), relevant("Summarize this", article, article.toSet(), 700).first())
+    }
+
     @Test fun findsThePassageThatAnswersAndItsPage() {
         val hit = search("How long is the warranty?", manual, 200).first()
         assertEquals(3, hit.page)

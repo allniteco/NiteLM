@@ -2,4 +2,8 @@ NiteLM uses the ggml authors' llama.cpp and Niels Lohmann's JSON for Modern C++,
 
 The optional Qwen3.5 model weights were created by Qwen and converted and quantized to GGUF by Unsloth. The upstream distributions are marked Apache-2.0. NiteLM requests the pinned 0.8B Q4_K_M binary directly from Hugging Face and does not modify its bytes or bundle it in the application. The Apache-2.0 license is included in this directory.
 
-Other models offered in the Model Store belong to their makers and have their own licenses, named on each model's page. NiteLM downloads them directly from Hugging Face, unchanged, only when you ask.
+Other models offered in the Model Store belong to their makers and have their own licenses, named on each model's page. NiteLM downloads them directly from Hugging Face, unchanged, only when you ask. Models from Meta's Llama family are offered under the Llama Community Licenses. Built with Llama. Gemma is provided under and subject to the Gemma Terms of Use found at ai.google.dev/gemma/terms.
+
+The makers' marks shown beside models come from Lobe Icons, copyright (c) 2023 LobeHub, under the MIT License. The license is included in this directory. Names and logos are trademarks of their owners. They only show who made a model and do not mean that its maker endorses NiteLM.
+
+Articles added through "Add from the web" come from Wikipedia and are available under the Creative Commons Attribution-ShareAlike License.

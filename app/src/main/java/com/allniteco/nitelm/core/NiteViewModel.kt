@@ -228,14 +228,18 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Adds a file to the open conversation, starting one if none is open. */
-    fun attach(uri: Uri) {
+    fun attach(uri: Uri) { openChat()?.let { library.add(uri, it, null) } }
+    fun attachFromWeb(request: String) { openChat()?.let { library.addFromWeb(request, it) } }
+
+    /** The open chat's id; a new chat when none is open. */
+    private fun openChat(): String? {
         val s = mutable.value
-        if (!s.ready) return
+        if (!s.ready) return null
         val chat = s.active ?: Conversation().also { new ->
             mutable.update { it.copy(conversations = it.conversations + new, activeId = new.id) }
             save()
         }
-        library.add(uri, chat.id, null)
+        return chat.id
     }
 
     /** Text or a file sent here from another app opens a new conversation; nothing is sent until the person does. */
@@ -492,7 +496,9 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         val p = mutable.value.preferences.let { base ->
             if (voice == null) base
             else base.copy(outputTokens = minOf(base.outputTokens, LIVE_OUTPUT_TOKENS))
-        }.tunedFor(mutable.value.model?.architecture ?: "qwen35")
+        }.tunedFor(mutable.value.model?.architecture ?: "qwen35",
+            // Reasoning needs the makers' own values, or it can go round in circles.
+            files = voice == null && !think && library.state.value.documentsFor(c).isNotEmpty())
         val always = mutable.value.model?.reasoning == Reasoning.Always
         if ((replace || continuing) && !allowsGeneration(c, prompt, p)) {
             if (round > 0) {
@@ -525,6 +531,7 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
             var lastPartial = SystemClock.elapsedRealtime()
             val review = ResponseReview(prefix)
             val split = ThoughtSplitter(think)
+            val model = mutable.value.model?.name
             fun persist(text: String, incomplete: Boolean) {
                 if (text.length <= initialLength || text.isBlank()) return
                 modify(c.id) { current ->
@@ -539,7 +546,7 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
             }
             try {
                 var lastReveal = 0L
-                engine.generate(GenerationRequest(prompt, p.mode, c.messages, p, continuing, think, mutable.value.model?.name, style = voice,
+                engine.generate(GenerationRequest(prompt, p.mode, c.messages, p, continuing, think, model, style = voice,
                     alwaysThinks = always, preface = { room ->
                         // Spoken answers skip files: reading passages first would hold up the reply.
                         library.ground(c, prompt, room, files = voice == null).also { sources = it.sources }.preface()
@@ -554,7 +561,7 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
                             // Only text that has passed review is ever shown, word by word as it arrives.
                             val thought = reviewedSoFar("", split.thought) ?: throw ContentWithheld()
                             val text = reviewedSoFar(prefix, review.text) ?: throw ContentWithheld()
-                            emit(Shown(thought, text, !split.inThought))
+                            emit(Shown(thought, asNiteLM(text, model), !split.inThought))
                         }
                     }.flowOn(Dispatchers.Default).collect { event ->
                     when (event) {
@@ -603,7 +610,7 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
                 if (think) trace.thought = if (ContentSafety.allows(thought)) thought else ""
                 if (completed && !cancelRequested) {
                     val approved = withContext(Dispatchers.Default) { review.finish() }
-                    if (!cancelRequested) response.append(approved)
+                    if (!cancelRequested) response.append(asNiteLM(approved, model))
                 }
                 if (always && think && !split.closed && hitLimit)
                     notice("The model ran out of room while thinking. Raise the context and output limits in Inference configuration.")

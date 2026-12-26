@@ -487,6 +487,21 @@ frame P50 11 / P99 16 ms, 0 janky of 1,089 frames. Mean screen brightness, injec
 Large text was checked on an emulator only, on the screen without voice models. Not checked: a real spoken conversation with the
 new look, animations turned off, phones older than Android 13 (their version was only drawn on this phone).
 
+## Matte orb and monochrome faces (2026-12-26)
+
+The owner rejected the glass. The orb is now a matte pebble: one hue, a soft edge, no highlight or reflection, an outline that
+moves by slow harmonics and follows level and pitch. The bot's faces are black and white only. Checked on an Android 15 emulator
+with injected levels: `LiveStageShots` 3/3, mean brightness 71.3 listening and 87.5 speaking of 765 (limit 1.3 times).
+Not checked: any phone (it was unplugged), frame times, a spoken conversation, animations turned off, real phones older than Android 13.
+
+`NavigationTest` 12/12 on the emulator, one of them skipped because a model was installed. Three of the four old failures expected
+screens that earlier commits had replaced on purpose (System theme, the model picker, no dock in Settings) and now test today's
+screens; the fourth needs a phone without a model and says so.
+
+Answers from files (Qwen3.5-0.8B, one Wikipedia article, three questions, three seeds each, read by eye): Qwen's own sampling
+(temperature 1, presence penalty 2) gave invented or garbled facts in about half of 9 answers; temperature 0.3 without the penalty
+gave none in 9. The calmer values are now used when a chat has files, thinking is off and the person has not chosen their own.
+
 ## Hypotheses to test (from research, unverified)
 
 - A6: the platform echo canceller likely has no proper reference in MODE_NORMAL with USAGE_ASSISTANT; candidate fix is

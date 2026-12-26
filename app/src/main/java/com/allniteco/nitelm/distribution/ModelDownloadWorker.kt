@@ -79,7 +79,7 @@ internal class ModelDownloads(private val context: Context) {
         .distinctUntilChanged()
 
     fun start(artifact: ModelArtifact) {
-        if (!artifact.available || !Build.SUPPORTED_ABIS.contains("arm64-v8a")) return
+        if (!Build.SUPPORTED_ABIS.contains("arm64-v8a")) return
         work.enqueueUniqueWork(key(artifact), ExistingWorkPolicy.KEEP,
             OneTimeWorkRequestBuilder<ModelDownloadWorker>()
                 .setInputData(workDataOf(HASH to artifact.sha256, ARTIFACT to artifact.toJson()))
@@ -109,7 +109,7 @@ class ModelDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val hash = inputData.getString(HASH)
         val artifact = (ModelCatalog.artifacts.firstOrNull { it.sha256 == hash }
-            ?: inputData.getString(ARTIFACT)?.let(ModelArtifact::fromJson)?.takeIf { it.sha256 == hash })?.takeIf { it.available }
+            ?: inputData.getString(ARTIFACT)?.let(ModelArtifact::fromJson)?.takeIf { it.sha256 == hash })
             ?: return@withContext Result.failure()
         transfers.withLock {
             val part = ModelDownloads.part(applicationContext, artifact)

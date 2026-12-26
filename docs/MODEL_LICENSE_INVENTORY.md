@@ -24,9 +24,18 @@ Phase 06 queried each exact Unsloth revision and confirmed all four are public, 
 33 models besides Qwen3.5. On 2026-12-26 each link was requested and answered with the pinned size and a GGUF header, without an
 account. **Two have been run in NiteLM**, on the CPH2719 on 2026-12-26: Gemma 3 270M and SmolLM2 135M each downloaded, passed the
 checksum, loaded in about 4 s and answered two short questions (Gemma correctly; SmolLM2 got a follow-up wrong). That is a start-up
-check, not a quality check, and the other 31 have not been run. The store marks all of them "Not yet" checked, and release builds
-(`PRODUCTION_MODEL_GATE`) do not list them, nor the Hugging Face search. NiteLM links to the files; it does not redistribute them.
-Before a release lists them, the owner must accept the terms below that are not open-source licences: Gemma Terms of Use,
+check, not a quality check, and the other 31 have not been run on a phone.
+
+On 2026-12-26 the owner decided that the public build lists all of them, and the Hugging Face search, with clear labels: the
+store says "Not tested yet" and shows the licence and a warning before downloading. `PRODUCTION_MODEL_GATE` was removed for this.
+NiteLM links to the files; it does not redistribute them.
+
+`ModelFamilyTest` on an Android 15 emulator (x86_64 build, 4 threads, greedy, 2026-12-26) took these through import, header check,
+load and two turns of chat, with no chat marks in the answers: SmolLM2 135M (llama), Gemma 3 270M (gemma3), LFM2.5 350M (lfm2),
+Granite 4.0 350M (granite) and ERNIE 4.5 0.3B (ernie4_5). All five named Paris; three of five got the follow-up about Japan right.
+That shows the families run, not how fast they are on a phone. Every other family in `ModelRepository.architectures` is untested.
+
+These terms are not open-source licences. By listing the models the owner accepts them: Gemma Terms of Use,
 the Llama Community Licences (they ask for a visible "Built with Llama") and the LFM Open License (commercial use is free only
 under US$10M annual revenue).
 

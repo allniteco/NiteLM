@@ -27,6 +27,10 @@ class ModelFamiliesTest {
             .forEach { maker -> assertTrue(maker, all.any { it.publisher == maker }) }
     }
 
+    /** "Checked" is a promise: only the models AllNite Co. has run on a phone may carry it. */
+    @Test fun onlyTheModelsWeRanAreCalledChecked() =
+        assertEquals(listOf("Qwen3.5-0.8B", "Qwen3.5-2B", "Qwen3.5-4B"), ModelCatalog.artifacts.filter { it.enabled }.map { it.name })
+
     @Test fun searchNeedsEveryWord() {
         assertTrue(ModelCatalog.filter("gemma 1b").single().name == "Gemma 3 1B")
         assertTrue(ModelCatalog.filter("no such model").isEmpty())
@@ -59,5 +63,11 @@ class ModelFamiliesTest {
         assertTrue(untouched.tunedFor("llama").temperature < 1f)
         val chosen = untouched.copy(temperature = 1.3f)
         assertEquals(chosen, chosen.tunedFor("llama"))
+        // Answers from a file must repeat its words, so nothing may discourage that.
+        val careful = untouched.tunedFor("qwen35", files = true)
+        assertEquals(0f, careful.presencePenalty)
+        assertEquals(.3f, careful.temperature)
+        assertEquals("already calmer", .2f, untouched.tunedFor("granite", files = true).temperature)
+        assertEquals(chosen, chosen.tunedFor("qwen35", files = true))
     }
 }

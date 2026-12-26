@@ -58,12 +58,11 @@ android {
             externalNativeBuild.cmake.arguments += "-DNITELM_LLAMA_ARCHIVE=${file(archive).invariantSeparatorsPath}"
         }
         targetSdk = 37
-        versionCode = 3
-        versionName = "1.0.0"
+        versionCode = 4
+        versionName = "1.0.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "REPORT_URL", "\"${publicHttpsProperty("nitelmReportUrl")}\"")
         buildConfigField("String", "PRIVACY_URL", "\"${publicHttpsProperty("nitelmPrivacyUrl")}\"")
-        buildConfigField("boolean", "PRODUCTION_MODEL_GATE", "false")
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -82,7 +81,6 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
             buildConfigField("String", "REPORT_URL", "\"${publicHttpsProperty("nitelmReportUrl", productionReportUrl)}\"")
             buildConfigField("String", "PRIVACY_URL", "\"${publicHttpsProperty("nitelmPrivacyUrl", productionPrivacyUrl)}\"")
-            buildConfigField("boolean", "PRODUCTION_MODEL_GATE", "true")
         }
     }
     // Host tests run LiveVoice, whose only Android calls are Log and SystemClock.

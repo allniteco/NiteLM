@@ -4,9 +4,13 @@ NiteLM is provided by AllNite Co. For privacy questions or to request deletion o
 
 NiteLM runs text generation on your device. Conversations, memories, files you add, settings, imported models and downloaded models are stored in app-private storage. NiteLM does not require an account or include advertising or analytics. Android cloud backup is disabled in the app manifest.
 
-When you choose to download a model, NiteLM contacts Hugging Face and its approved download hosts. These services receive ordinary request information, including your IP address and the model file requested. Model downloads do not include chat content. If your build offers a Hugging Face search, it sends only the words you type in the store's search box, and only when you tap the search button. Downloaded and imported models can run offline.
+When you choose to download a model, NiteLM contacts Hugging Face and its approved download hosts. These services receive ordinary request information, including your IP address and the model file requested. Model downloads do not include chat content. When you open a list of more models or search the store, NiteLM asks Hugging Face for that list and sends only the maker's name or the words you typed. When you paste a link to a model, only that address is sent. Downloaded and imported models can run offline.
 
 If developer reporting is available in your build, you can choose to send an excerpt of one AI response. Before sending, the app shows the exact excerpt. It sends the excerpt, a random report ID and the report category to the developer's HTTPS receiver. Your prompt, other messages and profile are not attached. Server infrastructure may receive your IP address. The developer uses these reports to investigate offensive responses and improve safeguards.
+
+"Add from the web" is used only when you ask for it. If you enter a link, NiteLM opens that one page over HTTPS, and that website receives your IP address as it would from a browser. If you enter a topic, only those words are sent to Wikipedia. The text is kept on your device, and nothing from your chats is sent.
+
+NiteLM can fill in an alarm, a timer, a calendar event, an email or a text message for you. It passes this to the app on your phone that handles it, only when you tap the button. NiteLM cannot read your calendar, alarms, email or messages.
 
 Sharing and export are optional. You choose the destination, and its handling of the copy is governed by that service or app. Text or files you share to NiteLM from another app are read on this device. A file is removed when you remove it or delete the last conversation that uses it. You can delete saved conversations, memories, files or installed models from NiteLM. Deleting a local conversation does not delete copies you previously shared or exported.
 

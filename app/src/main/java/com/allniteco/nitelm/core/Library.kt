@@ -121,6 +121,16 @@ internal fun search(query: String, passages: List<Passage>, budget: Int): List<P
     return fit(scored.filter { it.second >= floor }.map { passages[it.first] }, budget)
 }
 
+/** What to give the model from files too long to give whole. [own] are the passages of files added to this very chat. */
+internal fun relevant(query: String, passages: List<Passage>, own: Set<Passage>, budget: Int): List<Passage> =
+    passages.firstOrNull { it in own }.let { opening ->
+        // Files say what they are about at the start, in words the question may not use ("Where is it?").
+        val start = fit(listOfNotNull(opening), budget)
+        val found = search(query, passages, budget - start.sumOf { tokens(it.text) + 12 }).filter { it !in start }
+        // "Summarize this" names nothing to look for: the files added to this chat are what is meant.
+        if (found.isEmpty()) fit(passages.filter { it in own }, budget) else start + found
+    }
+
 /** The leading [passages] that fit in [budget] tokens together. */
 internal fun fit(passages: List<Passage>, budget: Int): List<Passage> {
     var left = budget
@@ -211,19 +221,26 @@ class Library(private val context: Context, private val scope: CoroutineScope, p
 
     /** Reads [uri] and keeps its text for [chat] or [project]. */
     fun add(uri: Uri, chat: String?, project: String?) {
-        if (!readable || mutable.value.reading != null) return
         val name = try { displayName(uri) } catch (_: Exception) { "File" }
+        add(name, chat, project) { name to documentText(context, uri) }
+    }
+
+    /** One web page, or the Wikipedia article on a topic, kept as a file on this phone. */
+    fun addFromWeb(request: String, chat: String) = add(request.trim().take(60), chat, null) { readWeb(request) }
+
+    private fun add(name: String, chat: String?, project: String?, read: () -> Pair<String, String>) {
+        if (!readable || mutable.value.reading != null) return
         mutable.update { it.copy(reading = name) }
         scope.launch {
             try {
                 val id = UUID.randomUUID().toString()
-                val text = withContext(Dispatchers.IO) {
-                    documentText(context, uri).also {
+                val (title, text) = withContext(Dispatchers.IO) {
+                    read().also {
                         if (!texts.isDirectory && !texts.mkdirs()) throw IOException("Could not open private storage")
-                        File(texts, id).writeText(it)
+                        File(texts, id).writeText(it.second)
                     }
                 }
-                change { it.copy(documents = it.documents + Document(id, name, project, setOfNotNull(chat), text.length)) }
+                change { it.copy(documents = it.documents + Document(id, title, project, setOfNotNull(chat), text.length)) }
             } catch (e: CancellationException) { throw e } catch (e: IOException) {
                 notice(e.message ?: "Could not read the file")
             } catch (_: Exception) {
@@ -253,11 +270,7 @@ class Library(private val context: Context, private val scope: CoroutineScope, p
         }
         val everything = all.flatMap { it.second }.filter { ContentSafety.allows(it.text) }
         val found = if (everything.sumOf { tokens(it.text) + 12 } <= budget) everything // short files go in whole
-        else search(prompt, everything, budget).ifEmpty {
-            // "Summarize this" names nothing to look for: the files added to this chat are what is meant.
-            val own = all.filter { chat.id in it.first.chats }.flatMap { it.second }.toSet()
-            fit(everything.filter { it in own }, budget)
-        }
+        else relevant(prompt, everything, all.filter { chat.id in it.first.chats }.flatMap { it.second }.toSet(), budget)
         val matched = search(prompt, found, Int.MAX_VALUE)
         val sources = if (matched.isEmpty() && everything.sumOf { tokens(it.text) + 12 } > budget) found.map { it.document } else matched.map { it.source }
         Grounding(memories, instructions, notes, found, sources.distinct().take(5))
