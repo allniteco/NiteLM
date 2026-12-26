@@ -58,8 +58,8 @@ android {
             externalNativeBuild.cmake.arguments += "-DNITELM_LLAMA_ARCHIVE=${file(archive).invariantSeparatorsPath}"
         }
         targetSdk = 37
-        versionCode = 4
-        versionName = "1.0.1"
+        versionCode = 5
+        versionName = "1.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "REPORT_URL", "\"${publicHttpsProperty("nitelmReportUrl")}\"")
         buildConfigField("String", "PRIVACY_URL", "\"${publicHttpsProperty("nitelmPrivacyUrl")}\"")

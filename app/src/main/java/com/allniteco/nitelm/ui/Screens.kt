@@ -444,7 +444,7 @@ private fun SettingsSearchBar(query: String, onQuery: (String) -> Unit, modifier
             var licenses by rememberSaveable { mutableStateOf(false) }
             Heading("Privacy Center", "Your intelligence. Your data. Your control.")
             Panel(selected = true) {
-                RowItem("On-device inference", "Model downloads contact Hugging Face. Chat runs locally.", NiteIcons.Shield)
+                RowItem("On-device inference", "Chat runs locally. Finding models and adding web pages use the internet, only when you ask.", NiteIcons.Shield)
                 Note("Conversations are saved in app-private storage. Android cloud backup is disabled.")
             }
             RowItem("Telemetry and advertising", "Not included", NiteIcons.VisibilityOff)
