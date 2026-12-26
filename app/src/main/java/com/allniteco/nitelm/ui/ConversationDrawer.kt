@@ -37,16 +37,32 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.allniteco.nitelm.core.*
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 
 /** Distance over which the dimmed rows under the header return to full strength. */
-private val DrawerTopEase = 48.dp
+private val DrawerTopEase = 16.dp
 
 /** The New chat, search and profile row over the bottom of the list, with its margin. */
 private val DrawerButtonsHeight = 64.dp
+
+/** Distance over which rows disappear above those buttons, so no title is cut off behind them. */
+private val DrawerFade = 24.dp
+
+/** The heading [chat] belongs under. A date after [today] (the phone's clock was set back) counts as today. */
+internal fun chatSection(chat: Conversation, today: LocalDate, zone: ZoneId = ZoneId.systemDefault()): String {
+    val day = Instant.ofEpochMilli(chat.updatedAt).atZone(zone).toLocalDate()
+    return when {
+        chat.pinned -> "Pinned"
+        day >= today -> "Today"
+        day == today.minusDays(1) -> "Yesterday"
+        else -> "Earlier"
+    }
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -69,13 +85,16 @@ internal fun ConversationDrawer(
     }
     val haptics = LocalHapticFeedback.current
     val matches = remember(state.conversations, query, bookmarkedOnly) {
-        state.conversations.filter { item ->
+        state.conversations.filter { item -> !item.temporary &&
             (!bookmarkedOnly || item.bookmarked) &&
-                (item.title.contains(query, true) || item.messages.any { it.text.contains(query, true) })
+                item.matches(query)
         }.sortedWith(compareByDescending<Conversation> { it.pinned }.thenByDescending { it.updatedAt })
     }
+    val today = remember(open, state.conversations) { LocalDate.now() }
+    // "See all" sits beside the first date, or beside "Pinned" when every chat is pinned.
+    val seeAllAt = matches.indexOfFirst { !it.pinned }.coerceAtLeast(0)
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    // Landscape phones: large links and the header gap would leave no room for the list under the bottom buttons.
+    // Landscape phones: the header gap would leave no room for the list under the bottom buttons.
     val windowHeight = LocalWindowInfo.current.containerSize.height
     val compact = with(LocalDensity.current) { windowHeight.toDp() } < 480.dp
     var sheetWidth by remember { mutableIntStateOf(0) }
@@ -116,8 +135,8 @@ internal fun ConversationDrawer(
                 leadingIcon = { Icon(NiteIcons.Search, null) }, shape = NiteChrome.fieldShape, colors = niteFieldColors())
             Box(Modifier.weight(1f)) {
             Box(Modifier.fillMaxSize()) {
-            // As in the reference sidebar: rows stay sharp but dim to half under the status bar and header, and
-            // keep showing faintly behind the bottom buttons, fading towards the screen edge. No scrim, no edges.
+            // Rows stay sharp but dim to half under the status bar and header, and are gone before the bottom
+            // buttons. No scrim, no edges.
             LazyColumn(Modifier.fillMaxSize()
                 .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                 .drawWithContent {
@@ -131,26 +150,24 @@ internal fun ConversationDrawer(
                             add(dim / h to Color.Black.copy(alpha = .5f))
                             add(((dim + DrawerTopEase.toPx()) / h).coerceAtMost(1f) to Color.Black)
                         } else add(0f to Color.Black)
-                        add(((h - under) / h).coerceAtLeast(0f) to Color.Black)
-                        add(((h - under + DrawerButtonsHeight.toPx() * .4f) / h).coerceIn(0f, 1f) to Color.Black.copy(alpha = .55f))
-                        add(1f to Color.Black.copy(alpha = .15f))
+                        add(((h - under - DrawerFade.toPx()) / h).coerceAtLeast(0f) to Color.Black)
+                        add(((h - under) / h).coerceAtLeast(0f) to Color.Transparent)
+                        add(1f to Color.Transparent)
                     }.sortedBy { it.first }.toTypedArray()
                     drawRect(Brush.verticalGradient(*stops),
                         blendMode = BlendMode.DstIn)
                 },
-                contentPadding = PaddingValues(top = if (searching) 8.dp else header + 8.dp, bottom = 80.dp + bottom)) {
+                contentPadding = PaddingValues(top = if (searching) 8.dp else header + 8.dp, bottom = DrawerButtonsHeight + DrawerFade + bottom)) {
                 if (!searching) {
                     item("links") {
                         Column {
-                            DrawerLink("All conversations", NiteIcons.Chats, emphasized = !compact) { go(Destination.History) }
-                            DrawerLink("Projects", NiteIcons.Folder, emphasized = !compact) { go(Destination.Projects) }
-                            DrawerLink("Model Store", NiteIcons.Memory, emphasized = !compact) { go(Destination.Models) }
-                            DrawerLink("Intelligence", NiteIcons.Tune) { go(Destination.Intelligence) }
-                            DrawerLink("Customize appearance", NiteIcons.Palette) { go(Destination.Appearance) }
+                            DrawerLink("Projects", NiteIcons.Folder) { go(Destination.Projects) }
+                            DrawerLink("Model Store", NiteIcons.Memory) { go(Destination.Models) }
                         }
                     }
                 }
-                item("filters") {
+                // Stays while it is on, or the last bookmark removed would leave an empty list and no way back.
+                if (bookmarkedOnly || state.conversations.any { it.bookmarked }) item("filters") {
                     FilterChip(bookmarkedOnly, { bookmarkedOnly = !bookmarkedOnly }, { Text("Bookmarked") },
                         Modifier.padding(start = 12.dp, top = 8.dp), shape = NiteChrome.capsule)
                 }
@@ -159,10 +176,17 @@ internal fun ConversationDrawer(
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 itemsIndexed(matches, key = { _, chat -> chat.id }) { index, chat ->
-                    if (index == 0 || (query.isBlank() && !chat.pinned && matches[index - 1].pinned)) {
-                        Text(if (query.isNotBlank()) "Search results" else if (chat.pinned) "Pinned" else "Chats",
-                            Modifier.padding(start = 12.dp, top = 20.dp, bottom = 4.dp).semantics { heading() },
-                            style = MaterialTheme.typography.titleMedium)
+                    val section = if (query.isBlank()) chatSection(chat, today) else "Search results"
+                    if (index == 0 || (query.isBlank() && section != chatSection(matches[index - 1], today))) {
+                        Row(Modifier.fillMaxWidth().padding(start = 12.dp, top = 8.dp).heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text(section, Modifier.weight(1f).semantics { heading() },
+                                style = MaterialTheme.typography.titleMedium)
+                            if (query.isBlank() && index == seeAllAt) TextButton({ go(Destination.History) },
+                                Modifier.semantics { contentDescription = "See all conversations" },
+                                colors = ButtonDefaults.textButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant)) { Text("See all") }
+                        }
                     }
                     val active = state.activeId == chat.id
                     var menu by remember { mutableStateOf(false) }
@@ -237,17 +261,15 @@ internal fun ConversationDrawer(
 private fun DrawerLink(
     title: String,
     icon: ImageVector,
-    emphasized: Boolean = false,
     onClick: () -> Unit,
 ) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = if (emphasized) 56.dp else 48.dp)
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
             .clip(NiteChrome.selectedRowShape).clickable(onClick = onClick).padding(horizontal = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(20.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurface)
-        Text(title, style = if (emphasized) MaterialTheme.typography.headlineMedium.copy(fontSize = 26.sp, lineHeight = 32.sp)
-            else MaterialTheme.typography.bodyLarge)
+        Text(title, style = MaterialTheme.typography.bodyLarge)
     }
 }

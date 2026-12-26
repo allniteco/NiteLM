@@ -20,6 +20,20 @@ internal fun speakable(text: String): String = text
     .replace(Regex("\\s+"), " ")
     .trim()
 
+/** [answer] as a voice reads it, in parts of at most [limit] characters that end where a sentence does when they can. */
+internal fun spokenParts(answer: String, limit: Int): List<String> {
+    val parts = mutableListOf<String>()
+    var rest = speakable(answer)
+    while (rest.isNotEmpty()) {
+        if (rest.length <= limit) { parts += rest; break }
+        val room = rest.substring(0, limit)
+        val end = room.indices.lastOrNull { room[it] in sentenceEnd && rest[it + 1] == ' ' } ?: room.lastIndexOf(' ').takeIf { it > 0 } ?: (limit - 1)
+        parts += rest.substring(0, end + 1).trim()
+        rest = rest.substring(end + 1).trim()
+    }
+    return parts
+}
+
 /**
  * The next piece of a streaming answer to speak, from [from]: the first whole sentence (or, past [LONG_CLAUSE]
  * characters, clause; for the very first piece past [FIRST_CLAUSE], so the voice starts sooner) and the offset

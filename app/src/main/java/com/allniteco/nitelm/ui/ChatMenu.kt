@@ -95,6 +95,7 @@ internal fun ChatMenu(
             )
         }
         Item("Share", NiteIcons.Share) { shareConversation(context, vm, chat) }
+        if (!chat.temporary) {
         Item(if (chat.pinned) "Unpin" else "Pin", NiteIcons.PushPin) { vm.modify(chat.id) { it.copy(pinned = !it.pinned) } }
         Item("Rename", NiteIcons.Edit) { text = chat.title; editing = "rename" }
         Item("Move to project", NiteIcons.Folder) { text = chat.project; editing = "project" }
@@ -103,6 +104,7 @@ internal fun ChatMenu(
         }
         if (onBranches != null) Item("Branches and export", NiteIcons.AccountTree, action = onBranches)
         Item("Duplicate", NiteIcons.ContentCopy) { vm.duplicate(chat.id) }
+        }
         Item("Delete", NiteIcons.DeleteOutline, color = colors.error, enabled = !generating) { deleting = true }
     }
 

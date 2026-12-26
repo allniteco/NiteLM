@@ -11,7 +11,6 @@ import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -44,7 +43,6 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
@@ -52,7 +50,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.layout.positionInWindow
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -75,9 +72,9 @@ import kotlinx.coroutines.launch
 /** What the bot is doing; each has its own face. */
 internal enum class BotActivity { Idle, Typing, LoadingModel, Processing, Generating }
 
-// Two eyes and one line, in the body's own two tones: every feeling comes from their shape, the tilt of the head and
-// timing. Each is a set of numbers in the 180 x 160 units of the expression sheet, so any face can morph into any other
-// continuously: an open eye squashes into a closed arc, a mouth grows from its centre, eyes become dots.
+// Two eyes and nothing else: the body never moves or changes size, so every feeling comes from the eyes' shape and
+// timing. Each face is a set of numbers in the 180 x 160 units of the expression sheet, so any can morph into any
+// other continuously: an open eye squashes into a closed arc and back.
 private class Eye(
     val x: Float, val y: Float, val w: Float = 11f, val h: Float = 20f,
     /** 1 = open capsule, 0 = closed arc. */ val open: Float = 1f,
@@ -85,49 +82,40 @@ private class Eye(
     /** How much of the eye the raised lower lid covers, as when smiling. */ val cheek: Float = 0f,
 )
 
-private class Face(
-    val left: Eye, val right: Eye,
-    val mouthY: Float = 97f, val mouthW: Float = 0f, val smile: Float = 0f,
-    val mouthO: Float = 0f, val barW: Float = 0f, val barH: Float = 0f,
-    val dots: Float = 0f, val sink: Float = 0f, val tilt: Float = 0f, val stretch: Float = 0f,
-)
+private class Face(val left: Eye, val right: Eye)
 
 private fun lerp(a: Eye, b: Eye, t: Float) = Eye(lerp(a.x, b.x, t), lerp(a.y, b.y, t), lerp(a.w, b.w, t), lerp(a.h, b.h, t),
     lerp(a.open, b.open, t), lerp(a.curve, b.curve, t), lerp(a.cheek, b.cheek, t))
 
-private fun lerp(a: Face, b: Face, t: Float) = Face(lerp(a.left, b.left, t), lerp(a.right, b.right, t),
-    lerp(a.mouthY, b.mouthY, t), lerp(a.mouthW, b.mouthW, t), lerp(a.smile, b.smile, t),
-    lerp(a.mouthO, b.mouthO, t), lerp(a.barW, b.barW, t), lerp(a.barH, b.barH, t),
-    lerp(a.dots, b.dots, t), lerp(a.sink, b.sink, t), lerp(a.tilt, b.tilt, t), lerp(a.stretch, b.stretch, t))
+private fun lerp(a: Face, b: Face, t: Float) = Face(lerp(a.left, b.left, t), lerp(a.right, b.right, t))
 
-/** The one line weight of every closed eye and mouth. */
+/** The one line weight of every closed eye. */
 private const val LINE = 4.4f
 
 /** The opening animation ends on exactly this face, so the bot starts from it. */
 private val Plain = Face(Eye(70f, 79.5f, 10f, 19f), Eye(110f, 79.5f, 10f, 19f))
-/** At rest: calm, open eyes and the start of a smile. */
-private val Neutral = Face(Eye(70f, 77.5f), Eye(110f, 77.5f), mouthY = 97.5f, mouthW = 11f, smile = 1.9f)
-/** Reading along while you type: eyes a little wider, head a little to one side. */
-private val Curious = Face(Eye(70f, 77f, 11.5f, 22f), Eye(110f, 76f, 12f, 24f), mouthY = 98.5f, mouthW = 7f, smile = .9f, tilt = -3f)
-private val Happy = Face(Eye(70f, 78f, 13f, 20f, 0f, 6.5f), Eye(110f, 78f, 13f, 20f, 0f, 6.5f), mouthY = 94f, mouthW = 21f, smile = 4.8f)
-private val Talk = Face(Eye(70f, 76f), Eye(110f, 76f), mouthY = 97.5f, barW = 15f, barH = 8f)
+/** At rest: calm, open eyes. */
+private val Neutral = Face(Eye(70f, 77.5f), Eye(110f, 77.5f))
+/** Reading along while you type: eyes a little wider. */
+private val Curious = Face(Eye(70f, 77f, 11.5f, 22f), Eye(110f, 76f, 12f, 24f))
+private val Happy = Face(Eye(70f, 78f, 13f, 20f, 0f, 6.5f), Eye(110f, 78f, 13f, 20f, 0f, 6.5f))
 /** A model has just loaded: wide eyes that smile. */
-private val Delighted = Face(Eye(70f, 77f, 14f, 23f, cheek = .34f), Eye(110f, 77f, 14f, 23f, cheek = .34f),
-    mouthY = 94.5f, mouthW = 22f, smile = 5.2f, stretch = .5f)
+private val Delighted = Face(Eye(70f, 77f, 14f, 23f, cheek = .34f), Eye(110f, 77f, 14f, 23f, cheek = .34f))
 /** Shaken: small round eyes that roll in circles. */
-private val Dizzy = Face(Eye(70f, 79f, 9f, 9f), Eye(110f, 79f, 9f, 9f), mouthY = 99f, mouthW = 8f)
-private val Sleepy = Face(Eye(70f, 83f, 11f, 19f, 0f, -2.6f), Eye(110f, 83f, 11f, 19f, 0f, -2.6f), mouthY = 98f, mouthW = 5f, smile = .5f, sink = 8f)
-private val Thinking = Face(Eye(66f, 80f, 10f, 10f), Eye(114f, 80f, 10f, 10f), dots = 1f, stretch = 1f)
+private val Dizzy = Face(Eye(70f, 79f, 9f, 9f), Eye(110f, 79f, 9f, 9f))
+private val Sleepy = Face(Eye(70f, 83f, 11f, 19f, 0f, -2.6f), Eye(110f, 83f, 11f, 19f, 0f, -2.6f))
+/** Thinking: small round eyes that wander from side to side. */
+private val Thinking = Face(Eye(70f, 76f, 12f, 12f), Eye(110f, 76f, 12f, 12f))
 
 // Touch reactions.
 /** One tap: a wink. */
-private val Wink = Face(Eye(70f, 79f, 12f, 20f, 0f, 4.6f), Eye(110f, 76.5f, 12f, 22f, cheek = .16f), mouthY = 95.5f, mouthW = 15f, smile = 3.4f, tilt = -5f)
-/** Two taps: fond. Softly closed eyes, the head leaning over. */
-private val Fond = Face(Eye(71f, 79f, 11.5f, 20f, 0f, 5f), Eye(109f, 79f, 11.5f, 20f, 0f, 5f), mouthY = 95.5f, mouthW = 13f, smile = 3.2f, tilt = 8f)
+private val Wink = Face(Eye(70f, 79f, 12f, 20f, 0f, 4.6f), Eye(110f, 76.5f, 12f, 22f, cheek = .16f))
+/** Two taps: fond, softly closed eyes. */
+private val Fond = Face(Eye(71f, 79f, 11.5f, 20f, 0f, 5f), Eye(109f, 79f, 11.5f, 20f, 0f, 5f))
 /** Many quick taps: surprised. */
-private val Surprised = Face(Eye(70f, 76f, 15f, 21f), Eye(110f, 76f, 15f, 21f), mouthY = 100f, mouthO = 3.8f, stretch = .7f)
-/** Held: eyes close into gentle curves and it leans in, like being petted. */
-private val Cozy = Face(Eye(70f, 81f, 12f, 19f, 0f, -2.6f), Eye(110f, 81f, 12f, 19f, 0f, -2.6f), mouthY = 96.5f, mouthW = 12f, smile = 2.6f, tilt = 5f, sink = 3f)
+private val Surprised = Face(Eye(70f, 76f, 17f, 25f), Eye(110f, 76f, 17f, 25f))
+/** Held: eyes close into gentle curves, like being petted. */
+private val Cozy = Face(Eye(70f, 81f, 12f, 19f, 0f, -2.6f), Eye(110f, 81f, 12f, 19f, 0f, -2.6f))
 
 private class FaceMorph(start: Face) {
     var from by mutableStateOf(start)
@@ -148,11 +136,11 @@ private class FaceMorph(start: Face) {
 }
 
 /**
- * The NiteLM bot. On the home screen it is alive: it emerges and smiles, breathes, blinks and glances around like a
- * person, follows your finger and the phone's tilt, looks at the composer while you type, swells gently while a model
- * loads, dozes off when left alone and wakes when you return, and reacts to touches and shakes. In a chat it is a
- * small avatar that thinks with three dots and talks while the answer is written. [finger] is a touch point in root
- * coordinates, or null.
+ * The NiteLM bot. Only its eyes move: the body stays still and exactly as large as [modifier] makes it, whatever it is
+ * doing. On the home screen the eyes blink and glance around like a person's, follow your finger and the phone's tilt,
+ * look at the composer while you type, circle while a model loads, close when left alone and open when you return, and
+ * react to touches and shakes. In a chat they wander while it thinks and read along while the answer is written.
+ * [finger] is a touch point in root coordinates, or null.
  */
 @Composable
 internal fun PeekBot(
@@ -173,21 +161,12 @@ internal fun PeekBot(
     val follow = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
     val saccade = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
     val focus = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
-    val lean = remember { Animatable(0f) }
     val blink = remember { Animatable(1f) }
-    val squash = remember { Animatable(1f) }
-    val hop = remember { Animatable(0f) }
     val dizzy = remember { Animatable(0f) }
-    val jiggle = remember { Animatable(0f) }
-    // How far into its doze the bot is: asleep, it floats gently where it is.
-    val doze = remember { Animatable(0f) }
     val presses = remember { mutableListOf<Long>() }
     val haptics = LocalHapticFeedback.current
     val appear = remember { Animatable(if (motion) 0f else 1f) }
     val transition = rememberInfiniteTransition(label = "bot")
-    val breath = if (motion) transition.animateFloat(0f, 1f,
-        infiniteRepeatable(tween(2300, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "breath")
-    else remember { mutableFloatStateOf(0f) }
     // One looping clock for rhythms; every rhythm uses whole cycles per loop so the wrap is seamless.
     val clock = if (motion) transition.animateFloat(0f, 1f, infiniteRepeatable(tween(4000, easing = LinearEasing)), label = "clock")
     else remember { mutableFloatStateOf(0f) }
@@ -203,27 +182,19 @@ internal fun PeekBot(
     val arriving = remember { handoff?.awaiting == true }
     val arrive = remember { Animatable(if (arriving) 0f else 1f) }
     var from by remember { mutableStateOf(Offset.Zero) }
-    var fromScale by remember { mutableFloatStateOf(1f) }
-    var body by remember { mutableStateOf<Pair<Offset, Float>?>(null) }
+    var body by remember { mutableStateOf<Offset?>(null) }
     val reach = with(LocalDensity.current) { 60.dp.toPx() }
 
     suspend fun blinkOnce(slow: Boolean = false) {
         blink.animateTo(0f, tween(if (slow) 140 else 75, easing = FastOutLinearInEasing))
         blink.animateTo(1f, tween(if (slow) 260 else 150, easing = LinearOutSlowInEasing))
     }
-    suspend fun bounce() {
-        squash.animateTo(.9f, tween(110, easing = FastOutSlowInEasing))
-        scope.launch { squash.animateTo(1f, spring(.38f, 420f)) }
-        hop.animateTo(-14f, tween(180, easing = FastOutSlowInEasing))
-        hop.animateTo(0f, spring(.45f, 520f))
-    }
-    fun react(face: Face, hold: Long, jump: Boolean = false, dizzyFit: Boolean = false) {
+    fun react(face: Face, hold: Long, dizzyFit: Boolean = false) {
         if (!alive) return
         reactionJob?.cancel()
         reactionJob = scope.launch {
             reaction = face
             if (Random.nextBoolean()) launch { blinkOnce() }
-            if (jump) bounce()
             if (dizzyFit) {
                 dizzy.snapTo(0f)
                 dizzy.animateTo(1f, tween(hold.toInt(), easing = LinearEasing))
@@ -240,17 +211,11 @@ internal fun PeekBot(
             blinkOnce(slow = true)
             delay(120)
             blinkOnce()
-            // A small stretch as it comes round.
-            squash.animateTo(1.06f, tween(260, easing = FastOutSlowInEasing))
-            squash.animateTo(1f, spring(.5f, 300f))
         }
     }
 
-    LaunchedEffect(asleep, motion) { if (!motion) doze.snapTo(0f) else doze.animateTo(if (asleep) 1f else 0f, tween(if (asleep) 2600 else 500, easing = FastOutSlowInEasing)) }
-
     val face = reaction ?: when {
         activity == BotActivity.Processing -> Thinking
-        activity == BotActivity.Generating -> Talk
         // Under the opening screen it still wears that screen's face, so the change of hands cannot be seen.
         arriving && handoff?.awaiting == true -> Plain
         asleep -> Sleepy
@@ -269,23 +234,22 @@ internal fun PeekBot(
     if (motion) {
         LaunchedEffect(Unit) {
             if (arriving) { appear.snapTo(1f); return@LaunchedEffect }
-            appear.animateTo(1f, spring(.7f, 120f))
-            if (interactive) react(Happy, 1400, jump = true)
+            appear.animateTo(1f, tween(300))
+            if (interactive) react(Happy, 1400)
         }
         // Runs once: keyed on the layout it restarted on every relayout while Home settled, and never let go of the splash.
         if (arriving && handoff != null) LaunchedEffect(Unit) {
             val arrival = snapshotFlow { handoff.arrival }.filterNotNull().first()
-            val (mine, width) = snapshotFlow { body }.filterNotNull().first()
+            val mine = snapshotFlow { body }.filterNotNull().first()
             // Draw exactly over the opening bot for one frame, let the opening screen go, then glide home.
             from = arrival.center - mine
-            fromScale = arrival.width / width
             arrive.snapTo(0f)
             withFrameNanos { }
             withFrameNanos { }
             arrival.shown()
             handoff.awaiting = false
             handoff.arrival = null
-            launch { delay(380); react(Happy, 1400, jump = true) }
+            launch { delay(380); react(Happy, 1400) }
             arrive.animateTo(1f, spring(.8f, 160f)) { handoff.settle = value }
             handoff.settle = 1f
         }
@@ -331,7 +295,7 @@ internal fun PeekBot(
         }
         var wasLoading by remember { mutableStateOf(false) }
         LaunchedEffect(activity) {
-            if (wasLoading && activity == BotActivity.Idle) react(Delighted, 1700, jump = true)
+            if (wasLoading && activity == BotActivity.Idle) react(Delighted, 1700)
             wasLoading = activity == BotActivity.LoadingModel
             if (activity != BotActivity.Idle) wake()
             focus.animateTo(if (activity == BotActivity.Typing) Offset(0f, 1f) else Offset.Zero, spring(.75f, 240f))
@@ -367,7 +331,6 @@ internal fun PeekBot(
                     val dy = (gravity[1] - rest[1]) / 3.5f
                     if (abs(dx) > .2f || abs(dy) > .2f) wake()
                     scope.launch { look.animateTo(Offset(dx.coerceIn(-1f, 1f), dy.coerceIn(-1f, 1f)), spring(.5f, 180f)) }
-                    scope.launch { lean.animateTo((dx * 6f).coerceIn(-6f, 6f), spring(.4f, 120f)) }
                     val jolt = sqrt((0..2).sumOf { ((v[it] - gravity[it]) * (v[it] - gravity[it])).toDouble() })
                     if (jolt > 9 && event.timestamp - lastShake > 2_500_000_000L) {
                         lastShake = event.timestamp
@@ -387,21 +350,14 @@ internal fun PeekBot(
             .graphicsLayer {
                 // Hidden under the opening screen until it hands over; then it starts where the opening bot ended.
                 alpha = if (arriving && handoff?.awaiting == true && handoff.arrival == null) 0f else appear.value
-                val a = arrive.value
-                if (a < 1f) {
-                    val u = min(size.width / 180f, size.height / 160f)
-                    transformOrigin = TransformOrigin((size.width / 2) / size.width, ((size.height - 160f * u) / 2 + 82.25f * u) / size.height)
-                    scaleX = fromScale + (1f - fromScale) * a
-                    scaleY = scaleX
-                    translationX = from.x * (1f - a)
-                    translationY = from.y * (1f - a)
-                }
+                translationX = from.x * (1f - arrive.value)
+                translationY = from.y * (1f - arrive.value)
             }
             .onGloballyPositioned {
                 center = it.positionInRoot() + Offset(it.size.width / 2f, it.size.height / 2f)
                 val u = min(it.size.width / 180f, it.size.height / 160f)
-                // The body's bounding-box centre and width, in window pixels: what the opening animation lines up with.
-                body = it.positionInWindow() + Offset(it.size.width / 2f, (it.size.height - 160f * u) / 2 + 82.25f * u) to 96f * u
+                // The body's bounding-box centre in window pixels: what the opening animation lines up with.
+                body = it.positionInWindow() + Offset(it.size.width / 2f, (it.size.height - 160f * u) / 2 + 82.25f * u)
             }
             .then(if (!alive) Modifier else Modifier.pointerInput(Unit) {
                 detectTapGestures(
@@ -411,20 +367,12 @@ internal fun PeekBot(
                         presses.removeAll { now - it > 900 }
                         presses += now
                         // A third press within the window turns into the many-taps reaction, and each more extends it.
-                        if (presses.size >= 3) {
-                            react(Surprised, 900)
-                            scope.launch { jiggle.snapTo(0f); jiggle.animateTo(1f, tween(800, easing = LinearEasing)) }
-                        }
+                        if (presses.size >= 3) react(Surprised, 900)
                         tryAwaitRelease()
                         if (reaction === Cozy) react(Cozy, 450)
                     },
-                    onTap = {
-                        if (reaction !== Surprised) {
-                            react(Wink, 1300)
-                            scope.launch { squash.animateTo(.95f, tween(120)); squash.animateTo(1f, spring(.5f, 380f)) }
-                        }
-                    },
-                    onDoubleTap = { if (reaction !== Surprised) react(Fond, 1800, jump = true) },
+                    onTap = { if (reaction !== Surprised) react(Wink, 1300) },
+                    onDoubleTap = { if (reaction !== Surprised) react(Fond, 1800) },
                     onLongPress = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         react(Cozy, 60_000)
@@ -435,16 +383,16 @@ internal fun PeekBot(
         val unit = min(size.width / 180f, size.height / 160f)
         val f = morph.current()
         val c = clock.value
-        val b = breath.value
         val g = (look.value + follow.value + saccade.value + focus.value).let { Offset(it.x.coerceIn(-1f, 1f), it.y.coerceIn(-1f, 1f)) }
-        val loading = if (activity == BotActivity.LoadingModel) (sin(2 * PI * 2 * c).toFloat() * .5f + .5f) else 0f
-        val talking = activity == BotActivity.Generating && f.barW > .5f
-        val spin = dizzy.value
-        val wobble = when {
-            reaction === Dizzy -> sin(spin * 6 * PI).toFloat() * 8f * (1f - spin)
-            reaction === Surprised -> sin(jiggle.value * 8 * PI).toFloat() * 3f * (1f - jiggle.value)
-            else -> 0f
+        // Where the eyes wander by themselves while it is busy; whole turns per loop.
+        val turn = (2 * PI * c).toFloat()
+        val busy = if (!motion) Offset.Zero else when (activity) {
+            BotActivity.LoadingModel -> Offset(cos(turn * 2) * 6f, sin(turn * 2) * 5f)
+            BotActivity.Processing -> Offset(sin(turn * 2) * 11f, -4f)
+            BotActivity.Generating -> Offset(sin(turn * 3) * 9f, 4f)
+            else -> Offset.Zero
         }
+        val spin = dizzy.value
         // Shaken, the eyes roll in small opposite circles that slow to a stop.
         val roll = { k: Int ->
             if (reaction !== Dizzy) Offset.Zero
@@ -452,53 +400,21 @@ internal fun PeekBot(
         }
         translate((size.width - 180f * unit) / 2, (size.height - 160f * unit) / 2) {
             scale(unit, Offset.Zero) {
-                val bob = (if (talking) sin(2 * PI * 6 * c).toFloat() * .8f else 0f) +
-                    // Asleep: a slow float up and down, one breath of air per loop.
-                    sin(2 * PI * c).toFloat() * 5f * doze.value +
-                    // Many taps: small quick hops that fade out.
-                    (if (reaction === Surprised) -abs(sin(jiggle.value * 6 * PI).toFloat()) * 2.5f * (1f - jiggle.value) else 0f)
-                translate(g.x * 1.5f, hop.value + (1f - appear.value) * 40f + f.sink + bob) {
-                    rotate(f.tilt + lean.value + g.x * 2.5f + wobble, Offset(90f, 82f)) {
-                        // Breathing; loading a model swells the whole silhouette in and out.
-                        val swell = 1f + .02f * b + .05f * loading
-                        scale((2f - squash.value) * (1f + .01f * loading - .01f * b), squash.value * swell, Offset(90f, 130f)) {
-                            drawPath(body(f.stretch + loading * .8f), ink)
-                            val ex = g.x * 7f * (1f - f.dots)
-                            val ey = g.y * 5f * (1f - f.dots) + (1f - blink.value) * 1.2f
-                            val wave = { i: Int -> if (f.dots > .01f) -3.5f * f.dots * max(0f, sin(2 * PI * 5 * c - i * .9).toFloat()) else 0f }
-                            for ((k, e) in listOf(f.left, f.right).withIndex()) eye(e, cut, ink, blink.value, Offset(ex, ey + wave(k * 2)) + roll(k))
-                            if (f.dots > .01f) drawCircle(cut, 5f * f.dots, Offset(90f, 80f + wave(1)))
-                            val mx = 90f + g.x * 3.5f
-                            if (f.mouthW > .5f) drawPath(Path().apply {
-                                moveTo(mx - f.mouthW / 2, f.mouthY + ey)
-                                quadraticTo(mx, f.mouthY + ey + 2 * f.smile, mx + f.mouthW / 2, f.mouthY + ey)
-                            }, cut, style = Stroke(LINE, cap = StrokeCap.Round))
-                            // Asleep, the small open mouth breathes.
-                            if (f.mouthO > .3f) drawCircle(cut, f.mouthO * (1f + .25f * sin(2 * PI * c).toFloat() * doze.value), Offset(mx, f.mouthY + ey))
-                            if (f.barW > .5f) {
-                                // Speaking: the mouth opens and closes in an uneven, speech-like rhythm.
-                                val open = if (talking) .45f + .55f * abs(sin(2 * PI * 11 * c).toFloat() + .6f * sin(2 * PI * 17 * c + 1).toFloat()) / 1.6f else 1f
-                                val bh = f.barH * open
-                                drawRoundRect(cut, Offset(mx - f.barW / 2, f.mouthY + ey - bh / 2), Size(f.barW, bh), CornerRadius(bh / 2))
-                            }
-                        }
-                    }
-                }
+                drawPath(Body, ink)
+                val shift = Offset(g.x * 9f, g.y * 6f + (1f - blink.value) * 1.2f) + busy
+                eye(f.left, cut, ink, blink.value, shift + roll(0))
+                eye(f.right, cut, ink, blink.value, shift + roll(1))
             }
         }
     }
 }
 
-/** The bot's silhouette from the expression sheet; [stretch] raises the dome, as when it thinks. */
-private fun body(stretch: Float) = Path().apply {
-    val top = 20f - 8f * stretch
-    val shoulder = 78f - 2f * stretch
-    val low = 110f + 2f * stretch
-    val base = 130f + 2f * stretch
-    moveTo(42f, low); lineTo(42f, shoulder)
-    cubicTo(42f, top, 138f, top, 138f, shoulder)
-    lineTo(138f, low); quadraticTo(138f, base, 118f, base)
-    lineTo(62f, base); quadraticTo(42f, base, 42f, low); close()
+/** The bot's silhouette from the expression sheet. */
+private val Body = Path().apply {
+    moveTo(42f, 110f); lineTo(42f, 78f)
+    cubicTo(42f, 20f, 138f, 20f, 138f, 78f)
+    lineTo(138f, 110f); quadraticTo(138f, 130f, 118f, 130f)
+    lineTo(62f, 130f); quadraticTo(42f, 130f, 42f, 110f); close()
 }
 
 /** An eye that can be an open capsule or a closed arc, blending between them. */

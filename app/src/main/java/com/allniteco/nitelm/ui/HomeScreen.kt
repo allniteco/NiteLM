@@ -14,7 +14,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.res.stringArrayResource
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
@@ -54,6 +57,7 @@ internal fun EmptyHome(
     modifier: Modifier,
     onMode: () -> Unit,
     go: (Destination) -> Unit,
+    motion: TemporaryMotion,
     typing: Boolean = false,
 ) {
     val name = state.preferences.localName.trim()
@@ -68,6 +72,7 @@ internal fun EmptyHome(
     }
     val greeting = stringResource(greetingRes)
     val lines = stringArrayResource(linesRes)
+    val temporary = state.active?.temporary ?: state.temporary
     // Where a finger is on the home screen, so the bot's eyes can follow it; observed without consuming touches.
     var finger by remember { mutableStateOf<Offset?>(null) }
     var origin by remember { mutableStateOf(Offset.Zero) }
@@ -79,14 +84,22 @@ internal fun EmptyHome(
             }
         }
     }) {
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+        val greets by remember { derivedStateOf { motion.progress.value < 1f } }
+        val notes by remember { derivedStateOf { motion.progress.value > 0f } }
+        if (notes) Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight).padding(horizontal = 24.dp)
+            .then(if (temporary) Modifier else Modifier.clearAndSetSemantics { }), Arrangement.Center, Alignment.CenterHorizontally) {
+            TemporaryNote(motion, { go(Destination.Privacy) })
+        }
+        if (greets) Column(
+            Modifier.fillMaxWidth().graphicsLayer { alpha = 1f - motion.part(0f, .25f) }
+                .then(if (temporary) Modifier.clearAndSetSemantics { } else Modifier).verticalScroll(rememberScrollState())
                 .heightIn(min = maxHeight).padding(horizontal = 24.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             PeekBot(
-                Modifier.size(144.dp, 128.dp),
+                // Required: no keyboard, window or text size may make it smaller.
+                Modifier.requiredSize(144.dp, 128.dp),
                 when {
                     state.modelBusy -> BotActivity.LoadingModel
                     typing -> BotActivity.Typing

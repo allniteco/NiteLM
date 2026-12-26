@@ -13,8 +13,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 
-/** Where the opening animation's bot sits when it ends: its body's centre in window pixels and its body width. */
-class LaunchArrival(val center: Offset, val width: Float, val shown: () -> Unit)
+/** Where the opening animation's bot sits when it ends: its body's centre in window pixels. */
+class LaunchArrival(val center: Offset, val shown: () -> Unit)
 
 /**
  * Carries the opening animation's bot over to the Home screen bot. While [awaiting], Home's bot stays hidden under

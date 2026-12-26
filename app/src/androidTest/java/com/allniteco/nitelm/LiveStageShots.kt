@@ -102,6 +102,9 @@ class LiveStageShots {
         show { NiteTheme(Preferences(theme = theme)) {
             Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), Alignment.Center) { PeekBot(Modifier.size(320.dp), doing.value, reducedMotion = false) }
         } }
+        // Only the eyes may move: whatever it does, the body keeps its place and its size.
+        val outlines = linkedMapOf<String, android.graphics.Rect>()
+        fun save(name: String) { outlines[name] = outline(this.save(name)) }
         fun during(activity: BotActivity, wait: Long, face: String) {
             instrumentation.runOnMainSync { doing.value = activity }
             Thread.sleep(wait)
@@ -125,6 +128,20 @@ class LiveStageShots {
         touch(down, MotionEvent.ACTION_DOWN); Thread.sleep(1500); save("face-$name-held"); touch(down, MotionEvent.ACTION_UP)
         Thread.sleep(29_500)
         save("face-$name-asleep")
+        android.util.Log.i("NiteLiveSession", "OUTLINES $outlines")
+        org.junit.Assert.assertEquals("the body moved or changed size: $outlines", 1, outlines.values.toSet().size)
+    }
+
+    /** The box around everything unlike the background in the middle of the screen, away from the system bars. */
+    private fun outline(shot: Bitmap): android.graphics.Rect {
+        val w = shot.width; val h = shot.height
+        val px = IntArray(w * h).also { shot.copy(Bitmap.Config.ARGB_8888, false).getPixels(it, 0, w, 0, 0, w, h) }
+        val back = px[h / 4 * w + 4] and 255
+        val box = android.graphics.Rect(w, h, 0, 0)
+        for (y in h / 5 until h * 4 / 5) for (x in 0 until w) if (kotlin.math.abs((px[y * w + x] and 255) - back) > 127) {
+            box.left = minOf(box.left, x); box.top = minOf(box.top, y); box.right = maxOf(box.right, x); box.bottom = maxOf(box.bottom, y)
+        }
+        return box
     }
 
     private fun touch(down: Long, action: Int) = instrumentation.targetContext.resources.displayMetrics.let {
@@ -132,8 +149,9 @@ class LiveStageShots {
     }
     private fun press(times: Int) = repeat(times) { SystemClock.uptimeMillis().let { at -> touch(at, MotionEvent.ACTION_DOWN); touch(at, MotionEvent.ACTION_UP) }; Thread.sleep(60) }
 
-    private fun save(name: String) {
+    private fun save(name: String): Bitmap {
         val bitmap = instrumentation.uiAutomation.takeScreenshot()
         File(out, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        return bitmap
     }
 }

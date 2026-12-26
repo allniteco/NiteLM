@@ -93,7 +93,8 @@ internal fun ThinkingPanel(trace: Trace, live: Boolean, reducedMotion: Boolean) 
         live -> when (active?.stage) {
             Stage.Thinking -> "Thinking"
             Stage.Writing -> "Writing"
-            Stage.Reading -> "Reading your prompt"
+            Stage.Reading -> if (trace.file) "Reading your file" else "Reading your prompt"
+            Stage.Searching -> "Searching the web"
             else -> "Getting ready"
         } + " · " + seconds(now - trace.start)
         trace.outcome == RuntimeState.Cancelled -> "Stopped after ${duration(trace.start, trace.end)}"
@@ -148,7 +149,7 @@ internal fun ThinkingPanel(trace: Trace, live: Boolean, reducedMotion: Boolean) 
                         })
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.padding(bottom = if (last) 0.dp else 12.dp)) {
-                            Text(label(step), style = MaterialTheme.typography.bodyMedium,
+                            Text(label(trace, step), style = MaterialTheme.typography.bodyMedium,
                                 color = if (running) colors.onSurface else colors.onSurfaceVariant)
                             if (step.stage == Stage.Thinking && trace.thought.isNotEmpty()) {
                                 // Windowed for as long as the answer is live (a retry round keeps it short too).
@@ -218,9 +219,10 @@ private val ContainScroll = object : NestedScrollConnection {
     override suspend fun onPostFling(consumed: Velocity, available: Velocity) = available
 }
 
-private fun label(step: TraceStep) = when (step.stage) {
+private fun label(trace: Trace, step: TraceStep) = when (step.stage) {
+    Stage.Searching -> "Searching the web"
     Stage.Preparing -> if (step.round > 1) "Continuing the answer" else "Preparing context"
-    Stage.Reading -> "Reading your prompt"
+    Stage.Reading -> if (trace.file) "Reading your file" else "Reading your prompt"
     Stage.Thinking -> "Thinking it through"
     Stage.Writing -> "Writing the answer"
 }
@@ -229,6 +231,11 @@ private fun detail(trace: Trace, step: TraceStep, now: Long): String? {
     val time = duration(step.start, step.end ?: now)
     val metrics = trace.rounds.getOrNull(step.round - 1)
     return when {
+        step.stage == Stage.Searching && step.end != null -> when (val pages = trace.pages) {
+            null, 0 -> "$time · nothing found"
+            1 -> "$time · 1 page"
+            else -> "$time · $pages pages"
+        }
         step.stage == Stage.Reading && metrics != null -> "$time · ${metrics.promptTokens} tokens"
         else -> time
     }

@@ -61,14 +61,14 @@ import java.io.IOException
 @Composable fun HistoryScreen(s:UiState,library:Library,open:(String)->Unit,projects:()->Unit,projectOnly:Boolean,manage:(String)->Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf<String?>(null) }
-    val projectCounts = remember(s.conversations) { s.conversations.groupingBy { it.project }.eachCount().toSortedMap() }
+    val projectCounts = remember(s.conversations) { s.conversations.filterNot { it.temporary }.groupingBy { it.project }.eachCount().toSortedMap() }
     val selected = filter?.takeIf(projectCounts::containsKey)
     val search = query.trim()
     val dateFormat = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT) }
     val items = remember(s.conversations, search, selected) {
-        s.conversations.filter { c ->
+        s.conversations.filter { c -> !c.temporary &&
             (selected == null || c.project == selected) &&
-                (c.title.contains(search, true) || c.messages.any { it.text.contains(search, true) })
+                c.matches(search)
         }.sortedWith(compareByDescending<Conversation> { it.pinned }.thenByDescending { it.updatedAt })
     }
     LazyColumn(Modifier.fillMaxSize().padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(8.dp),contentPadding=PaddingValues(top = LocalPageTopPadding.current, bottom = 12.dp)) {
@@ -217,7 +217,7 @@ private fun gb(v:Long)=String.format(java.util.Locale.ROOT,"%.2f GB",v/1e9)
             }
         }
         Destination.Hardware,Destination.Recommend->{Heading(if(route==Destination.Hardware)"Your device" else "Model Recommendations","Live device information");Panel{RowItem(Build.MANUFACTURER+" "+Build.MODEL,"Android ${Build.VERSION.RELEASE} · ${Build.SUPPORTED_ABIS.joinToString()}",NiteIcons.PhoneAndroid);RowItem("RAM","${gb(d.freeRam)} available of ${gb(d.ram)}",NiteIcons.Memory);RowItem("CPU","${d.cpu} logical processors available to app",NiteIcons.DeveloperBoard);RowItem("Storage","${gb(d.freeDisk)} free",NiteIcons.Storage);RowItem("Battery",if(d.battery in 0..100)"${d.battery}% · ${if(d.charging) "Charging" else "On battery"}" else "Unavailable",NiteIcons.BatteryStd);RowItem("Memory pressure",if(d.lowMemory)"Low memory reported" else "No low-memory flag",NiteIcons.Info);OutlinedButton({d=device(ctx)}){Text("Refresh")}};if(route==Destination.Recommend){Section("Best for this phone");ModelCatalog.artifacts.filter { fit(it.bytes, d.ram) == Fit.Good }.sortedWith(compareByDescending<ModelArtifact> { it.enabled }.thenByDescending { it.bytes }).take(6).let { all -> Panel(tiles = true) { all.forEach { ModelRow(it.name, it.about, it.brand, Fit.Good, sizeOf(it.bytes)) } } };TextButton({go(Destination.Models)}) { Text("Open Model Store") }}else{RowItem("Thermal state","${thermalLabel(ctx)}",NiteIcons.Thermostat)}}
-        Destination.Configuration -> InferenceSettings(s.preferences, vm)
+        Destination.Configuration -> InferenceSettings(s.preferences, s.model?.architecture ?: "qwen35", vm)
 
         Destination.Benchmarks -> {
             Heading("Model Benchmarks", "Latest local generation")
@@ -259,7 +259,10 @@ private fun gb(v:Long)=String.format(java.util.Locale.ROOT,"%.2f GB",v/1e9)
     }}
 }
 @Composable
-private fun InferenceSettings(p: Preferences, vm: NiteViewModel) {
+private fun InferenceSettings(stored: Preferences, architecture: String, vm: NiteViewModel) {
+    // Shown and changed as they are used: with the values that suit the model until the person picks their own.
+    val p = stored.tunedFor(architecture)
+    fun sampling(change: (Preferences) -> Preferences) = vm.preferences { change(it.tunedFor(architecture)) }
     Heading("Inference Configuration", "Requested limits adapt to available memory, heat and Battery Saver.")
     if (p.mode == Mode.Lite) Note(p.mode.description)
     SettingSlider("Context length", p.context.toFloat(), 512f..8192f, 14, "${p.context} tokens") { value ->
@@ -271,20 +274,21 @@ private fun InferenceSettings(p: Preferences, vm: NiteViewModel) {
     SettingSlider("CPU threads", p.threads.toFloat(), 1f..4f, 2, "${p.threads}") {
         vm.preferences { current -> current.copy(threads = it.toInt()) }
     }
+    Note("The values below suit the loaded model until you change them. With Think on, its makers' values are used.")
     SettingSlider("Temperature", p.temperature, 0f..2f, 19,
         String.format(java.util.Locale.ROOT, "%.2f", p.temperature)) {
-        vm.preferences { current -> current.copy(temperature = it) }
+        sampling { current -> current.copy(temperature = it) }
     }
     if (p.temperature > 0f) {
         SettingSlider("Top-p", p.topP, 0.1f..1f, 17, String.format(java.util.Locale.ROOT, "%.2f", p.topP)) {
-            vm.preferences { current -> current.copy(topP = it) }
+            sampling { current -> current.copy(topP = it) }
         }
         SettingSlider("Top-k", p.topK.toFloat(), 1f..100f, 98, "${p.topK}") {
-            vm.preferences { current -> current.copy(topK = it.toInt()) }
+            sampling { current -> current.copy(topK = it.toInt()) }
         }
         SettingSlider("Presence penalty", p.presencePenalty, 0f..2f, 19,
             String.format(java.util.Locale.ROOT, "%.2f", p.presencePenalty)) {
-            vm.preferences { current -> current.copy(presencePenalty = it) }
+            sampling { current -> current.copy(presencePenalty = it) }
         }
         OutlinedTextField(
             if (p.seed == -1) "" else p.seed.toString(),
@@ -442,11 +446,15 @@ private fun SettingsSearchBar(query: String, onQuery: (String) -> Unit, modifier
         Destination.Privacy -> {
             var policy by rememberSaveable { mutableStateOf(false) }
             var licenses by rememberSaveable { mutableStateOf(false) }
+            var explainWeb by rememberSaveable { mutableStateOf(false) }
             Heading("Privacy Center", "Your intelligence. Your data. Your control.")
             Panel(selected = true) {
-                RowItem("On-device inference", "Chat runs locally. Finding models and adding web pages use the internet, only when you ask.", NiteIcons.Shield)
+                RowItem("On-device inference", "Answers are always written on this phone. Finding models, adding web pages and web search use the internet, only when you ask.", NiteIcons.Shield)
                 Note("Conversations are saved in app-private storage. Android cloud backup is disabled.")
             }
+            RowItem("Web search", "When on, questions are sent to Keenable, a search company, before NiteLM answers them", NiteIcons.Language,
+                trailing = { Switch(s.web, { on -> if (on && !vm.webExplained) explainWeb = true else vm.setWeb(on) }) })
+            if (explainWeb) WebSearchDialog({ explainWeb = false }) { explainWeb = false; vm.setWeb(true) }
             RowItem("Telemetry and advertising", "Not included", NiteIcons.VisibilityOff)
             LinkRow("Privacy policy", "Read the policy on this device", NiteIcons.Shield) { policy = !policy }
             if (policy) {
@@ -467,7 +475,7 @@ private fun SettingsSearchBar(query: String, onQuery: (String) -> Unit, modifier
             }
             LinkRow("Manage local data", "Review and delete saved conversations", NiteIcons.Storage) { go(Destination.Storage) }
         }
-        Destination.Storage->{val d=remember{device(ctx)};Heading("Storage Management","Manage local conversation data.");Panel{Text(gb(d.freeDisk),style=MaterialTheme.typography.headlineLarge);Note("Free of ${gb(d.totalDisk)} device filesystem capacity")};RowItem("Conversations","${s.conversations.size} saved conversations",NiteIcons.ChatBubbleOutline);LinkRow("Installed models","${s.models.size} · ${gb(s.models.sumOf { it.size })}",NiteIcons.Layers){go(Destination.Installed)};if(s.storageError){Note("Saved conversations are unreadable. The original file was preserved.");TextButton(vm::retryRead){Text("Reload saved data")}};if(s.saveFailed){Note("Changes have not been saved. Free some storage and retry.");TextButton(vm::retrySave){Text("Retry save")}};OutlinedButton(onClick={clear=true},enabled=!s.generating && s.conversations.isNotEmpty()){Text("Delete all conversations")};Note("Deletion removes local records; this is not secure physical erasure.")}
+        Destination.Storage->{val d=remember{device(ctx)};Heading("Storage Management","Manage local conversation data.");Panel{Text(gb(d.freeDisk),style=MaterialTheme.typography.headlineLarge);Note("Free of ${gb(d.totalDisk)} device filesystem capacity")};RowItem("Conversations","${s.conversations.count { !it.temporary }} saved conversations",NiteIcons.ChatBubbleOutline);BackupRows(s,vm);LinkRow("Installed models","${s.models.size} · ${gb(s.models.sumOf { it.size })}",NiteIcons.Layers){go(Destination.Installed)};if(s.storageError){Note("Saved conversations are unreadable. The original file was preserved.");TextButton(vm::retryRead){Text("Reload saved data")}};if(s.saveFailed){Note("Changes have not been saved. Free some storage and retry.");TextButton(vm::retrySave){Text("Retry save")}};OutlinedButton(onClick={clear=true},enabled=!s.generating && s.conversations.isNotEmpty()){Text("Delete all conversations")};Note("Deletion removes local records; this is not secure physical erasure.")}
         Destination.About -> {
             Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {

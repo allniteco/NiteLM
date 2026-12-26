@@ -1,5 +1,6 @@
 package com.allniteco.nitelm
 
+import android.app.ActivityManager
 import android.os.PowerManager
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -11,7 +12,6 @@ import com.allniteco.nitelm.core.Mode
 import com.allniteco.nitelm.core.NativeEngine
 import com.allniteco.nitelm.core.Preferences
 import com.allniteco.nitelm.core.liveStyle
-import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -32,10 +32,13 @@ class PromptReuseTest {
         "Who first climbed it?", "Which country is it in?")
 
     @Test fun reusedMemoryGivesTheSameAnswersFaster() = runBlocking {
-        val model = File(target.filesDir, "models").listFiles().orEmpty().filter { it.extension == "gguf" }.minByOrNull { it.length() }
+        val model = installedModel()
         assumeTrue(model != null)
         // A warm phone does not keep the model's memory between turns (by design), so there is nothing to measure.
         assumeTrue("phone too warm", target.getSystemService(PowerManager::class.java).currentThermalStatus < PowerManager.THERMAL_STATUS_MODERATE)
+        // Nor does one with less than 6 GB of memory (see InferenceBudget).
+        val memory = ActivityManager.MemoryInfo().also { target.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }
+        assumeTrue("only ${memory.totalMem shr 20} MB of memory", memory.totalMem >= 6L shl 30)
         val engine = NativeEngine(target)
         try {
             assertTrue(engine.load(model!!, true, 2048))

@@ -11,7 +11,10 @@ internal fun Conversation.appendMarkdownTo(destination: Appendable) {
             message.demo -> "NiteLM (scripted preview)"
             else -> "NiteLM"
         }
-        destination.append("## ").append(speaker).append('\n').append(message.text).append('\n')
+        destination.append("## ").append(speaker).append('\n')
+        message.files.forEach { destination.append("[File: ").append(it.name).append("]\n") }
+        if (message.text.isNotBlank()) destination.append(message.text).append('\n')
+        message.sources.filter { webLink(it) != null }.takeIf { it.isNotEmpty() }?.let { destination.append("\nSources: ").append(it.joinToString(", ")).append('\n') }
         if (message.incomplete) destination.append("\n_Incomplete response_\n")
         destination.append('\n')
     }

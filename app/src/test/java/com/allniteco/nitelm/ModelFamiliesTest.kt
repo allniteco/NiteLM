@@ -58,11 +58,16 @@ class ModelFamiliesTest {
 
     @Test fun untouchedSamplingSuitsTheModelAndChosenSamplingIsKept() {
         val untouched = Preferences()
-        assertEquals(untouched, untouched.tunedFor("qwen35"))
+        // The makers' values (1 and 2) make the small models reach for new, wrong words; only reasoning needs them.
+        // At .3 and 0 the facts were right as well, but one long answer in three went round in circles.
+        val qwen = untouched.tunedFor("qwen35")
+        assertEquals(.3f to 1f, qwen.temperature to qwen.presencePenalty)
+        assertEquals(untouched, untouched.tunedFor("qwen35", thinking = true))
         assertEquals(0f, untouched.tunedFor("llama").presencePenalty)
         assertTrue(untouched.tunedFor("llama").temperature < 1f)
         val chosen = untouched.copy(temperature = 1.3f)
         assertEquals(chosen, chosen.tunedFor("llama"))
+        assertEquals(chosen, chosen.tunedFor("qwen35"))
         // Answers from a file must repeat its words, so nothing may discourage that.
         val careful = untouched.tunedFor("qwen35", files = true)
         assertEquals(0f, careful.presencePenalty)

@@ -1,6 +1,9 @@
 package com.allniteco.nitelm.ui
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.net.Uri
+import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -15,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
@@ -35,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -43,9 +48,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.allniteco.nitelm.core.Conversation
 import com.allniteco.nitelm.core.Library
+import com.allniteco.nitelm.core.NiteViewModel
 import com.allniteco.nitelm.core.SavedPrompt
+import com.allniteco.nitelm.core.UiState
 import com.allniteco.nitelm.core.builtInPrompts
 import com.allniteco.nitelm.core.webAddress
+import com.allniteco.nitelm.core.webLink
 
 /** Android's file picker, for the kinds of file NiteLM can read. */
 @Composable
@@ -71,30 +79,67 @@ internal fun WebDialog(onClose: () -> Unit, onRead: (String) -> Unit) {
     }, confirmButton = { TextButton({ onRead(text) }, enabled = text.isNotBlank()) { Text("Read") } }, dismissButton = { TextButton(onClose) { Text("Cancel") } })
 }
 
-/** The files added to [chat], above the message field, each removable. */
+/** Shown once, before web search is first turned on. */
 @Composable
-internal fun ChatFiles(library: Library, chat: Conversation?) {
-    val data by library.state.collectAsStateWithLifecycle()
-    val files = data.documents.filter { chat != null && chat.id in it.chats }
-    if (files.isEmpty() && data.reading == null) return
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
-    ) {
-        files.forEach { file ->
-            Row(Modifier.clip(NiteChrome.capsule).background(selectedChrome()).padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(NiteIcons.Description, null, Modifier.size(18.dp))
-                Text(file.name, Modifier.widthIn(max = 180.dp).padding(start = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.labelLarge)
-                ActionIcon(NiteIcons.Close, "Remove ${file.name}", {
-                    library.change { d -> d.copy(documents = d.documents.filter { it.id != file.id }) }
-                })
+internal fun WebSearchDialog(onClose: () -> Unit, onAllow: () -> Unit) {
+    AlertDialog(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp, onDismissRequest = onClose,
+        icon = { Icon(NiteIcons.Language, null) }, title = { Text("Turn on web search?") }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("NiteLM looks your question up first, answers from what it finds, and links the pages. The answer is still written on this phone.")
+            Text("What is sent: your question, and the earlier question it continues if there is one. It goes to Keenable, a search company, which " +
+                "keeps it with your IP address. If Keenable is busy, Wikipedia is asked instead. A link in your message is opened directly.")
+            Text("What is never sent: answers, files and memories. Email addresses and long numbers are taken out. You can turn this off at any time.")
+        }
+    }, confirmButton = { TextButton(onAllow) { Text("Turn on") } }, dismissButton = { TextButton(onClose) { Text("Not now") } })
+}
+
+/** What an answer drew on: web pages to open, and the names of files. */
+@Composable
+internal fun Sources(sources: List<String>, notice: (String) -> Unit) {
+    val browser = LocalUriHandler.current
+    val colors = MaterialTheme.colorScheme
+    val pages = sources.mapNotNull(::webLink)
+    val files = sources.filter { webLink(it) == null }
+    if (pages.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        pages.forEach { (title, url) ->
+            Column(Modifier.widthIn(max = 200.dp).heightIn(min = 48.dp).clip(RoundedCornerShape(16.dp)).background(colors.surfaceContainer)
+                .clickable(onClickLabel = "Open page") {
+                    try { browser.openUri(url) } catch (_: IllegalArgumentException) { notice("No browser is available on this device.") }
+                }.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                Text(title, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(java.net.URI(url).host.removePrefix("www."), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        data.reading?.let {
-            Text("Reading $it…", Modifier.padding(horizontal = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
-                style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-        }
+    }
+    if (files.isNotEmpty()) Text("From " + files.joinToString(", "), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+}
+
+/** Moves chats, memories and files to a new phone, or keeps them safe: one file the person looks after. */
+@Composable
+internal fun BackupRows(state: UiState, vm: NiteViewModel) {
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { it?.let(vm::backup) }
+    val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::restore) }
+    fun pick(launch: () -> Unit) = try { launch() } catch (_: ActivityNotFoundException) { vm.notice("No file picker is available on this device.") }
+    val ready = state.ready && !state.storageError && !state.generating
+    RowItem("Back up", "Chats, memories and added files in one file you choose a place for. Not encrypted; models are not included.", NiteIcons.Download,
+        onClick = if (ready) ({ pick { save.launch("NiteLM backup ${java.time.LocalDate.now()}.zip") } }) else null)
+    RowItem("Restore a backup", "Adds what is missing here. Nothing on this phone is replaced.", NiteIcons.FileOpen,
+        onClick = if (ready) ({ pick { open.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) } }) else null)
+}
+
+/** Speech to text through the phone's own voice typing; what was said goes to [onText]. */
+@Composable
+internal fun rememberDictation(notice: (String) -> Unit, onText: (String) -> Unit): () -> Unit {
+    val result = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { answer ->
+        answer.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.takeIf { it.isNotBlank() }?.let(onText)
+    }
+    return {
+        try {
+            result.launch(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true).putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your message"))
+        } catch (_: ActivityNotFoundException) { notice("This phone has no voice typing. The microphone on your keyboard may work instead.") }
     }
 }
 
@@ -173,7 +218,7 @@ internal fun ProjectPanel(library: Library, project: String) {
             data.documents.filter { it.project == project }.forEach { file ->
                 HorizontalDivider()
                 RowItem(file.name, "Every chat in $project can use it", NiteIcons.Description, trailing = {
-                    ActionIcon(NiteIcons.DeleteOutline, "Remove ${file.name}", { library.change { d -> d.copy(documents = d.documents.filter { it.id != file.id }) } })
+                    ActionIcon(NiteIcons.DeleteOutline, "Remove ${file.name}", { library.remove(file.id) })
                 })
             }
             HorizontalDivider()

@@ -47,6 +47,11 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 
+/** The model a device test asks: `-e model <start of its file name>`, or the smallest installed. */
+internal fun installedModel(): File? = File(InstrumentationRegistry.getInstrumentation().targetContext.filesDir, "models").listFiles().orEmpty()
+    .filter { it.extension == "gguf" && it.name.startsWith(InstrumentationRegistry.getArguments().getString("model").orEmpty()) }
+    .minByOrNull { it.length() }
+
 /**
  * NiteLM Live's lifecycle on the phone: the real recorder, echo canceller, speech models, chat model and speaker. The
  * microphone really records, but each frame is replaced by a fixture (the voice's own recording of a question) or by
@@ -155,8 +160,6 @@ class LiveSessionDeviceTest {
         return made
     }
 
-    private fun chatModel() = File(target.filesDir, "models").listFiles().orEmpty().filter { it.extension == "gguf" }.minByOrNull { it.length() }
-
     /** Writes the answer to [text] and hands it to the voice piece by piece, as the Live screen does. */
     private fun answer(engine: NativeEngine, talk: Talk, text: String, history: List<Message> = emptyList(), onDelta: () -> Unit = {}): Pair<Thread, StringBuilder> {
         val written = StringBuilder()
@@ -180,7 +183,7 @@ class LiveSessionDeviceTest {
     /** D1. `-e cycles N` (default 120), spread evenly over ways to leave a session. */
     @Test fun lifecycleStress() {
         val cycles = args.getString("cycles")?.toInt() ?: 120
-        val model = chatModel()
+        val model = installedModel()
         assumeTrue("a chat model in files/models", model != null)
         val random = Random(1)
         val rows = JSONArray(); val samples = JSONArray(); val failures = CopyOnWriteArrayList<String>()
@@ -353,7 +356,7 @@ class LiveSessionDeviceTest {
      */
     @Test fun sustainedConversation() {
         val minutes = args.getString("minutes")?.toDouble() ?: 30.0
-        val model = chatModel()
+        val model = installedModel()
         assumeTrue("a chat model in files/models", model != null)
         val texts = listOf("What is the tallest mountain in the world?", "How long does it take to climb it?", "Who were the first people to reach the top?",
             "What is the weather usually like up there?", "Can you recommend an easier mountain for a beginner?", "What should I pack for a day of walking?")

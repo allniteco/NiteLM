@@ -24,7 +24,11 @@ data class UiState(val ready: Boolean = false, val conversations: List<Conversat
     /** The model last activated by the person; it is loaded again by itself whenever none is loaded. */
     val rememberedModel: String? = null, val thinking: Boolean = true,
     /** NiteLM's colour, by name (see `Tint`); null until one is chosen. */
-    val tint: String? = null) {
+    val tint: String? = null,
+    /** Questions are looked up on the web before they are answered. Off until the person turns it on. */
+    val web: Boolean = false,
+    /** The next new chat is a temporary one. */
+    val temporary: Boolean = false) {
     val active get() = conversations.firstOrNull { it.id == activeId }
     /** A message can be sent now: the remembered model is loaded first if it is not already. */
     val canSend get() = ready && !storageError && !generating &&
@@ -76,7 +80,7 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
     init {
         mutable.update { it.copy(rememberedModel = runtimePrefs.getString(LAST_MODEL, null),
             thinking = runtimePrefs.getBoolean(THINKING, true),
-            tint = runtimePrefs.getString(TINT, null)) }
+            tint = runtimePrefs.getString(TINT, null), web = runtimePrefs.getBoolean(WEB, false)) }
         app.registerComponentCallbacks(memoryListener)
         if (Build.VERSION.SDK_INT >= 29 && thermalListener != null)
             power.addThermalStatusListener(mainExecutor, thermalListener)
@@ -91,15 +95,18 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
                 try { store.read() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
             }
             library.load()
+            val chats = saved?.conversations.orEmpty().let { all -> if (saved?.keepsFiles != false) all else all.map { it.withEarlierFiles(library.state.value.documents) } }
             val installed = installedModels.await()
             mutable.update { state ->
                 val runtime = if (installed.isEmpty()) RuntimeState.NoModel else RuntimeState.Available
-                if (saved != null) state.copy(ready = true, conversations = saved.conversations,
+                if (saved != null) state.copy(ready = true, conversations = chats,
                     preferences = saved.preferences, activeId = saved.activeId?.takeIf { id -> saved.conversations.any { it.id == id } },
                     models = installed, runtime = runtime)
                 else state.copy(ready = true, storageError = true, models = installed, runtime = runtime,
                     notice = "Saved data could not be read. Writes are disabled to protect it.")
             }
+            // The file of a temporary chat that was open when the app was closed.
+            if (saved != null) library.forget { id -> saved.conversations.none { it.id == id } }
             ensureModel()
         }
         viewModelScope.launch {
@@ -152,11 +159,25 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
     }
     private fun save() {
         val s = mutable.value
-        if (s.ready && !s.storageError) writes.trySend(Snapshot(s.conversations, s.preferences, s.activeId))
+        if (s.ready && !s.storageError) writes.trySend(Snapshot(s.conversations, s.preferences, s.activeId).toKeep())
     }
     fun preferences(transform: (Preferences)->Preferences) { mutable.update { it.copy(preferences = transform(it.preferences)) }; save() }
     fun notice(text: String?) { mutable.update { it.copy(notice=text) } }
-    fun open(id: String?) { if(mutable.value.generating && mutable.value.activeId!=id) { notice("Stop the current generation before changing conversations."); return }; mutable.update { if(it.activeId==id) it else it.copy(activeId=id) }; save() }
+    fun open(id: String?) {
+        val s = mutable.value
+        if (s.generating && s.activeId != id) { notice("Stop the current generation before changing conversations."); return }
+        if (s.activeId != id) reader.stop()
+        // Leaving a temporary chat is the end of it, and of the files added to it.
+        val ended = s.conversations.filter { it.temporary && it.id != id }.mapTo(mutableSetOf()) { it.id }
+        mutable.update { it.copy(activeId = id, temporary = false, conversations = if (ended.isEmpty()) it.conversations else it.conversations.filterNot { c -> c.id in ended }) }
+        save()
+        if (ended.isNotEmpty()) library.forget { it in ended }
+    }
+
+    /** Makes the empty chat on screen, and so what is written in it, temporary or not. */
+    fun setTemporary(on: Boolean) = mutable.update { s ->
+        s.copy(temporary = on, conversations = s.conversations.map { if (it.id == s.activeId && it.messages.isEmpty()) it.copy(temporary = on) else it })
+    }
     fun modify(id: String, transform: (Conversation)->Conversation) { mutable.update { s -> s.copy(conversations=s.conversations.map { if(it.id==id) transform(it) else it }) }; save() }
     fun delete(id: String) { if(mutable.value.generating && mutable.value.activeId==id) return; mutable.update { it.copy(conversations=it.conversations.filterNot { c->c.id==id }, activeId=it.activeId.takeUnless { a->a==id }) }; save(); library.forget { it == id } }
     fun branch(id: String, throughMessage: String? = null) {
@@ -235,7 +256,7 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
     private fun openChat(): String? {
         val s = mutable.value
         if (!s.ready) return null
-        val chat = s.active ?: Conversation().also { new ->
+        val chat = s.active ?: Conversation(temporary = s.temporary).also { new ->
             mutable.update { it.copy(conversations = it.conversations + new, activeId = new.id) }
             save()
         }
@@ -279,6 +300,52 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
     fun setThinking(on: Boolean) {
         runtimePrefs.edit().putBoolean(THINKING, on).apply()
         mutable.update { it.copy(thinking = on) }
+    }
+
+    /** Reads answers aloud with the phone's own voices. */
+    internal val reader = ReadAloud(app, viewModelScope, ::notice)
+
+    fun backup(uri: Uri) = moveData("The backup could not be written. Choose another place and try again.") {
+        val s = mutable.value
+        writeBackup(getApplication(), uri, Snapshot(s.conversations, s.preferences).toKeep(), library)
+        "Backup saved. It is not encrypted, so keep it somewhere private."
+    }
+
+    fun restore(uri: Uri) = moveData("This file is not a NiteLM backup, or it is damaged. Nothing was changed.") {
+        val saved = readBackup(getApplication(), uri, library)
+        var added = 0
+        mutable.update { s ->
+            val (all, count) = s.conversations.withRestored(saved.conversations)
+            added = count
+            s.copy(conversations = all, preferences = s.preferences.copy(
+                localName = s.preferences.localName.ifBlank { saved.preferences.localName },
+                customInstructions = s.preferences.customInstructions.ifBlank { saved.preferences.customInstructions }))
+        }
+        save()
+        "Restored. " + when (added) { 0 -> "Every chat in the backup was already here."; 1 -> "1 chat was added."; else -> "$added chats were added." }
+    }
+
+    private fun moveData(failure: String, work: suspend () -> String) {
+        if (!mutable.value.ready || mutable.value.storageError) return notice("Saved data is unavailable right now.")
+        viewModelScope.launch {
+            notice(try { withContext(Dispatchers.IO) { work() } } catch (e: CancellationException) { throw e } catch (_: Exception) { failure })
+        }
+    }
+
+    /** Whether the person has read what a web search sends, and to whom. */
+    val webExplained get() = runtimePrefs.contains(WEB)
+
+    /** Turns web search over; false when the person has not yet read what it sends. Asks the state itself: a screen's copy may be old. */
+    fun toggleWeb(): Boolean {
+        val on = state.value.web
+        if (!on && !webExplained) return false
+        setWeb(!on)
+        return true
+    }
+
+    fun setWeb(on: Boolean) {
+        runtimePrefs.edit().putBoolean(WEB, on).apply()
+        mutable.update { it.copy(web = on) }
     }
 
     /** NiteLM's colour, by name; kept with the runtime settings, outside the saved preferences. */
@@ -418,10 +485,10 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         fun put(c: Conversation) = mutable.update { it.copy(conversations = it.conversations.map { old -> if (old.id == c.id) c else old }) }
         val queued = pendingGeneration
         if (queued != null) {
-            if (queued.first.id != before.id || !allowsGeneration(merged, merged.messages.last().text, s.preferences)) return false
+            if (queued.first.id != before.id || !allowsGeneration(merged, merged.messages.last().asked, s.preferences)) return false
             // The fragment is still waiting for the model to load: it waits as the whole turn instead.
             put(merged)
-            pendingGeneration = merged to merged.messages.last().text
+            pendingGeneration = merged to merged.messages.last().asked
             save()
             return true
         }
@@ -431,17 +498,29 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         return false
     }
 
-    fun send(raw: String, voice: String? = null): Boolean {
-        val prompt = raw.trim()
+    /** Sends [raw] with the files that wait in the chat; with [edits], in place of that earlier message of the person's. */
+    fun send(raw: String, voice: String? = null, edits: String? = null): Boolean {
+        val text = raw.trim()
         val s = mutable.value
-        if (prompt.isEmpty() || !s.canSend || pendingGeneration != null) return false
-        if (prompt.length > 64_000) {
+        // Spoken turns leave the files waiting: speech never stops to read them.
+        val files = when {
+            voice != null -> emptyList()
+            edits != null -> s.active?.messages?.firstOrNull { it.id == edits }?.files.orEmpty()
+            else -> library.state.value.waitingFor(s.active).map { SentFile(it.id, it.name) }
+        }
+        if ((text.isEmpty() && files.isEmpty()) || !s.canSend || pendingGeneration != null) return false
+        if (text.length > 64_000) {
             notice("Shorten the message before sending")
             return false
         }
-        val c = (s.active ?: Conversation()).appendUser(prompt)
+        val before = s.active ?: Conversation(temporary = s.temporary)
+        val c = (if (edits == null) before else before.beforeEdit(edits) ?: return false).appendUser(text, files)
+        val prompt = c.messages.last().asked
         if (!allowsGeneration(c, prompt, s.preferences)) return false
-        memoryIn(prompt)?.let { library.remember(it); notice("Added to memory") }
+        if (c.id != before.id) library.share(before.id, c.id)
+        memoryIn(prompt)?.let {
+            if (c.temporary) notice("Temporary chats add nothing to memory") else { library.remember(it); notice("Added to memory") }
+        }
         mutable.update { it.copy(conversations = it.conversations.filterNot { old -> old.id == c.id } + c, activeId = c.id) }
         save()
         if (s.model == null) {
@@ -468,7 +547,7 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         val last = c.messages.indexOfLast { it.user }
         if (last < 0) return
         val request = c.copy(messages = c.messages.take(last + 1))
-        runGeneration(request, request.messages.last().text, replace = true)
+        runGeneration(request, request.messages.last().asked, replace = true)
     }
 
     fun continueResponse() {
@@ -477,7 +556,7 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         if (s.generating || s.modelBusy || s.model == null || s.storageError) return
         val last = conversation.messages.lastOrNull() ?: return
         if (last.user || last.demo || !last.incomplete) return
-        val prompt = conversation.messages.lastOrNull { it.user }?.text ?: return
+        val prompt = conversation.messages.lastOrNull { it.user }?.asked ?: return
         runGeneration(conversation, prompt, continuing = true)
     }
 
@@ -493,13 +572,20 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
     private fun runGeneration(c: Conversation, prompt: String, replace: Boolean = false, continuing: Boolean = false,
         round: Int = 0, think: Boolean = !continuing && thinks(spoken = false),
         messageId: String? = null, voice: String? = null) {
+        // Spoken answers never wait for the web, and an answer being carried on keeps what was found for it.
+        val toLookUp = if (voice != null || continuing || round > 0 || !mutable.value.web) null
+            else linkIn(prompt) ?: webQuestion(prompt, c.messages.dropLast(1).filter { it.user && it.text.isNotBlank() }.map { it.text },
+                withFiles = library.state.value.documents.any { c.id in it.chats })
+        val always = mutable.value.model?.reasoning == Reasoning.Always
+        // Small models talk themselves out of what they just read: with a 0.8B model 7 of 12 answers from the web were
+        // right after reasoning and 12 of 12 without it.
+        val think = think && (toLookUp == null || always)
         val p = mutable.value.preferences.let { base ->
             if (voice == null) base
             else base.copy(outputTokens = minOf(base.outputTokens, LIVE_OUTPUT_TOKENS))
         }.tunedFor(mutable.value.model?.architecture ?: "qwen35",
-            // Reasoning needs the makers' own values, or it can go round in circles.
-            files = voice == null && !think && library.state.value.documentsFor(c).isNotEmpty())
-        val always = mutable.value.model?.reasoning == Reasoning.Always
+            files = voice == null && !think && (toLookUp != null || foundFor(messageId ?: c.messages.last().id) != null ||
+                library.state.value.documentsFor(c).isNotEmpty()), thinking = think)
         if ((replace || continuing) && !allowsGeneration(c, prompt, p)) {
             if (round > 0) {
                 mutable.update { it.copy(generating = false, runtime = RuntimeState.Completed, streamingId = null) }
@@ -545,12 +631,15 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             try {
+                if (toLookUp != null) lastFound = message.id to lookUp(toLookUp, prompt, trace)
+                val web = foundFor(message.id)
+                var webPages = emptyList<Pair<WebPage, String>>()
                 var lastReveal = 0L
                 engine.generate(GenerationRequest(prompt, p.mode, c.messages, p, continuing, think, model, style = voice,
                     alwaysThinks = always, preface = { room ->
                         // Spoken answers skip files: reading passages first would hold up the reply.
-                        library.ground(c, prompt, room, files = voice == null).also { sources = it.sources }.preface()
-                    }))
+                        library.ground(c, prompt, room, files = voice == null, web = web, quick = p.mode == Mode.Lite).also { sources = it.sources; webPages = it.web; trace.file = it.passages.isNotEmpty() }.preface()
+                    }, files = voice == null && library.state.value.documentsFor(c).isNotEmpty()))
                     .transform<GenerationEvent, Any> { event ->
                         if (event !is GenerationEvent.Delta) { emit(event); return@transform }
                         val answer = split.feed(event.text)
@@ -611,6 +700,11 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
                 if (completed && !cancelRequested) {
                     val approved = withContext(Dispatchers.Default) { review.finish() }
                     if (!cancelRequested) response.append(asNiteLM(approved, model))
+                    // Pages that say nothing of what the answer says are not its sources.
+                    if (webPages.isNotEmpty()) {
+                        val unused = webPages.map { it.first.source } - drawnOn(response.toString(), webPages).map { it.source }.toSet()
+                        sources = sources - unused.toSet()
+                    }
                 }
                 if (always && think && !split.closed && hitLimit)
                     notice("The model ran out of room while thinking. Raise the context and output limits in Inference configuration.")
@@ -666,6 +760,32 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** What the web said for the latest answer that looked something up, by that answer's id: its later rounds use it too. */
+    private var lastFound: Pair<String, WebAnswer?>? = null
+    private fun foundFor(messageId: String) = lastFound?.takeIf { it.first == messageId }?.second
+
+    /** Searches for [question], or opens it when it is a link. Null, with a word on why, when the web gave nothing. */
+    private suspend fun lookUp(question: String, prompt: String, trace: Trace): WebAnswer? {
+        trace.stage(Stage.Searching)
+        val isLink = linkIn(question) == question
+        // On its own, so that Stop and the time limit never wait for a slow connection to give up.
+        val work = viewModelScope.async(Dispatchers.IO) {
+            try { if (isLink) openLink(question, prompt) else searchWeb(question) }
+            catch (e: CancellationException) { throw e } catch (e: Exception) { e }
+        }
+        val limit = SystemClock.elapsedRealtime() + LOOK_UP_MS
+        while (!work.isCompleted && !cancelRequested && SystemClock.elapsedRealtime() < limit) delay(30)
+        val result = if (work.isCompleted) work.await() else null.also { work.cancel() }
+        if (result is WebAnswer) { trace.pages = result.pages.size; return result }
+        trace.pages = 0
+        if (!cancelRequested) notice(when (result) {
+            is java.net.UnknownHostException, is java.net.ConnectException -> "No internet connection. This answer comes from the model alone."
+            null, is java.net.SocketTimeoutException -> "The web took too long. This answer comes from the model alone."
+            else -> (if (isLink) "That page could not be read." else "The web search found nothing.") + " This answer comes from the model alone."
+        })
+        return null
+    }
+
     /** NiteLM Live ended: its answer stops, and a turn still waiting for the model to load is no longer answered. */
     fun stopLive() {
         if (pendingVoice != null) { pendingGeneration = null; pendingVoice = null }
@@ -683,6 +803,7 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         getApplication<Application>().unregisterComponentCallbacks(memoryListener)
         if (Build.VERSION.SDK_INT >= 29 && thermalListener != null) power.removeThermalStatusListener(thermalListener)
         engine.cancel()
+        reader.close()
         CoroutineScope(Dispatchers.IO).launch { engine.shutdown() }
     }
 }
@@ -690,9 +811,11 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
 private const val MAX_AUTO_ROUNDS = 12
 /** A spoken answer is a few sentences; a longer one is cut here rather than carried on by itself. */
 private const val LIVE_OUTPUT_TOKENS = 160
+private const val LOOK_UP_MS = 15_000L
 private const val LAST_MODEL = "lastModel"
 private const val THINKING = "thinking"
 private const val TINT = "tint"
+private const val WEB = "webSearch"
 private const val FOUND = "foundModels"
 
 /** Reviewed text that may be shown while the answer is still being written. */

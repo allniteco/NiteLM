@@ -51,11 +51,22 @@ class NavigationTest {
 
     @Test fun newConversationReturnsFromHistory() {
         openNavigation()
-        compose.onNodeWithText("All conversations").performClick()
+        compose.onNodeWithText("Projects").performClick()
         compose.onNodeWithText("Search conversations").assertIsDisplayed()
         compose.onNodeWithContentDescription("Back").performClick()
-        compose.onNodeWithContentDescription("New conversation").performClick()
+        openHome()
         compose.onNodeWithTag("home-prompt").assertExists()
+    }
+
+    @Test fun drawerKeepsChatsFirstAndOpensAllOfThem() {
+        val chats = conversations()
+        openNavigation()
+        listOf("All conversations", "Intelligence", "Customize appearance").forEach { compose.onNodeWithText(it).assertDoesNotExist() }
+        compose.onNodeWithText("Model Store").assertIsDisplayed()
+        org.junit.Assume.assumeTrue("Only a phone with chats lists them", chats.isNotEmpty())
+        compose.onNodeWithContentDescription("See all conversations").performClick()
+        waitForText("Search conversations")
+        compose.onNodeWithText("All projects").assertIsDisplayed()
     }
 
     @Test fun opensChatTools() {
@@ -71,11 +82,13 @@ class NavigationTest {
         waitForText("Find a conversation")
         compose.onNodeWithText("Find a conversation").performTextInput("unmatched-test-query")
         compose.onNodeWithText("No conversations found").assertIsDisplayed()
-        compose.onNodeWithText("Bookmarked").performClick().assertIsSelected()
+        // The filter is there only when there is something to filter.
+        if (conversations().any { it.bookmarked }) compose.onNodeWithText("Bookmarked").performClick().assertIsSelected()
+        else compose.onNodeWithText("Bookmarked").assertDoesNotExist()
     }
 
     @Test fun drawerSettlesAfterReversalAndRespondsToFastSwipes() {
-        waitForTag("home-prompt")
+        openHome()
         val root = compose.onRoot()
         root.performTouchInput {
             val y = height * .38f
@@ -87,23 +100,23 @@ class NavigationTest {
             advanceEventTime(100)
             up()
         }
-        compose.onNodeWithText("All conversations").assertDoesNotExist()
+        compose.onNodeWithText("Projects").assertDoesNotExist()
 
         root.performTouchInput {
             val y = height * .38f
             swipe(Offset(width * .14f, y), Offset(width * .76f, y), durationMillis = 180)
         }
-        compose.onNodeWithText("All conversations").assertIsDisplayed()
+        compose.onNodeWithText("Projects").assertIsDisplayed()
         root.performTouchInput {
             val y = height * .38f
             swipe(Offset(width * .72f, y), Offset(width * .13f, y), durationMillis = 180)
         }
-        compose.onNodeWithText("All conversations").assertDoesNotExist()
+        compose.onNodeWithText("Projects").assertDoesNotExist()
     }
 
     @Test fun draftSurvivesBackgroundAndActivityRecreation() {
         val draft = "Lifecycle regression fixture"
-        compose.onNodeWithText("Ask NiteLM").performTextInput(draft)
+        compose.onNode(hasSetTextAction()).performTextInput(draft)
         val input = compose.onNode(hasSetTextAction() and hasText(draft))
         input.assertExists()
         val scenario = compose.activityRule.scenario
@@ -160,7 +173,7 @@ class NavigationTest {
     }
 
     @Test fun floatingDestinationsRetainTheDraftAndHomeBackStack() {
-        waitForTag("home-prompt")
+        openHome()
         compose.onNodeWithContentDescription("Chat tools").performClick()
         waitForText("Plan something")
         compose.onNodeWithText("Plan something").performClick()
@@ -179,6 +192,78 @@ class NavigationTest {
         compose.onNodeWithContentDescription("Back").performClick()
         tab("Home").assertIsSelected()
         compose.onNode(hasSetTextAction() and hasText(draft)).assertIsDisplayed()
+    }
+
+    private fun vm() = androidx.lifecycle.ViewModelProvider(compose.activity)[com.allniteco.nitelm.core.NiteViewModel::class.java]
+
+    /** It kept an old copy of the state: once off, no press turned it on again. */
+    @Test fun webSearchTurnsOverWithEveryPress() {
+        openHome()
+        val before = vm().state.value.web
+        compose.runOnUiThread { vm().setWeb(true) }
+        compose.onNode(hasSetTextAction()).performClick()
+        compose.waitUntil(15_000) { compose.onAllNodesWithContentDescription("Web search").fetchSemanticsNodes().isNotEmpty() }
+        var expected = true
+        repeat(7) {
+            compose.onNodeWithContentDescription("Web search").performClick()
+            expected = !expected
+            check(vm().state.value.web == expected) { "press ${it + 1}" }
+        }
+        compose.runOnUiThread { vm().setWeb(before) }
+    }
+
+    @Test fun chatToolsStayOpenAndStillWhenSwiped() {
+        openHome()
+        compose.onNodeWithContentDescription("Chat tools").performClick()
+        waitForText("Add a file")
+        val list = compose.onNode(hasScrollAction() and hasAnyDescendant(hasText("Add a file")))
+        repeat(4) { list.performTouchInput { swipeUp(durationMillis = 80) }; list.performTouchInput { swipeDown(durationMillis = 80) } }
+        compose.waitForIdle()
+        val top = list.fetchSemanticsNode().boundsInWindow.top
+        repeat(6) { list.performTouchInput { swipeUp(durationMillis = 60) } }
+        compose.waitForIdle()
+        check(list.fetchSemanticsNode().boundsInWindow.top == top) { "the sheet moved" }
+    }
+
+    @Test fun theGhostOpensAndLeavesATemporaryChat() {
+        openHome()
+        compose.onNodeWithContentDescription("Temporary chat").performClick()
+        compose.onNodeWithText("stay out of your history", substring = true).assertIsDisplayed()
+        compose.onNodeWithTag("home-greeting").assertDoesNotExist()
+        check(vm().state.value.temporary)
+        compose.onNodeWithContentDescription("Leave temporary chat").performClick()
+        compose.onNodeWithTag("home-greeting").assertIsDisplayed()
+        compose.onNodeWithText("stay out of your history", substring = true).assertDoesNotExist()
+        check(!vm().state.value.temporary)
+    }
+
+    @Test fun searchOpensFromTheHeaderAndCloses() {
+        openHome()
+        compose.onNodeWithContentDescription("Search chats").performClick()
+        compose.onNodeWithText("Recents").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).performTextInput("zqxj no such chat")
+        compose.onNodeWithText("No chats found").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Close search").performClick()
+        compose.onNodeWithTag("home-greeting").assertIsDisplayed()
+        compose.onNodeWithText("Results").assertDoesNotExist()
+    }
+
+    private fun conversations(): List<com.allniteco.nitelm.core.Conversation> {
+        val state = androidx.lifecycle.ViewModelProvider(compose.activity)[com.allniteco.nitelm.core.NiteViewModel::class.java].state
+        compose.waitUntil(10_000) { state.value.ready }
+        return state.value.conversations
+    }
+
+    /** NiteLM opens with the last chat, so a test that needs the home screen has to go there. */
+    private fun openHome() {
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithContentDescription("New conversation").fetchSemanticsNodes().isNotEmpty() ||
+                compose.onAllNodesWithContentDescription("Temporary chat").fetchSemanticsNodes().isNotEmpty()
+        }
+        // The home screen offers a temporary chat in that place instead: a new one is already open.
+        compose.onAllNodesWithContentDescription("New conversation").fetchSemanticsNodes().firstOrNull()
+            ?.let { compose.onNodeWithContentDescription("New conversation").performClick() }
+        waitForTag("home-prompt")
     }
 
     private fun openNavigation() {

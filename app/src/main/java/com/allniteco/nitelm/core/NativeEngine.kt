@@ -147,7 +147,7 @@ class NativeEngine(context: Context) : IntelligenceEngine {
         operations.withLock {
             val id = synchronized(ownership) { handle }
             if (id == 0L) throw IOException("Activate a model before sending a message")
-            val p = request.mode.limits(request.configuration)
+            val p = request.mode.limits(request.configuration, request.files)
             require(p.context in 512..8192 && p.outputTokens in 32 until p.context &&
                 p.temperature in 0f..2f && p.topP in 0.1f..1f && p.presencePenalty in 0f..2f && p.threads in 1..8 && p.topK in 1..100) {
                 "Choose inference settings with a smaller output limit than the context length"
@@ -175,19 +175,21 @@ class NativeEngine(context: Context) : IntelligenceEngine {
             val messages = relevant
                 .mapIndexed { index, message ->
                     val role = if (message.user) "u" else "a"
-                    val content = if (message.user && index == inputUser && (p.customInstructions.isNotBlank() || p.localName.isNotBlank() || preface != null)) {
+                    val facts = if (index == inputUser) identityFacts(message.asked, request.model) else null
+                    val content = if (message.user && index == inputUser && (p.customInstructions.isNotBlank() || p.localName.isNotBlank() || preface != null || facts != null)) {
                         buildString {
                         if (p.localName.isNotBlank()) append("Preferred name: ").appendLine(p.localName)
                         if (p.customInstructions.isNotBlank()) append("Response preferences: ").appendLine(p.customInstructions)
                         if (preface != null) appendLine(preface)
-                        append("\nCurrent request:\n").append(message.text)
+                        if (facts != null) appendLine(facts)
+                        append("\nCurrent request:\n").append(message.asked)
                     }
                     } else if (request.continuing && index == relevant.lastIndex && !message.user) {
                         // A long reply is continued from its tail, so it never outgrows the context window.
                         message.text.takeLast(budget.context * 3 / 2).let { if (it.firstOrNull()?.isLowSurrogate() == true) it.drop(1) else it }
-                    } else message.text
+                    } else message.asked
                     (role + content).encodeToByteArray()
-                }.let { listOf("s${identityPrompt(request.model)}${request.style?.let { "\n\n$it" }.orEmpty()}".encodeToByteArray()) + it }
+                }.let { listOf("s$IDENTITY${request.style?.let { "\n\n$it" }.orEmpty()}".encodeToByteArray()) + it }
                 .toTypedArray()
             var keepContext = false
             try {

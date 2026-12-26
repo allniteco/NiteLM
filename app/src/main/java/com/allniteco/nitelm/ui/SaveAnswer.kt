@@ -164,7 +164,7 @@ internal fun UseAnswerSheet(text: String, notice: (String) -> Unit, onClose: () 
     val plain = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { write(it) { plainAnswer(text).toByteArray() } }
     val title = remember(text) { answerTitle(text) }
     fun open(intent: Intent, missing: String) { onClose(); context.launch(intent, missing, notice) }
-    ModalBottomSheet(onClose, containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp, shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)) {
+    NiteSheet(onClose) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Heading("Use this answer")
             Panel(tiles = true) {

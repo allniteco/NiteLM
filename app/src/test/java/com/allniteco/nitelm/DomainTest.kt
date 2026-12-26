@@ -19,6 +19,7 @@ class DomainTest {
         // The fragment was never stored (its send failed): an earlier turn is never replaced.
         assertNull(earlier.continueTurn("He hoped there would be stew for dinner"))
         assertNull(Conversation().continueTurn("anything"))
+        assertNull("a file sent by itself is not a paused sentence", Conversation().appendUser("", listOf(SentFile("1", "CV.pdf"))).continueTurn("anything"))
         // A noise that stopped the answer re-asks the same turn: replaced by itself, still one message.
         assertEquals(3, partial.continueTurn("He hoped there would be stew")!!.messages.size)
     }

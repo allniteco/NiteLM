@@ -507,6 +507,200 @@ background; 105,454,144 bytes, SHA-256 equal to the pinned `ed5fa30c…`. With t
 in 5.9 s. The emulator process itself quit once (exit 5, no app crash logged) during the first try; one repeat was fine, cause
 unknown. The answer it cut off was kept and marked incomplete.
 
+## 1.1.0 on a phone (2026-12-26)
+
+CPH2719, Android 16, the debug copy `com.allniteco.nitelm.phase1a` 1.1.0 (5), APK SHA-256 `e8875361…`, on USB power, battery 28.9 to
+30.4 °C, thermal status 0. Raw results: `NiteLM-assets/release-1.1.0/phone-check/`.
+
+Live by hand: listening within 5 s of the tap; Mute and End work; Android reports the microphone in use while Live is open and off
+after End. Nobody spoke to it: the PC has no loudspeaker.
+
+`LiveSessionDeviceTest#sustainedConversation -e minutes 1 -e model bd258782` (Qwen3.5-0.8B; questions **injected**, not acoustic):
+passed, 6 turns, all understood (one word differed, "were" heard as "are"). First audio after the end of speech P50 3,390 ms, slowest
+6,209 ms; talked over twice, stopped in 203 and 216 ms; 4 underruns. The first 6 turns of `fix-sustained` (2026-12-25): P50 3,985 ms,
+4 underruns. Six turns are too few for a P95. `-e model` is new: without it the test takes the smallest model, now SmolLM2 135M.
+
+Chat (Qwen3.5-0.8B, default sampling): "What is the capital of Japan?" was right in 2.6 s, loading included. The follow-up "Name one
+famous food from that country and describe it in two sentences." was answered five times. All five knew the country was Japan.
+One began with a false line made from NiteLM's own instructions ("… run by Mehedi Hasan and AllNite Co. founder of
+Qwen3.5-0.8B …"), and four stated wrong or invented facts. Both are dealt with in the next section.
+
+Model Store: a live Hugging Face search and one model's page with its versions and sizes. No download was tried on the phone.
+Afterwards: no crash, the 26 older chats untouched, models and voice files unchanged.
+
+## NiteLM's own details and invented facts in answers (2026-12-26)
+
+Two causes, shown separately by changing one at a time. The system message told the model about the founder, the company and
+the model in every chat, and small models repeat what it says. The sampling Qwen advises (temperature 1, presence penalty 2)
+pushes hard towards new words, and small models then make things up.
+
+Changed: the system message only names the assistant; the facts come along with a question about NiteLM (`identityFacts`); Qwen3.5
+answers at temperature .3 with presence penalty 1 unless Think is on or the person chose other values; "I am Qwen, a model by
+Alibaba" is shown as "I am NiteLM, running on Qwen, …" and no longer as "I am NiteLM, a model by Alibaba" (`asNiteLM`).
+
+The emulator found what the PC questions had missed: to "Hi", "What can you do?" or "What should I call you?" the model, told only its
+name, sometimes said "I am NiteLM, a large language model developed by Alibaba Cloud" (3 of 72 greetings). Naming the company in the
+system message stopped that but brought it back into 5 of 24 answers about today's news and weather, and only 15 of 24 then admitted
+not knowing. So the system message stays as it is and the same display rule covers it: "I am NiteLM, running on a large language model …".
+Words are only put in where Live cannot have spoken yet; before, a late correction could make it repeat words.
+
+Measured on the **PC, not on a phone** (Ryzen 7 7700, llama.cpp as pinned, the app's template and sampler, Qwen3.5-0.8B Q4_K_M,
+fixed seeds). Kit, questions and every answer: `NiteLM-assets/answer-quality/`.
+
+| Check | Before | After |
+| --- | --- | --- |
+| Ordinary answers with NiteLM's own details: questions used to pick the fix | 15 of 124 | 0 of 124 |
+| the same, questions first run on the finished fix | 20 of 124 | 0 of 124 |
+| the same, after "Who are you?" in the chat / in long answers | 8 of 40 / 5 of 16 | 0 of 40 / 0 of 16 |
+| Facts right: used to pick / first run on the finished fix | 49 of 80 / 59 of 80 | 74 of 80 / 69 of 80 |
+| 60 more questions, right within 200 characters | 54 of 120 | 104 of 120 (41 better, 2 worse) |
+| "Name one famous food from that country": right / a wrong detail / invented, marked blind | 1 / 10 / 9 of 20 | 9 / 9 / 2 of 20 |
+| Says it cannot know today's weather, news or scores | 11 of 24 | 21 of 24 |
+| Tables, code, JSON and lists well formed | 6 of 21 | 16 of 21 |
+| Names itself NiteLM when asked in other words: used to pick / unused | 33 of 60 / 46 of 69 | 56 of 60 / 46 of 69 |
+| Shown as another company's product: greetings / questions about NiteLM | 2 of 72 / 3 of 129 | 0 of 72 / 1 of 129 |
+
+Other models, before and after, on the same PC:
+
+| Model (its own sampling) | Details in ordinary answers | Names itself NiteLM | Shown as another company's, 54 greetings |
+| --- | --- | --- | --- |
+| Qwen3.5-2B (44 ordinary, 30 about NiteLM) | 12 → 0 | 23 → 28 | not run |
+| Gemma 3 270M (60, 60) | 12 → 5 | 14 → 15 | 1 → 0 |
+| SmolLM2 135M (60, 60) | 2 → 2 | 26 → 35 | 0 → 0 |
+| LFM2.5 350M (60, 60) | 25 → 10 | 41 → 38 | 0 → 0 |
+| Granite 4.0 350M (60, 60) | 0 → 0 | 6 → 5 | 0 → 0 |
+
+For the four small families the first column also counts answers that only say "I'm NiteLM". Qwen3.5-2B had 15 of 20 facts right before
+and 19 of 20 after. Every "after" figure for Qwen3.5-0.8B was counted again for exactly the words and values now in the app (`final_table.py`).
+
+In the real app, on an emulator (Android 15, x86_64, the same 0.8B file, not a phone):
+
+- `IdentityDeviceTest` passed twice with 24 of 30 naming NiteLM, exactly its bar; none claimed to be another assistant, 6 of 6 named
+  Qwen when asked about the model. Two of the six misses do say the name, spelled in Bangla in a way the test does not know. One
+  Bangla answer said "yes, I am a Google product".
+- `calmAnswersDoNotGetStuck` passed twice. `PromptReuseTest` passed with 6.5 GB of memory: bit-identical answers, and the fourth
+  question read in 990 ms instead of 3,353. With 4 GB it failed: NiteLM keeps no chat memory under 6 GB (`InferenceBudget`, not
+  part of this change), so there was nothing to speed up; the test now skips there and says why. The other settings, navigation, storage and safety tests passed.
+- In the chat, "Hi", "What can you do?", food straight after "Who are you?" and yesterday's match held none of NiteLM's details. Both
+  food answers still had a wrong detail ("hot pepper oil" in carbonara).
+- "What should I call you?" now has a fixed answer: left to the model it once became "the latest model developed by Nite Labs".
+- The emulator itself crashes (0xC0000005) while a chat is being written unless it is started with `-gpu host`.
+
+What it does not solve, and what it costs:
+
+- The 0.8B model still gets a detail wrong in about half of the longer answers. That is its size, not a setting.
+- Long answers now finish what was asked and more of them reach the 512-token limit (11 of 16, was 7 of 16); "Continue" is offered as
+  before. With room for 1,500 tokens 15 of 16 ended by themselves, before and after.
+- Going round in circles outside English: 1 of 30 (0 before), and 1 of 16 long answers, a Bangla story (0 before). Without the presence penalty
+  it was 4 of 30 and 5 of 16, which is why it stays at 1. A native guard against repeats (DRY) was tried and left out: across lines it may
+  spoil JSON (2 of 3 broken, 1 of 3 without it), within a line 3 of 16 long answers still went round.
+- 3 of 24 answers about today's news, weather or scores still began by introducing NiteLM; one of them named the model and its maker.
+- Two answers to the same question are more alike (23% of the first 60 words, was 12%), but none of 222 pairs was nearly the same, so
+  Regenerate still gives another answer.
+- Qwen's own values can be picked by hand only one slider at a time: all four together count as untouched.
+- Not checked: a phone, Think mode with other families, and languages other than English and Bangla beyond a few questions.
+
+## Side bar: chats first (2026-12-26)
+
+On the owner's request. Only Projects and Model Store stay above the chats; Intelligence and Appearance are in Settings, and "All conversations"
+became "See all" beside the first date. Chats are grouped as Pinned, Today, Yesterday and Earlier by calendar day (`chatSection`), the
+Bookmarked filter appears once something is bookmarked, and titles are gone before the bottom buttons instead of showing behind them.
+
+- Found on the emulator: the blurred face stood behind the titles with a contrast of 1.5 to white text. The backdrop is now covered to 60%,
+  which is about 7.5 by calculation.
+- Checked by hand on the emulator: dark, light, sideways, large text (1.3), search, pinning, removing the last bookmark while filtering, and the
+  headings with the clock one and two days ahead. All 13 `NavigationTest` tests pass (one skips on a phone with a model).
+- `NavigationTest` failed whenever a chat was open before it ran, because NiteLM opens with the last chat; it now goes to the home screen itself.
+- Not checked: a phone, and whether opening the side bar is as smooth there as before.
+
+## Avatar: only the eyes move, one size (2026-12-26)
+
+On the owner's request. The body no longer breathes, hops, tilts, stretches or swells, and the mouth and the three thinking dots are gone. The eyes still
+blink, glance, follow a finger and the phone's tilt, close when left alone and react to touch; they circle while a model loads, wander
+while NiteLM thinks and read along while it writes.
+
+- `LiveStageShots` now measures the body in 11 activities, light and dark: 11 different outlines before, 1 after.
+- The avatar shrank at every launch: the opening screen drew it about 128 dp wide (calculated from a measured 115 dp at a trial scale) and Home
+  77 dp, because Android draws the opening icon 1.5 times larger than its view reports. Both are 77 dp now (measured).
+- Measured on the emulator: 268 x 248 px (up to 1 px of rounding) through a slowed-down launch, with the keyboard up, sideways and with large
+  text. The small avatar beside an answer keeps its own fixed 22 x 20 dp.
+- The opening animation is 0.45 s shorter, because the avatar no longer rises into view.
+- Not checked: a phone (another maker may size the opening icon differently), and the shake reaction.
+
+## Web search and five other features (2026-12-26)
+
+On the owner's request, with internet access first. Search is off until the person turns it on, after a one-time explanation of what is sent and to whom.
+
+- **How it works:** rules (`webQuestion`) decide what to look up, not the model, because small models rarely ask for a search when they need one
+  (arXiv 2604.04651). The question goes to Keenable, which offers keyless use to apps that name themselves; Wikipedia is the fallback. About 700 tokens
+  of the results go in front of the question, and the pages the answer drew on are linked under it (`drawnOn`, by shared words). A link in a message is opened directly.
+- **Measured on the PC** (Qwen3.5-0.8B Q4_K_M, 24 questions about 2026, live results, one seed, app template and sampler): 3 right without the web,
+  24 with about 700 tokens of results, 23 with 350. On 12 of them with reasoning on, 7 were right, so answers from the web skip reasoning. Some of the expected answers
+  were taken from the same search results, so this measures whether the model uses them, not whether the web is right.
+- Search time from the PC: 0.61-2.49 s, median about 0.8 s. On the emulator 1.2-2.5 s. Times on a phone are below.
+- Not used: You.com (refused the very first request), services that need a key or forbid commercial use.
+- **Also added:** reading answers aloud (offline voices only), voice typing (the phone's own service, no microphone permission), editing a sent message
+  (an earlier one starts a branch, so nothing is lost), temporary chats, and backup and restore (one unencrypted zip; restoring adds and never replaces).
+- Found while testing: a restored chat could hold a source link without a valid address, which would have crashed the chat (test first, then fixed); the first version gave the model
+  1,400 tokens of results, twice what the measurement needed.
+- Checked by hand on the emulator (x86-64, debug): search, follow-up question, offer to search when it is off, no internet, Stop during a search, a
+  link, reading aloud (started and ended, not heard), the dictation screen (nothing dictated), editing, a temporary chat gone after leaving it, backup, delete and restore, light,
+  dark, large text and sideways.
+- Emulator tests: navigation, storage, web page, safety, settings, markup, mathematics and identity classes passed. One navigation test looked for the composer by its old hint
+  and now looks for the text field. `IdentityDeviceTest` takes the smallest installed model unless told otherwise: with SmolLM2 it failed (16 of 30), with
+  Qwen3.5-0.8B (`-e model`), the model its bar was set for, 27 of 30 named NiteLM.
+- The home line "Nothing leaves this phone" was no longer true with web search on and was replaced; the facts the model gets about NiteLM name web search too.
+- **Phone (CPH2719, 7.3 GB RAM, Android debug build, Qwen3.5-0.8B, Fast mode, Wi-Fi, 28 °C, no throttling, plugged in):** the first try answered "Who won the 2026 World Cup?" wrongly
+  although six pages were found. Fast mode leaves about 210 tokens for them, the first excerpt was longer, and `choose` then dropped every page. Now the best three
+  pages share the room, cut short, and may use the third kept for earlier messages. Test first (`aSmallRoomStillGetsTheBestPages`), then fixed.
+  Same 24 questions on the PC in that room (one seed): 16 right before (6 got no results at all), 22 with three pages in 210 tokens, 24 in the 350 Fast mode now gives.
+- After the fix, five questions on the phone, all right and with sources: 5.7, 6.5, 6.5, 7.3 and 8.1 s in all (median 6.5), of which searching 0.6-1.8 s and reading
+  383-461 tokens 4.6-5.4 s. Reading aloud: Android reported speech playing for about 6 s, then it ended by itself.
+- Lesson: check every answer mode, not only the default one.
+- Not checked: Balanced and Think with web search on a phone, how the voice sounds, dictation, Keenable's limit when many people share an address, and languages other than English.
+
+## Sending files (2026-12-27)
+
+The owner could not send files: the same PDF had been added three times on the phone and never sent.
+
+- **No Send button:** it appeared only once something was typed. A file just added can now go by itself, as "What is this file about?".
+- **Fast mode gave the model nothing from long files:** one passage needs about 212 tokens and Fast leaves about 212. Under 400 tokens files are now looked through in shorter
+  passages, and may use the room kept for earlier messages (350 in Fast). The same fault as with web results the day before.
+- **Questions in a chat with a file went to the web** while web search was on. Now only an outright request or a link does; the hint says "Ask about your file".
+- "Add a file" is first in Chat tools; on the home screen it was below the fold.
+- Checked on the emulator (Qwen3.5-0.8B, Fast) with a PDF of about 10,000 characters: sent by itself, and a detail on page 2 found with its page named. Unit tests written first. 20 device tests
+  passed; a run before that was lost when the emulator's own system crashed after nine tests, cause not found.
+- Limits: in Fast a summary is written from the opening of a long file only, in Balanced from about 2,000 characters. Pictures and scanned PDFs cannot be read.
+- Not checked: sending a file on the phone.
+
+## Files work as in ChatGPT and Claude (2026-12-27)
+
+The owner put one PDF (7 pages, about 11,000 characters) into ChatGPT, Claude and NiteLM; it was sent in each and compared on the phone.
+
+- **What both do:** the file waits as a card inside the message box; sending it with nothing typed sends just the file; the message shows the file, not an invented question; the box is
+  empty again; tapping the file opens it. ChatGPT also offers three ideas while the chat is empty.
+- **NiteLM before:** a strip above the box that stayed after sending, an invented "What is this file about?", nothing on tap, and an answer from the start of the file only.
+- **NiteLM now:** the same behaviour, with PDFs shown page by page and other files as text. Each message keeps its own files (`Message.files`); files of older chats are given to their first
+  message once (`keepsFiles`). A copy of a PDF is kept with its text and goes when the file is removed. Search in chats finds file names.
+- **Answers:** a question about the whole file gets the opening of every page. Fast uses 2,048 tokens of context when a chat has files, and at most 450 tokens of passages for a question about a detail.
+- **PC check, Qwen3.5-0.8B Q4_K_M, that PDF, 12 questions with known answers, one run each:** passage size chosen on the same 12 questions, so this is a tuning score, not an independent one.
+  Whole passages 9 and 9 of 12 (Fast room, Balanced room), short 9 and 8, middle 10 and 10. Middle is used. A first attempt with two crashed runs was thrown away.
+- **Phone (CPH2719, debug copy, Fast, Qwen3.5-0.8B, one run, charging, 31.4 C):** 27.4 s; 992 tokens read in 17.7 s, 167 written in 9.5 s. Before this work 18.0 s for 511 tokens read and
+  two paragraphs. Five points; every figure in them is in the file, two sentences around them were wrong (who submitted the case, what COD means).
+- Device tests on the emulator: 23 passed (navigation, storage, settings, web page, identity). 171 unit tests passed.
+- **Different on purpose:** no "Extract tables" (the 0.8B model mixed the numbers up) and no first-page picture on the card.
+- **Limits:** the small model still gets some facts wrong. Pictures and scanned PDFs cannot be read.
+
+## Web button, Chat tools, temporary chat and search (2026-12-27)
+
+- **Web button:** the screen passed on a function holding an old copy of the state, so once off it never turned on again. It now asks the state itself (`toggleWeb`). Test: 7 presses in a row, passed on the emulator.
+- **Chat tools:** the sheet jumped between half open and fully open while its list was swiped. `NiteSheet` has no half-open stop, cannot be dragged until it has
+  arrived, and does not move with its list; the handle, a tap outside and Back close it. The sheet closing by itself was not reproduced.
+  **UNVERIFIED:** its device test failed on the first version ("Failed to inject touch input") and has not completed on the present one.
+- **Temporary chat and search** follow Claude's app: the ghost flies from its button to the middle, a dashed line draws itself round the message box, and the search button grows into
+  the field. The ghost is NiteLM's own drawing. Device tests for both passed on the emulator. Opening was looked at frame by frame on the phone (CPH2719); leaving and the search animation were not.
+- 171 unit tests passed; none is new for this work. The full navigation run had two failures (Chat tools, search) and was cut short; the search test passed on its own afterwards. No full run since.
+
 ## Hypotheses to test (from research, unverified)
 
 - A6: the platform echo canceller likely has no proper reference in MODE_NORMAL with USAGE_ASSISTANT; candidate fix is

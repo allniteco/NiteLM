@@ -44,7 +44,6 @@ internal object NiteIcons {
     val ArrowDownward by lazy { line("ArrowDownward", "M12 4V20 M5 13L12 20L19 13") }
     val AttachFile by lazy { line("AttachFile", "M8 13L14 7A2 2 0 0 1 17 10L9 18A4 4 0 0 1 3 12L13 2A5 5 0 0 1 20 9L10 19") }
     val ChatBubbleOutline by lazy { line("ChatBubbleOutline", "M7 18L3 21V7Q3 4 6 4H18Q21 4 21 7V15Q21 18 18 18Z") }
-    val Chats by lazy { line("Chats", "M8 14H5L2 17V5Q2 3 4 3H14Q16 3 16 5V7 M10 7H20Q22 7 22 9V21L18.5 18H10Q8 18 8 16V9Q8 7 10 7Z") }
     val AccountTree by lazy { line("AccountTree", "M9 3H15V9H9Z M4 15H9V21H4Z M15 15H20V21H15Z M12 9V12 M6.5 15V12H17.5V15") }
     val BatteryStd by lazy { line("BatteryStd", "M3 7H19V17H3Z M22 10V14 M6 10V14 M9 10V14") }
     val Bolt by lazy { line("Bolt", "M13 2L5 13H11L11 22L19 11H13Z") }
@@ -73,6 +72,8 @@ internal object NiteIcons {
     val PersonOutline by lazy { line("PersonOutline", "M16 7A4 4 0 1 1 8 7A4 4 0 1 1 16 7 M4 21V19Q4 14 12 14Q20 14 20 19V21Z") }
     val PhoneAndroid by lazy { line("PhoneAndroid", "M7 3H17V21H7Z M11 18H13") }
     val PushPin by lazy { line("PushPin", "M9 4H15 M10 4V10L7 14H17L14 10V4 M12 14V21") }
+    val ReadAloud by lazy { line("ReadAloud", "M4 9H8L13 5V19L8 15H4Z M16 9Q18 12 16 15 M18.5 6.5Q22.5 12 18.5 17.5") }
+    /** A ring of dashes: a chat that does not stay. */
     val Refresh by lazy { line("Refresh", "M20 8A9 9 0 1 0 20 16 M20 4V9H15") }
     val Science by lazy { line("Science", "M9 3H15 M10 3V10L4 20Q4 21 5 21H19Q20 21 20 20L14 10V3 M8 15H16") }
     val Share by lazy { line("Share", "M12 15V3 M8 7L12 3L16 7 M5 10V21H19V10") }

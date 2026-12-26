@@ -135,12 +135,11 @@ class MainActivity : ComponentActivity() {
                 splash.animate().alpha(0f).setDuration(240).setInterpolator(easing).withEndAction { splash.remove() }.start()
             }
             icon.postDelayed({
-                // The opening bot ends centred in the icon, its body half a viewport unit per PeekBot unit
-                // (tools/splash/gen_splash.py): Home's bot takes over from exactly there.
+                // The opening bot sits centred in the icon and is as large as Home's (tools/splash/gen_splash.py):
+                // Home's bot takes over from exactly there.
                 val at = IntArray(2).also(icon::getLocationInWindow)
                 handoff.arrival = LaunchArrival(
                     Offset(at[0] + icon.width / 2f, at[1] + icon.height / 2f),
-                    icon.width * 96f * 0.5f / 108f,
                 ) {
                     if (!gone) { gone = true; splash.remove() }
                 }

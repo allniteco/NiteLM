@@ -29,8 +29,8 @@ private const val MAX_FILE = 25 * 1024 * 1024
 private const val MAX_XML = 32 * 1024 * 1024
 private const val MAX_TEXT = 3_000_000
 
-/** The words in a PDF, Word, PowerPoint, Excel, web or plain-text file, read on this device. */
-internal fun documentText(context: Context, uri: Uri): String {
+/** The words in a PDF, Word, PowerPoint, Excel, web or plain-text file, read on this device. A PDF is also kept at [pdf], to look at. */
+internal fun documentText(context: Context, uri: Uri, pdf: File): String {
     // Only what the person picked or shared through Android; never a raw path, which could point into NiteLM's own files.
     if (uri.scheme != "content") throw IOException("NiteLM can't open that kind of link")
     val copy = File.createTempFile("document", null, context.cacheDir)
@@ -48,6 +48,7 @@ internal fun documentText(context: Context, uri: Uri): String {
             }
         }
         if (text.isBlank()) throw IOException("No text was found in this file. Scanned pages can't be read yet.")
+        if (head.startsWith("%PDF")) try { copy.copyTo(pdf, overwrite = true) } catch (_: IOException) { pdf.delete() } // its text is enough to answer from
         return text.take(MAX_TEXT)
     } finally {
         copy.delete()

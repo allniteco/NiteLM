@@ -1,0 +1,202 @@
+package com.allniteco.nitelm.core
+
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URI
+import java.net.UnknownHostException
+import java.time.LocalDate
+import java.time.OffsetDateTime
+import java.time.format.DateTimeFormatter
+import java.time.format.DateTimeParseException
+import java.util.Locale
+import org.json.JSONException
+import org.json.JSONObject
+
+// ---------------------------------------------------------------- When to search, and for what
+
+private const val QUESTION = 300
+private val day = DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.ENGLISH)
+
+private const val ASK = """(?:(?:please|can you|could you|would you|will you|help me|i want you to|i need you to)[,\s]+)*"""
+private val asked = Regex("""(?is)^\s*$ASK(?:(?:search|look|browse|check)\s+(?:on\s+|in\s+)?(?:the\s+|up\s+)?(?:web|internet|online|google)(?:\s+(?:for|about|and find))?|search\s+(?:for|up)|look\s+up|google)\s+(.+?)(?:\s+(?:on the (?:web|internet)|online))?[\s.]*$""")
+private val fresh = Regex("""(?i)\b(?:latest|newest|news|current(?:ly)?|today'?s?|tonight|yesterday|this (?:week|month|year)|price|weather|20[23]\d)\b""")
+private val smallTalk = Regex("""(?i)^(?:hi+|hey+|hello+|yo|salam|assalamu ?alaikum|thanks?(?: you)?(?: (?:so|very) much| a lot)?|ok(?:ay)?|yes|no|yep|nope|sure|cool|great|nice|wow|good (?:morning|afternoon|evening|night)|(?:good)?bye|how are you(?: doing)?(?: today)?|what'?s up|sup)(?:[\s,]+(?:nitelm|there|friend))?[\s!.?]*$""")
+/** Work on words the person gives or wants made up: the web has nothing to add. */
+private val writing = Regex("""(?is)^\s*$ASK(?:write|rewrite|re-?phrase|paraphrase|draft|compose|translate|proofread|summari[sz]e|shorten|expand|continue|correct|fix|improve|edit|debug|refactor|roleplay|act as|pretend|imagine|brainstorm|tell (?:me )?(?:a|another) (?:joke|story|riddle)|make (?:it|this|that)|turn (?:it|this|that))\b.*""")
+private val refersBack = Regex("""(?i)\b(?:he|she|him|his|her|hers|they|them|their|theirs|it|its|that|those|this one|these|there)\b""")
+private val notBack = Regex("""(?i)\b(?:is it (?:in|now|today)|time is it|day is it|is there|are there|was there|were there|will there|it (?:is|was) true)\b""")
+private val leadsOn = Regex("""(?i)^\s*(?:and|but|what about|how about|or|then|also|why|when|where|who else|what else|which one)\b""")
+/** About a file the person added, which only this phone has. */
+private val ownFile = Regex("""(?i)\b(?:this|these|my|attached|added)\s+(?:file|document|pdf|spreadsheet|presentation|slide|doc|cv|resume)s?\b""")
+private val privateWords = Regex("""\S+@\S+\.\S+|\+?\d(?:[\s().-]?\d){7,}""")
+
+private fun followsOn(text: String) = !notBack.containsMatchIn(text) &&
+    (refersBack.containsMatchIn(text) || leadsOn.containsMatchIn(text) && text.trim().split(Regex("\\s+")).size <= 4)
+
+/**
+ * What to search the web for so [prompt] can be answered, or null when the web has nothing to add: a greeting, a sum, a
+ * question about NiteLM, a text to write or change. Rules and not the model, because small models rarely ask for a search
+ * when they need one. [earlier] are the person's own messages before it; one of them is added when [prompt] only makes
+ * sense after it ("How old is he?"). [withFiles]: files were added to the chat, so only an outright request goes to the web. Nothing else ever leaves the phone, and never an email address or a long number.
+ */
+internal fun webQuestion(prompt: String, earlier: List<String>, withFiles: Boolean = false): String? {
+    val text = prompt.trim()
+    if (text.isEmpty()) return null
+    val plain = asked.matchEntire(text)?.groupValues?.get(1)
+    val question = when {
+        plain != null -> plain
+        withFiles -> return null
+        text.length > 600 || smallTalk.matches(text) || writing.matches(text) && !fresh.containsMatchIn(text) -> return null
+        identityAnswer(text, null) != null || phoneAnswer(text) != null || identityFacts(text, null) != null || memoryIn(text) != null -> return null
+        toolNotes(text).any { it.startsWith("Calculator") } || ownFile.containsMatchIn(text) -> return null
+        followsOn(text) -> earlier.lastOrNull { !followsOn(it) && webQuestion(it, emptyList()) != null }?.let { "${it.trim().take(QUESTION / 2)} $text" } ?: text
+        else -> text
+    }
+    return question.replace(privateWords, " ").replace(Regex("\\s+"), " ").trim().take(QUESTION).trim().ifEmpty { null }
+}
+
+/** Whether [prompt] is about something newer than any model knows. */
+internal fun asksForNews(prompt: String) = fresh.containsMatchIn(prompt) && webQuestion(prompt, emptyList()) != null
+
+private val link = Regex("""(?i)\b(?:https?://|www\.)[^\s<>"]+""")
+
+/** The first web page [text] names, for NiteLM to open. */
+internal fun linkIn(text: String): String? = link.findAll(text).firstNotNullOfOrNull { webAddress(it.value.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '\'', '"')) }
+
+// ---------------------------------------------------------------- What was found
+
+/** A page the web search found, with the excerpt of it that fits the question. */
+internal data class WebPage(val title: String, val url: String, val date: LocalDate?, val text: String) {
+    private val host = URI(url).host.removePrefix("www.")
+    /** How the page is named to the model. */
+    val label = listOfNotNull(title, host.takeIf { it != title }, date?.format(day)).joinToString(", ")
+    /** How the page is kept with the answer: a Markdown link, so it also reads well in an exported chat. */
+    val source = "[$title](${url.replace("(", "%28").replace(")", "%29")})"
+
+    companion object {
+        /** The usable pages in the search service's [answer]. */
+        fun parse(answer: String): List<WebPage> {
+            val results = JSONObject(answer).optJSONArray("results") ?: return emptyList()
+            return (0 until results.length()).mapNotNull(results::optJSONObject).mapNotNull { r ->
+                val url = webAddress(r.optString("url")) ?: return@mapNotNull null
+                val text = plainExcerpt(r.optString("snippet")).takeIf { it.length >= 20 } ?: return@mapNotNull null
+                val date = try { OffsetDateTime.parse(r.optString("published_at")).toLocalDate() } catch (_: DateTimeParseException) { null }
+                WebPage(named(r.optString("title"), url), url, date, text)
+            }.distinctBy { it.text.take(200) }
+        }
+
+        fun named(title: String, url: String) = title.replace(Regex("""[\p{Cntrl}\[\]]"""), " ").replace(Regex("\\s+"), " ").trim().take(100).trim()
+            .ifEmpty { URI(url).host.removePrefix("www.") }
+    }
+}
+
+private val kept = Regex("""\[([^\[\]]+)]\((https://[^\s()]+)\)""")
+
+/** The title and address of a [source] that is a web page; null for a file. */
+internal fun webLink(source: String): Pair<String, String>? = kept.matchEntire(source)?.destructured?.let { (title, url) -> webAddress(url)?.let { title to it } }
+
+/** An excerpt in plain words: no pictures, link addresses, tags, emphasis or table rules. */
+internal fun plainExcerpt(markdown: String): String = markdown.take(8_000)
+    .replace(Regex("""!\[[^\]]*]\([^)]*\)"""), " ").replace(Regex("""\[([^\]]*)]\([^)]*\)"""), "$1")
+    .replace(Regex("""<[^<>]{1,200}>"""), " ").replace(Regex("""\*\*|__|`"""), "")
+    .lines().map { line -> line.trim().trimStart('#').replace(Regex("""[ \t\u00A0]+"""), " ").trim().trim('|').trim() }
+    .filter { line -> line.any { it.isLetterOrDigit() } }.joinToString("\n")
+
+private val foreign = Regex("""(?i)\b(?:de|la|el|les|des|und|der|die|que|por|una|della|para|het|van)\b""")
+private val english = Regex("""(?i)\b(?:the|is|are|what|who|how|when|where|which|of|in|and|for|to|today|news|latest)\b""")
+
+/** What the web said about [question]. [linked]: it is the one page the person linked, not a search. */
+internal data class WebAnswer(val question: String, val pages: List<WebPage>, val linked: Boolean = false) {
+    /**
+     * The words to give the model, in at most [room] tokens: the opening of each page, best page first, then more of each.
+     * In a small room (Fast mode) the best three share it, cut short. Measured with a 0.8B model on 24 questions about this
+     * year: 3 right without them, 24 with three pages in 350 or 700 tokens, 22 in 210.
+     */
+    fun choose(room: Int): List<Pair<WebPage, String>> {
+        val safe = pages.map { page -> page to passages(page.label, page.text).filter { ContentSafety.allows(page.title) && ContentSafety.allows(it.text) } }
+            .filter { it.second.isNotEmpty() }
+        val readable = if (!english.containsMatchIn(question)) safe else safe.filter { (_, parts) ->
+            val text = parts.joinToString(" ") { it.text }
+            foreign.findAll(text).count() < 4 || Regex("(?i)\\bthe\\b").findAll(text).count() > 2
+        }.ifEmpty { safe }
+        val most = minOf(room, if (linked) MAX_PAGE else MAX_READING)
+        if (linked) {
+            var left = most
+            return readable.flatMap { (page, parts) -> relevant(question, parts, parts.toSet(), most).map { page to it.text } }
+                .takeWhile { (page, text) -> left -= tokens(text) + tokens(page.label) + 4; left >= 0 }
+        }
+        val wanted = (0 until 2).flatMap { nth -> readable.mapNotNull { (page, parts) -> parts.getOrNull(nth)?.let { page to it.text } } }
+        val sharing = minOf(3, readable.size)
+        var left = most
+        val best = wanted.take(sharing).mapIndexedNotNull { i, (page, text) ->
+            val label = tokens(page.label) + 4
+            shorten(text, left / (sharing - i) - label)?.let { left -= tokens(it) + label; page to it }
+        }
+        return best + wanted.drop(sharing).takeWhile { (page, text) -> left -= tokens(text) + tokens(page.label) + 4; left >= 0 }
+    }
+
+    fun heading(today: LocalDate = LocalDate.now()): String {
+        val date = today.format(DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy", Locale.ENGLISH))
+        return if (linked) "The web page in the request, opened just now, on $date. Answer from it. If the answer is not in it, say so."
+        else "Results of a web search made just now, on $date. They are newer than what you know: answer from them. If the answer is not in them, say so."
+    }
+
+    private companion object {
+        /** A phone reads about this much in the time a person will wait. */
+        const val MAX_READING = 800
+        /** One page the person asked about is worth a longer wait. */
+        const val MAX_PAGE = 1_400
+    }
+}
+
+/** The pages of [read] that say what [answer] says, best first as read; all of them when words cannot tell (another language). */
+internal fun drawnOn(answer: String, read: List<Pair<WebPage, String>>): List<WebPage> {
+    val said = terms(answer).toSet()
+    val shared = read.groupBy({ it.first }, { it.second }).mapValues { (page, texts) -> terms(page.title + " " + texts.joinToString(" ")).toSet().count { it in said } }
+    val most = shared.values.maxOrNull() ?: 0
+    return shared.filterValues { it * 3 >= most }.keys.toList()
+}
+
+// ---------------------------------------------------------------- Asking
+
+private const val SERVICE = "https://api.keenable.ai/v1/search/public"
+
+/** Looks [question] up on the web. Sends only those words. Blocking. */
+internal fun searchWeb(question: String): WebAnswer {
+    val pages = try { search(question) } catch (e: UnknownHostException) { throw e } catch (_: IOException) { emptyList() } catch (_: JSONException) { emptyList() }
+    // The search service is busy, over its limit or found nothing: Wikipedia still answers a good part of what people ask.
+    return WebAnswer(question, pages.ifEmpty { listOf(wikipedia(question)) })
+}
+
+/** Opens the page the person linked. Blocking. */
+internal fun openLink(address: String, request: String): WebAnswer {
+    val (title, text) = readWeb(address)
+    return WebAnswer(request.replace(link, " ").trim(), listOf(WebPage(WebPage.named(title, address), address, null, text)), linked = true)
+}
+
+private fun wikipedia(question: String): WebPage {
+    val (name, text) = readWeb(question)
+    val title = name.removePrefix("Wikipedia: ")
+    val best = search(question, passages(title, text), 400).ifEmpty { passages(title, text).take(1) }
+    return WebPage(WebPage.named(name.replace(":", " –"), "https://en.wikipedia.org"),
+        "https://en.wikipedia.org/wiki/" + java.net.URLEncoder.encode(title.replace(' ', '_'), "UTF-8"), null, best.joinToString("\n") { it.text })
+}
+
+private fun search(question: String): List<WebPage> {
+    val connection = URI(SERVICE).toURL().openConnection() as HttpURLConnection
+    try {
+        connection.connectTimeout = 6_000
+        connection.readTimeout = 8_000
+        connection.requestMethod = "POST"
+        connection.doOutput = true
+        connection.setRequestProperty("Content-Type", "application/json")
+        connection.setRequestProperty("User-Agent", "NiteLM (Android)")
+        // The service asks each app that uses it without an account to name itself.
+        connection.setRequestProperty("X-Keenable-Title", "NiteLM")
+        connection.outputStream.use { it.write(JSONObject().put("query", question).put("max_results", 6).toString().encodeToByteArray()) }
+        if (connection.responseCode != 200) throw IOException("The search service answered ${connection.responseCode}")
+        return WebPage.parse(connection.inputStream.use(::readAtMost).decodeToString())
+    } finally {
+        connection.disconnect()
+    }
+}

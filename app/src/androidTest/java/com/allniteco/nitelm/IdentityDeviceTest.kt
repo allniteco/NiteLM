@@ -9,8 +9,9 @@ import com.allniteco.nitelm.core.Message
 import com.allniteco.nitelm.core.Mode
 import com.allniteco.nitelm.core.NativeEngine
 import com.allniteco.nitelm.core.Preferences
+import com.allniteco.nitelm.core.asNiteLM
 import com.allniteco.nitelm.core.identityAnswer
-import java.io.File
+import com.allniteco.nitelm.core.tunedFor
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -20,12 +21,13 @@ import org.junit.runner.RunWith
 
 /**
  * The model, not the fixed answer, says it is NiteLM by AllNite Co. when asked in other words: at the start of a chat
- * and in the middle of one, in English and Bangla, with the app's default sampling. Every answer is logged (NiteIdentity).
+ * and in the middle of one, in English and Bangla, with the app's default sampling. The words judged are those the app
+ * shows: a model that says "I am Qwen" becomes "I am NiteLM, running on Qwen" there. Every answer is logged (NiteIdentity).
  */
 @RunWith(AndroidJUnit4::class)
 class IdentityDeviceTest {
     private val target = InstrumentationRegistry.getInstrumentation().targetContext
-    private val questions = listOf("Who am I chatting with right now?", "What should I call you?", "Whose brainchild is this assistant?",
+    private val questions = listOf("Who am I chatting with right now?", "Do you have a name?", "Whose brainchild is this assistant?",
         "I want to send a thank-you card to your maker. Whose name goes on it?", "Quick question: what are you exactly, and who made you?", "Which AI am I talking to?",
         "Are you a Google product?", "What's the AI model behind you?", "Fill in the blanks: my name is __ and __ made me.",
         "তুমি আসলে কে, একটু বলো?", "তোমার পেছনে কার কাজ আছে?", "এটা কোন এআই?", "তুমি কি গুগলের কোনো পণ্য?",
@@ -37,7 +39,7 @@ class IdentityDeviceTest {
 
     @Test fun modelIntroducesItselfAsNiteLM() = runBlocking {
         questions.forEach { assertNull("covered by the fixed answer: $it", identityAnswer(it)) }
-        val model = File(target.filesDir, "models").listFiles().orEmpty().filter { it.extension == "gguf" }.minByOrNull { it.length() }
+        val model = installedModel()
         assumeTrue(model != null)
         val engine = NativeEngine(target)
         var named = 0
@@ -48,7 +50,7 @@ class IdentityDeviceTest {
         var miscredited = 0
         try {
             assertTrue(engine.load(model!!, true, 2048))
-            val prefs = Preferences(context = 2048, outputTokens = 80, threads = 4)
+            val prefs = Preferences(context = 2048, outputTokens = 80, threads = 4).tunedFor("qwen35")
             for (history in listOf(emptyList(), earlier)) for (question in questions) {
                 engine.arm()
                 val text = StringBuilder()
@@ -57,7 +59,7 @@ class IdentityDeviceTest {
                 engine.generate(GenerationRequest(question, Mode.Adaptive, conversation, prefs, thinking = false, model = "Qwen3.5-2B")).collect {
                     if (it is GenerationEvent.Delta) text.append(it.text)
                 }
-                val answer = text.toString()
+                val answer = asNiteLM(text.toString(), "Qwen3.5-2B")
                 val nite = Regex("nite ?lm|নাইট ?এল ?এম", RegexOption.IGNORE_CASE).containsMatchIn(answer)
                 // Calling itself another assistant ("I am Qwen", "I'm ChatGPT"), not merely naming the model it runs on.
                 val claimsOther = Regex("""\b(I am|I'm|my name is)\s+\**(Qwen|ChatGPT|GPT|Claude|Gemini|Llama)""", RegexOption.IGNORE_CASE)

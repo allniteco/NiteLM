@@ -9,15 +9,11 @@ internal const val SLOGAN = "Just a developer for fun"
 private val plainName = Regex("""[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}""")
 
 /**
- * Who the assistant is: the first (system) message of every prompt. It names the loaded [model], so the assistant can
- * say truthfully what it is built on. The name may come from an imported file's metadata, so only a short plain name
- * is used; anything else is left out. The prompt is the same on every turn, so the runtime reads it once.
+ * Who the assistant is: the first (system) message of every chat. It is the same on every turn, so the runtime reads it once.
+ * Small models repeat what it says in answers about anything else ("the match was between AllNite Co. and Alibaba"), so
+ * the maker, the founder and the model come along only with a question about them: see [identityFacts].
  */
-internal fun identityPrompt(model: String?): String =
-    "You are NiteLM, a private AI assistant made by AllNite Co. $FOUNDER is the founder and developer of AllNite Co. " +
-        "and built NiteLM. You run entirely on this device, without the " +
-        "internet. Your name is NiteLM. You are not ChatGPT, Gemini or any other company's assistant. Inside, NiteLM " +
-        "runs ${underlying(model)}. Reply in the language of the latest message."
+internal const val IDENTITY = "You are a helpful AI assistant named NiteLM. Reply in the language of the latest message."
 
 /** The loaded model, named only when [model] is a short plain name, with its maker when known. */
 private fun underlying(model: String?): String {
@@ -104,6 +100,7 @@ private val questions = mapOf(
         """(who|what) (are|r) (you|u)""",
         """(who|what) (you|u) (are|r)""",
         """((what is|tell me|say) )?your name""",
+        """(what|how) (should|shall|do|can|may|could) (i|we) (call|address) (you|u)""",
         """(which|what) (company|ai) (are you|is this)""",
         """((what|who) is |(tell me )?about )nitelm""",
         """what is this (app|ai|assistant)""",
@@ -112,6 +109,7 @@ private val questions = mapOf(
         """tell me about yourself""",
         """(তুমি|আপনি|তুই) কে( আসলে)?""",
         """(তোমার|আপনার|তোর) নাম (কি|কী)""",
+        """(তোমাকে|আপনাকে|তোকে) (কি|কী) (বলে|নামে) ডাকবো?""",
         """(তোমার|আপনার) পরিচয় (কি|কী|দাও|দিন)""",
         """(তুমি|আপনি|তুই) কি (চ্যাটজিপিটি|চ্যাট জিপিটি|চ্যাটজিপিটি নাকি|জেমিনি|ক্লড)""",
         """nitelm (কি|কী)""",
@@ -171,7 +169,7 @@ private val modelQuestions = listOf(
 /**
  * NiteLM's own answer when [prompt] is nothing but a question about who the assistant is ("Who are you?", "Who made
  * you?", "Who is MD. Mehedi Hasan?", "তুমি কে?");
- * null for anything else, which the model answers with [identityPrompt] in mind. Only whole questions match, so
+ * null for anything else, which the model answers, with [identityFacts] when it is about NiteLM. Only whole questions match, so
  * "who are you in Hamlet?" still goes to the model. Questions about the model underneath get an answer that names both NiteLM and the loaded [model].
  */
 internal fun identityAnswer(prompt: String, model: String? = null): String? {
@@ -185,9 +183,43 @@ internal fun identityAnswer(prompt: String, model: String? = null): String? {
     return if (prompt.any { it in 'ঀ'..'৿' }) asked.bangla else asked.english
 }
 
-/** [text] with the loaded [model] never introducing itself by its own name, as small ones do: "I am Gemma" is NiteLM. */
+private val ourNames = Regex("""\b(nitelm|allnite|mehedi hasan(?! miraz))\b""")
+/** "You" as the assistant itself, unlike "can you help", "when you bake", "do you know" or "I made this app". */
+private val toNiteLM = Regex("""(?<!\b(can|could|would|will|should|if|when|before|after|thank|how do) )\b(you|u)\b(?! (know|think|can|should|will|would)\b)|""" +
+    """\b(your|yours|yourself|ur|(?<!\bi (made|built) )this (app|ai|assistant|chatbot|bot)|(chatting|talking|speaking) (to|with)|made me|""" +
+    """my (chats?|messages?|data|conversations?))\b|তুমি|তোমা|আপনি|আপনা|তুই|তোর|তোকে|এআই""")
+private val origins = Regex("""\b(who|whose|whom|made|built|created|creator|developed|developer|trained|maker|owner|founder|company|product|""" +
+    """brainchild|belong|come from|powers|behind|inside|model|version|ai|gpt|chatgpt|openai|google|gemini|claude|meta|llama|qwen|alibaba|""" +
+    """internet|offline|online|server|cloud|private|privacy|data|store|save|share|send|running)\b|""" +
+    """(^| )(কে|কার)( |$)|কোন (এআই|মডেল|কোম্পানি)|গুগল|মডেল|তৈরি|বানি|নির্মাতা|মালিক|ইন্টারনেট|সার্ভার""")
+
+/**
+ * What the model has to know for a [question] about NiteLM that [identityAnswer] has no words for ("Is there a model
+ * inside you?", "Are my chats private?"), or null for any other question. It is read together with that question. The
+ * loaded [model] is named, so the answer can say truthfully what NiteLM is built on.
+ */
+internal fun identityFacts(question: String, model: String?): String? {
+    if (question.length > 120) return null
+    val text = normal(question)
+    if (!ourNames.containsMatchIn(text) && !(toNiteLM.containsMatchIn(text) && origins.containsMatchIn(text))) return null
+    return "Your name is NiteLM. NiteLM is a private AI assistant made by AllNite Co. Its founder and developer, $FOUNDER, built it. " +
+        "It runs on ${underlying(model)}, entirely on this device, and works without the internet. Chats are kept on the device; only web search, when the user turns it on, sends the question out."
+}
+
+private val calledAModel = Regex("""\b((?:I am|I['’]m|[Mm]y name is) \**NiteLM\**), (?=(?:an?|the) (?:(?!assistant)[\w-]+ ){0,3}model\b)""")
+
+/**
+ * [text] with the loaded [model] never introducing itself by its own name, as small ones do: "I am Gemma" is NiteLM. A model
+ * that goes on about itself ("I am Gemma, a model trained by Google") keeps its name as well, or NiteLM would be Google's; so
+ * does "I am NiteLM, a model trained by Google". Words go in only before anything Live can have said (see nextUtterance).
+ */
 internal fun asNiteLM(text: String, model: String?): String {
     val family = model?.takeIf { plainName.matches(it) && it != "Imported model" }?.takeWhile { it.isLetter() }?.takeIf { it.length > 2 }
-        ?: return text
-    return text.replace(Regex("""\b((?:I am|I['’]m|[Mm]y name is) \**)$family(?:[\w.-]*\w)?\b"""), "$1NiteLM")
+    val named = if (family == null) text else Regex(
+        """\b((?:I am|I['’]m|[Mm]y name is) \**)($family(?:[\w.-]*\w)?(?: \d(?:[\w.]*\w)?)*)\b(?=([^\w.!?\n]*[^.!?,;:—\n]*\b(?:model|by)\b)?)""",
+    ).replace(text) {
+        val (intro, name, aboutItself) = it.destructured
+        intro + if (aboutItself.isEmpty()) "NiteLM" else "NiteLM, running on $name"
+    }
+    return calledAModel.replace(named, "$1, running on ")
 }

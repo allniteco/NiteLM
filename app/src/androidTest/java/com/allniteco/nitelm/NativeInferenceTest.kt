@@ -16,6 +16,7 @@ import com.allniteco.nitelm.core.ModelSelection
 import com.allniteco.nitelm.core.NativeEngine
 import com.allniteco.nitelm.core.Preferences
 import com.allniteco.nitelm.core.RuntimeState
+import com.allniteco.nitelm.core.tunedFor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -85,6 +86,35 @@ class NativeInferenceTest {
             root.deleteRecursively()
         }
         Unit
+    }
+    /**
+     * Calm settings make small models go round in circles, most of all outside English: at temperature .3 without a presence
+     * penalty the 0.8B model did so in 4 of 30 of these answers and 5 of 16 long ones, with a penalty of 1 in 1 and 0 (PC, 2026-12-26).
+     */
+    @Test fun calmAnswersDoNotGetStuck() = runBlocking {
+        val model = installedModel()
+        assumeTrue("Install a model first", model != null)
+        val repeating = Regex("""(?<!\S)(\S+(?: \S+){0,11}?)(?: \1){4,}\S*$""")
+        val engine = NativeEngine(target)
+        val stuck = mutableListOf<String>()
+        try {
+            assertTrue(engine.load(model!!, true, 2048))
+            for (question in listOf("তোমার পেছনে কার কাজ আছে?", "ভালো ঘুমের জন্য তিনটি পরামর্শ দাও।", "একটি ছোট গল্প লেখো।",
+                "भारत की राजधानी क्या है? उसके बारे में बताओ।", "Write a poem about rain with four verses.")) for (seed in 1..2) {
+                engine.arm()
+                val answer = StringBuilder()
+                engine.generate(GenerationRequest(question, Mode.Adaptive, listOf(Message(user = true, text = question)),
+                    Preferences(threads = 4, outputTokens = 300, seed = seed).tunedFor("qwen35"), model = "Qwen3.5-0.8B")).collect {
+                    if (it is GenerationEvent.Delta) answer.append(it.text)
+                }
+                val text = answer.trim().replace(Regex("\\s+"), " ")
+                android.util.Log.i("NiteStuck", "$seed $question -> $text")
+                if (repeating.containsMatchIn(text)) stuck += "$seed $question -> …${text.takeLast(120)}"
+            }
+        } finally {
+            engine.shutdown()
+        }
+        assertTrue(stuck.joinToString("\n"), stuck.size <= 1)
     }
     @Test fun realModelLifecycle() = runBlocking {
         val source = File(target.filesDir, "phase2-fixture.gguf")

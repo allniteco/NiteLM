@@ -10,8 +10,16 @@ If developer reporting is available in your build, you can choose to send an exc
 
 "Add from the web" is used only when you ask for it. If you enter a link, NiteLM opens that one page over HTTPS, and that website receives your IP address as it would from a browser. If you enter a topic, only those words are sent to Wikipedia. The text is kept on your device, and nothing from your chats is sent.
 
+Web search is off until you turn it on. While it is on, NiteLM looks a question up before answering it. It sends the question, and the earlier question it continues if there is one, to Keenable (keenable.ai), a search company. Keenable receives your IP address and the name NiteLM with it, and says it keeps queries, results and IP addresses to run and improve its service. If Keenable gives no result, the question is sent to Wikipedia instead. A link in your message is opened directly, and that website receives your IP address. Email addresses and long numbers are removed from a question first, but anything else you write in it is sent, so leave out what you want to keep private. Your answers, files, memories and the rest of the chat are not sent, and the answer is written on your device. Voice conversations never search the web.
+
+"Read aloud" uses the voices installed on your phone, never one that needs the internet. Voice typing opens your phone's own speech service, which listens and hands NiteLM the text; its provider's privacy terms apply, and NiteLM never receives the sound.
+
+A temporary chat is kept in memory only while it is open. It is not saved, uses no memories and adds none. Web search, if it is on, works in it too. A file you add to it is stored until you leave the chat.
+
+A backup is written only where you choose. It holds your saved chats, memories, project instructions, saved prompts, name, preferences and the text of added files, and it is not encrypted.
+
 NiteLM can fill in an alarm, a timer, a calendar event, an email or a text message for you. It passes this to the app on your phone that handles it, only when you tap the button. NiteLM cannot read your calendar, alarms, email or messages.
 
-Sharing and export are optional. You choose the destination, and its handling of the copy is governed by that service or app. Text or files you share to NiteLM from another app are read on this device. A file is removed when you remove it or delete the last conversation that uses it. You can delete saved conversations, memories, files or installed models from NiteLM. Deleting a local conversation does not delete copies you previously shared or exported.
+Sharing and export are optional. You choose the destination, and its handling of the copy is governed by that service or app. Text or files you share to NiteLM from another app are read on this device. NiteLM keeps the text of a file you add and, for a PDF, a copy of the PDF so you can open it in the chat. A file is removed when you remove it or delete the last conversation that uses it. You can delete saved conversations, memories, files or installed models from NiteLM. Deleting a local conversation does not delete copies you previously shared or exported.
 
 An eligible NiteScan update can detect legacy records on the same device. If you request recovery, NiteLM reads those records locally and writes a ZIP to the destination you select. Vault export first requires device authentication and access to the original Android vault key. The ZIP contains readable copies, so choose protected storage. The original documents and vault records stay in place.

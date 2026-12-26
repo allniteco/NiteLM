@@ -5,12 +5,12 @@ Status 2026-12-26: built and checked, **not signed, not uploaded**.
 ## What's new (paste into Play, en-US)
 
 ```text
+• Web search: turn it on and NiteLM looks things up before answering, with links
+• Have answers read aloud, or speak instead of typing
+• Edit a message, start a temporary chat, back up and restore
 • A bigger Model Store: search Hugging Face and see what should run well on your phone
-• Ask about a web page or a Wikipedia article you choose
-• Save answers as Word, Markdown or text
-• Alarms, timers and email drafts from a chat, always with your tap
-• A calmer look, new faces and smoother text
-• Downloads that resume more reliably
+• Save answers as Word, Markdown or text; alarms and email drafts with your tap
+• A calmer look and more reliable downloads
 ```
 
 ## Privacy policy page (published 2026-12-26)
@@ -31,6 +31,21 @@ Section 12, "Other Apps on Your Phone":
 
 In section 6: "Wikipedia: articles you look up by topic."
 
+### Still to publish, with the owner's yes, before 1.1.0 goes out
+
+The page does not yet mention web search, reading aloud, voice typing, temporary chats or backups. Use the four paragraphs in
+`app/src/main/assets/privacy-policy.txt` from "Web search is off until you turn it on" to "it is not encrypted", and add
+"Keenable: questions you ask while web search is on" to section 6.
+
+In Data safety, look again at "In-app search history" and "Other user-generated content": while web search is on, the person's questions go to Keenable,
+which keeps them with the IP address. It is optional and starts only after the in-app explanation, but Keenable is not AllNite Co.'s contracted
+service provider, so the answer to "shared" has to be decided for it.
+
+Read the store description again for any promise that nothing leaves the phone, and the content rating answer about browsing the web. The captions on
+the eight store pictures were checked and are still true.
+
+Keenable's keyless access is free and limited per IP address, and its terms are aimed at businesses. Ask them to confirm use in a public app before a wide roll-out.
+
 ## Play declarations (submission 14, sent 2026-12-26 with the owner's approval, in review)
 
 | Form | Before (edited 2026-08-21, for NiteScan) | Submitted |
@@ -41,8 +56,18 @@ In section 6: "Wikipedia: articles you look up by topic."
 
 ## Build record
 
-Unit tests, release lint and `bundleRelease` passed. Bundle valid (bundletool 1.18.3), ARM64 only, 16 KB aligned, no microphone
-permission, no Live voice libraries. Native engine files are identical to the published 1.0.1.
+Built again 2026-12-27 at 00:58, with files working as in ChatGPT and Claude (cards, viewer, answers from every page), and with web search, reading aloud, voice typing, editing, temporary chats and backups (all in `LIVE_LEDGER.md`), after the
+chat fix, the new side bar and the new avatar of the same day. Sign from this code, not from an earlier copy.
 
-Emulator, ARM64 release build run through translation, test-signed: 1.0.1 updated in place to 1.1.0 with every chat and model kept;
-a real Hugging Face search and a Wikipedia lookup worked. Not run on a phone, and the update signed by Google Play is untested.
+- **Out of date:** built before the web button, Chat tools, temporary chat and search changes of 2026-12-27. Build it again before signing.
+- Unsigned bundle: 19,634,133 bytes, SHA-256 `67d161ba47580994a543e99fe7a8d14e67a6c4ebf1a77750d30d211e3e23bfda`. Android Studio builds its own
+  copy when signing, so the signed file has another hash; compare the signer instead (`docs/PHASE_08_RELEASE.md`).
+- 171 unit tests passed, none skipped. Release lint: 0 errors. Bundle valid (bundletool 1.18.3), ARM64 only, 16 KB aligned, no microphone
+  permission. Native engine files are identical to the published 1.0.1.
+- Emulator, ARM64 release build run through translation, test-signed: 1.0.1 updated in place to this build with every chat
+  kept, no crash. "Who won the 2026 World Cup?" with web search on was answered correctly with two sources (246 s through translation, which
+  says nothing about a phone), and reading aloud started; its sound was not heard. Done on the build before the Fast mode and file fixes, not repeated.
+- Phone (debug copy of the same code): web search in Fast mode was wrong at first and is fixed; five of five answers right, median 6.5 s (`LIVE_LEDGER.md`).
+
+Not done: the release build itself has not run on a phone, only the debug copy, and the update signed by Google Play is untested.
+Store pictures 1, 3 and 8 still show the avatar with its old smile.

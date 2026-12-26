@@ -9,7 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
 /** What the engine is doing for an answer, in the order it happens. */
-enum class Stage { Preparing, Reading, Thinking, Writing }
+enum class Stage { Searching, Preparing, Reading, Thinking, Writing }
 
 /** One measured stage. Times come from the app's clock as the engine reports each phase. */
 class TraceStep(val stage: Stage, val round: Int, val start: Long) {
@@ -27,6 +27,10 @@ class Trace(val messageId: String) {
     val start = SystemClock.elapsedRealtime()
     var end by mutableStateOf<Long?>(null)
     var outcome by mutableStateOf<RuntimeState?>(null)
+    /** Web pages found for the answer; null when none were looked for. */
+    var pages by mutableStateOf<Int?>(null)
+    /** Files are read for the answer. */
+    var file by mutableStateOf(false)
     /** The model's reasoning, shown once each clause has passed review. */
     var thought by mutableStateOf("")
     /** Characters of the answer shown so far. */

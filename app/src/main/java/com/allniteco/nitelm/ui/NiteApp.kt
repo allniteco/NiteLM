@@ -39,6 +39,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import kotlin.math.abs
@@ -62,6 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clipToBounds
@@ -119,11 +122,23 @@ fun NiteApp(
     var backStack by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var openModel by rememberSaveable { mutableStateOf(ModelCatalog.reference.toJson()) }
     val pickFile = rememberFilePicker(vm::attach)
+    // The file being looked at.
+    var viewing by rememberSaveable(stateSaver = listSaver<SentFile?, String>({ it?.let { f -> listOf(f.id, f.name) }.orEmpty() }, { SentFile(it[0], it[1]) })) { mutableStateOf(null) }
     val storeSearch = remember { StoreSearch() }
     var modeSheet by rememberSaveable { mutableStateOf(false) }
     var toolsSheet by rememberSaveable { mutableStateOf(false) }
     var webDialog by rememberSaveable { mutableStateOf(false) }
+    var webSearch by rememberSaveable { mutableStateOf(false) }
+    /** Turning web search on also answers the last question again. */
+    var askAgain by rememberSaveable { mutableStateOf(false) }
+    // The first time, a person reads what is sent, and to whom, before anything is.
+    fun toggleWeb() { if (!vm.toggleWeb()) webSearch = true }
+    var searching by rememberSaveable { mutableStateOf(false) }
+    var searchShown by rememberSaveable { mutableStateOf(false) }
+    var searchPlace by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
     var live by rememberSaveable { mutableStateOf(false) }
+    /** The sent message being reworded. */
+    var editing by rememberSaveable { mutableStateOf<String?>(null) }
     val draft = rememberTextFieldState()
     val composerHeight = remember { mutableIntStateOf(0) }
     var forward by remember { mutableStateOf(true) }
@@ -218,6 +233,7 @@ fun NiteApp(
         }
         if (id != current.activeId || id == null) {
             draft.clearText()
+            editing = null
         }
         dismissComposer()
         vm.open(id)
@@ -236,6 +252,9 @@ fun NiteApp(
             runCatching { composerFocus.requestFocus() }
             keyboard?.show()
         }
+    }
+    val dictate = rememberDictation(vm::notice) { said ->
+        draft.edit { append(if (length == 0 || charAt(length - 1).isWhitespace()) said else " $said") }
     }
     fun manage(id: String) {
         if (vm.state.value.generating && vm.state.value.activeId != id) {
@@ -287,6 +306,20 @@ fun NiteApp(
         val colors = MaterialTheme.colorScheme
         val emptyChat = state.ready && state.active?.messages.isNullOrEmpty()
         val showEmptyHome = emptyChat && route == Destination.Chat
+        val temporary = state.active?.temporary ?: state.temporary
+        val ghost = remember { TemporaryMotion(temporary) }
+        LaunchedEffect(temporary, emptyChat) {
+            val target = if (temporary && emptyChat) 1f else 0f
+            // Only the button plays it: sending the first message, or opening another chat, changes the whole screen.
+            if (!emptyChat || state.preferences.reducedMotion) ghost.progress.snapTo(target) else ghost.progress.animateTo(target, ChromeSpring)
+        }
+        val dashes = animateFloatAsState(if (temporary) 1f else 0f, when {
+            state.preferences.reducedMotion -> snap()
+            temporary -> tween(270, delayMillis = 140, easing = FastOutLinearInEasing)
+            else -> tween(220, easing = LinearOutSlowInEasing)
+        }, label = "dashes")
+        val files by vm.library.state.collectAsStateWithLifecycle()
+        val waiting = files.waitingFor(state.active)
         // Reference: the tab bar belongs to the home and store tabs only; Settings covers it.
         val showDock = showEmptyHome || (emptyChat && dockTab && route == Destination.Models &&
             backStack.singleOrNull() == Destination.Chat.name)
@@ -355,7 +388,7 @@ fun NiteApp(
                         val radius = DrawerBackdropBlur.toPx() * backdropProgress()
                         renderEffect = if (canBlur && radius > .5f) BlurEffect(radius, radius, TileMode.Clamp) else null
                     }
-                    .then(if (drawerOpen) Modifier.clearAndSetSemantics { } else Modifier)) {
+                    .then(if (drawerOpen || live || viewing != null || searchShown) Modifier.clearAndSetSemantics { } else Modifier)) {
                     // Reference: a tab page scrolls on under the tab bar, which fades it out; it is never cut off in a line.
                     val dockedPage = showDock && !showEmptyHome && !imeVisible
                     val pageBottom = if (dockedPage) dockBottom.asPaddingValues().calculateBottomPadding() + HomeDockClearance else 0.dp
@@ -375,7 +408,8 @@ fun NiteApp(
                                     } else when (screen) {
                                         Destination.Chat -> {
                                             if (emptyChat) {
-                                                if (launchReleased) {
+                                                // Reference: a file that waits takes the greeting's place, with ideas for it above the box.
+                                                if (launchReleased && waiting.isEmpty()) {
                                                     // Reference: the greeting stays while typing, re-centred above the composer.
                                                     EmptyHome(
                                                         state,
@@ -383,12 +417,21 @@ fun NiteApp(
                                                             .padding(homePadding),
                                                         onMode = { modeSheet = true },
                                                         go = ::go,
+                                                        motion = ghost,
                                                         typing = keyboardUp,
                                                     )
                                                 }
                                             } else {
                                                 ChatScreen(state, vm, composerHeight, { modeSheet = true }, ::go, draft::setTextAndPlaceCursorAtEnd,
-                                                    onNewChat = ::startNewChat)
+                                                    onLookUp = { if (vm.webExplained) { vm.setWeb(true); vm.regenerate() } else { askAgain = true; webSearch = true } },
+                                                    onNewChat = ::startNewChat,
+                                                    openFile = { viewing = it },
+                                                    onEdit = { message ->
+                                                        editing = message.id
+                                                        draft.setTextAndPlaceCursorAtEnd(message.text)
+                                                        runCatching { composerFocus.requestFocus() }
+                                                        keyboard?.show()
+                                                    })
                                             }
                                         }
                                         Destination.History, Destination.Projects ->
@@ -427,7 +470,8 @@ fun NiteApp(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            val actionWidth = if (route == Destination.Chat && canManage) NiteChrome.chromeVisual * 2 else NiteChrome.actionTarget
+                            val actionWidth = if (route == Destination.Chat && showEmptyHome) NiteChrome.chromeVisual * 2 + HomeActionsGap
+                                else if (route == Destination.Chat && canManage) NiteChrome.chromeVisual * 2 else NiteChrome.actionTarget
                             Box(Modifier.width(actionWidth)) {
                                 if (route == Destination.Chat) {
                                     ChromeAction(NiteIcons.Menu, "Open navigation", {
@@ -448,7 +492,11 @@ fun NiteApp(
                                 )
                             }
                             Row(Modifier.width(actionWidth), horizontalArrangement = Arrangement.End) {
-                                if (route == Destination.Chat) ChromeGroup {
+                                if (route == Destination.Chat && showEmptyHome) {
+                                    HomeActions(ghost, temporary, { dismissComposer(); searchShown = true; searching = true }, { searchPlace = it }) {
+                                        vm.state.value.let { now -> vm.setTemporary(!(now.active?.temporary ?: now.temporary)) }
+                                    }
+                                } else if (route == Destination.Chat) ChromeGroup {
                                     ChromeGroupAction(NiteIcons.Edit, "New conversation", { openChat(null) }, !state.generating)
                                     if (canManage) {
                                         var chatMenu by remember { mutableStateOf(false) }
@@ -483,7 +531,17 @@ fun NiteApp(
                                 if (state.storageError) RowItem("Saved data is unreadable", "The original file was preserved.", NiteIcons.Storage,
                                     trailing = { TextButton(vm::retryRead) { Text("Reload") } })
                                 SlashPrompts(vm.library, draft)
-                                ChatFiles(vm.library, state.active)
+                                // Reference: ideas for the file, until something is typed.
+                                val untyped by remember(draft) { derivedStateOf { draft.text.isEmpty() } }
+                                if (emptyChat && untyped && !keyboardUp && waiting.isNotEmpty()) FileStarters { draft.setTextAndPlaceCursorAtEnd(it) }
+                                if (editing != null) Row(
+                                    Modifier.padding(bottom = 8.dp).clip(NiteChrome.capsule).background(selectedChrome()).padding(start = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(NiteIcons.Edit, null, Modifier.size(18.dp))
+                                    Text("Editing your message", Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelLarge)
+                                    ActionIcon(NiteIcons.Close, "Cancel editing", { editing = null; draft.clearText() })
+                                }
                                 Composer(
                                     draft, state.generating, {
                                         dismissComposer()
@@ -491,15 +549,20 @@ fun NiteApp(
                                     },
                                     {
                                         if (state.generating) vm.stop()
-                                        else if (vm.send(draft.text.toString())) { draft.clearText() }
+                                        else if (vm.send(draft.text.toString(), edits = editing)) { draft.clearText(); editing = null }
                                     },
-                                    state.canSend,
+                                    // Nothing goes until the file is read, so it is never left behind.
+                                    state.canSend && files.reading == null, if (editing == null) waiting else emptyList(), files.reading,
+                                    { viewing = it }, { vm.library.remove(it.id) },
                                     keyboardProgress,
                                     composerFocus,
                                     effortLabel(state),
                                     { modeSheet = true },
+                                    state.web, ::toggleWeb, files.documents.any { state.activeId in it.chats },
                                     // shortcut: NiteLM Live is debug-only until its voice models ship through the model store.
-                                    if (BuildConfig.DEBUG) ({ dismissComposer(); live = true }) else null,
+                                    if (BuildConfig.DEBUG) ({ dismissComposer(); vm.reader.stop(); live = true }) else null,
+                                    dictate,
+                                    dashes::value,
                                 )
                             }
                         }
@@ -517,6 +580,7 @@ fun NiteApp(
                             HomeDock(route, ::switchHomeDestination, Modifier.windowInsetsPadding(dockBottom.union(safeSides)))
                         }
                     }
+                    if (showEmptyHome) GhostFlight(ghost)
                     SnackbarHost(
                         snack,
                         Modifier.align(Alignment.BottomCenter)
@@ -536,7 +600,8 @@ fun NiteApp(
             if (drawerShown || drawerOpen) {
                 Box(Modifier.fillMaxSize().drawBehind {
                     val p = backdropProgress()
-                    if (!canBlur) drawRect(colors.background.copy(alpha = .94f * p))
+                    // Chat titles cross the whole screen, so even the blurred face has to stay well behind them.
+                    drawRect(colors.background.copy(alpha = (if (canBlur) .6f else .94f) * p))
                     // Measured on the reference: a light wash on the drawer side, fading across the screen.
                     val wash = if (dark) Color.White else Color.Black
                     val stops = (if (dark) listOf(.15f, .08f, .05f) else listOf(.10f, .04f, 0f)).map { wash.copy(alpha = it * p) }
@@ -546,6 +611,10 @@ fun NiteApp(
                     { dockTab = false; go(it) }, vm, ::manage, ::closeDrawer)
             }
             if (live) Box(Modifier.fillMaxSize().zIndex(2f)) { LiveScreen(state, vm) { live = false } }
+            if (searchShown) Box(Modifier.fillMaxSize().zIndex(2f)) {
+                ChatSearch(state.conversations, searchPlace, searching, state.preferences.reducedMotion, { openChat(it); searching = false }, { searching = false }) { searchShown = false }
+            }
+            viewing?.let { Box(Modifier.fillMaxSize().zIndex(2f)) { FileViewer(it, vm.library) { viewing = null } } }
             if (legacyLaunch) {
                 AnimatedVisibility(
                     visible = !state.ready,
@@ -563,14 +632,14 @@ fun NiteApp(
                 }
             }
         }
+        if (webSearch) WebSearchDialog({ webSearch = false; askAgain = false }) { webSearch = false; vm.setWeb(true); if (askAgain) { askAgain = false; vm.regenerate() } }
         if (webDialog) WebDialog({ webDialog = false }) { webDialog = false; vm.attachFromWeb(it) }
-        if (toolsSheet) ModalBottomSheet(
-            onDismissRequest = { toolsSheet = false }, containerColor = colors.surface, tonalElevation = 0.dp,
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        ) {
+        if (toolsSheet) NiteSheet({ toolsSheet = false }) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Heading("Chat tools")
+                RowItem("Add a file", "PDF, Word, Excel, PowerPoint or text. It stays on this phone.", NiteIcons.AttachFile,
+                    onClick = { toolsSheet = false; pickFile() })
                 if (showEmptyHome) {
                     Section(stringResource(R.string.home_prompt_starters))
                     PromptStarters { prompt ->
@@ -578,9 +647,9 @@ fun NiteApp(
                         draft.setTextAndPlaceCursorAtEnd(prompt)
                     }
                 }
-                RowItem("Add a file", "PDF, Word, Excel, PowerPoint or text. It stays on this phone.", NiteIcons.AttachFile,
-                    onClick = { toolsSheet = false; pickFile() })
-                RowItem("Add from the web", "One page you name, or a Wikipedia article. Needs the internet.", NiteIcons.Language,
+                RowItem("Web search", "Look questions up before answering, with links to the pages", NiteIcons.Language,
+                    trailing = { Switch(state.web, null) }, onClick = { toolsSheet = false; toggleWeb() })
+                RowItem("Add from the web", "Keep one page you name, or a Wikipedia article, with this chat", NiteIcons.Description,
                     onClick = { toolsSheet = false; webDialog = true })
                 RowItem("Saved prompts", "Or type / in the message field", NiteIcons.Bolt,
                     onClick = { toolsSheet = false; draft.setTextAndPlaceCursorAtEnd("/") })
@@ -623,19 +692,36 @@ private fun Composer(
     onTools: () -> Unit,
     onSend: () -> Unit,
     ready: Boolean,
+    files: List<Document>,
+    reading: String?,
+    openFile: (SentFile) -> Unit,
+    removeFile: (Document) -> Unit,
     keyboardProgress: () -> Float,
     focusRequester: FocusRequester,
     effort: AnnotatedString,
     onEffort: () -> Unit,
+    web: Boolean,
+    onWeb: () -> Unit,
+    withFiles: Boolean,
     onLive: (() -> Unit)? = null,
+    onDictate: () -> Unit,
+    dashed: () -> Float,
 ) {
     val colors = MaterialTheme.colorScheme
     val contentColor = colors.onSurface
     val surface = chromeSurface()
+    val filesWaiting = files.isNotEmpty()
+    // Reference: with a file in it the box stands open, whether or not the keyboard is up.
+    val opened = animateFloatAsState(if (filesWaiting || reading != null) 1f else 0f, if (LocalReducedMotion.current) snap() else tween(220), label = "files")
+    val keyboard = keyboardProgress
+    @Suppress("NAME_SHADOWING") val keyboardProgress = remember(keyboard) { { maxOf(keyboard(), opened.value) } }
     // Reference: as the keyboard rises the field moves above a tools row, so the composer grows to two rows.
     val inputPadding = rememberComposerPadding(keyboardProgress, collapsed = 56.dp, expanded = 14.dp, expandedBottom = 48.dp)
     val empty by remember(draft) { derivedStateOf { draft.text.isEmpty() } }
-    val canSend by remember(draft) { derivedStateOf { draft.text.isNotBlank() } }
+    val typed by remember(draft) { derivedStateOf { draft.text.isNotBlank() } }
+    val canSend = typed || filesWaiting
+    // Voice typing stands beside another button when there is one: Live, or Send for files that wait.
+    val beside = onLive != null || filesWaiting
     val shape = NiteChrome.composerShape
     // Reference: closing the keyboard also drops focus, so no cursor is left beside the re-centred hint.
     // Read at placement, so the hint glides from start (keyboard up) to centre (down) without recomposing.
@@ -672,11 +758,12 @@ private fun Composer(
         }
     }
     Surface(
-        modifier = Modifier.testTag("floating-composer").clip(shape),
+        modifier = Modifier.testTag("floating-composer").clip(shape).temporaryOutline(shape, colors.outlineVariant, colors.onSurfaceVariant, dashed),
         shape = shape,
-        border = colors.chromeBorder(),
         color = surface,
     ) {
+        Column {
+        if (filesWaiting || reading != null) WaitingFiles(files, reading, openFile, removeFile)
         Box(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp)) {
             BasicTextField(
                 state = draft,
@@ -691,7 +778,7 @@ private fun Composer(
                     // "A", to the start as the composer grows: one motion on the keyboard's own progress, both ways.
                     Layout(
                         content = {
-                            if (empty) Text("Ask NiteLM", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
+                            if (empty) Text(if (web && !withFiles) "Ask with web search" else "Ask NiteLM", maxLines = 1, overflow = TextOverflow.Ellipsis, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
                             field()
                         },
                         modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp).padding(vertical = 10.dp),
@@ -713,21 +800,36 @@ private fun Composer(
             )
             // Reference: the model and its effort appear beside "+" as the composer opens, fading in from a blur.
             // Composed only while it can be seen: even transparent, it would sit over the field and take its taps.
-            if (chipVisible) Text(
-                effort,
-                Modifier.align(Alignment.BottomStart).padding(start = NiteChrome.actionTarget + 4.dp)
-                    .heightIn(min = NiteChrome.actionTarget).wrapContentHeight()
+            if (chipVisible) Row(
+                Modifier.align(Alignment.BottomStart).padding(start = NiteChrome.actionTarget + 4.dp, end = if (beside && !generating && !typed) 100.dp else 52.dp)
                     .graphicsLayer {
                         val p = keyboardProgress()
                         alpha = p
                         val blur = (1f - p) * 8.dp.toPx()
                         renderEffect = if (blur > .5f && chipBlur) BlurEffect(blur, blur, TileMode.Decal) else null
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    effort,
+                    Modifier.weight(1f, fill = false).heightIn(min = NiteChrome.actionTarget).wrapContentHeight()
+                        .clip(CircleShape).clickable(onClickLabel = "Change model or answer style", onClick = onEffort)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = colors.onSurface,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                IconToggleButton(web, { onWeb() }, Modifier.size(NiteChrome.actionTarget)) {
+                    Box(Modifier.size(34.dp).clip(CircleShape).background(if (web) colors.primary else Color.Transparent), contentAlignment = Alignment.Center) {
+                        Icon(NiteIcons.Language, "Web search", Modifier.size(20.dp), tint = if (web) colors.onPrimary else colors.onSurfaceVariant)
                     }
-                    .clip(CircleShape).clickable(onClickLabel = "Change model or answer style", onClick = onEffort)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                style = MaterialTheme.typography.bodyLarge,
-                color = colors.onSurface,
-                maxLines = 1,
+                }
+            }
+            // Voice typing takes the send button's place while nothing is typed, or stands beside Live once there is room.
+            if (!generating && !typed && (!beside || chipVisible)) ActionIcon(
+                NiteIcons.Mic, "Voice typing", onDictate,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = if (beside) 48.dp else 0.dp)
+                    .graphicsLayer { if (beside) alpha = keyboardProgress() },
             )
             // Reference: with nothing typed, the send button's place starts a voice conversation.
             if (!generating && !canSend && onLive != null) FilledIconButton(
@@ -750,6 +852,7 @@ private fun Composer(
                 )
             }
         }
+        }
     }
 }
 @Composable
@@ -771,6 +874,9 @@ private fun ChatScreen(
     onMode: () -> Unit,
     go: (Destination) -> Unit,
     setDraft: (String) -> Unit,
+    onLookUp: () -> Unit,
+    onEdit: (Message) -> Unit,
+    openFile: (SentFile) -> Unit,
     onNewChat: (() -> Unit)? = null,
 ) {
     val topPadding = LocalPageTopPadding.current
@@ -795,6 +901,8 @@ private fun ChatScreen(
         conversation?.messages.orEmpty().filterNot { it.id == state.streamingId }
     }
     val colors = MaterialTheme.colorScheme
+    val reading by vm.reader.reading.collectAsStateWithLifecycle()
+    val files by vm.library.state.collectAsStateWithLifecycle()
     // Each answer's measured stages and reasoning: live while it is produced, then folded above it.
     val traces = vm.traces
     val list = key(conversation?.id) { rememberLazyListState() }
@@ -874,7 +982,13 @@ private fun ChatScreen(
             contentPadding = messagePadding,
             verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
-            item("mode") { modeControl() }
+            item("mode") {
+                Column {
+                    if (conversation.temporary) Text("Temporary chat · not saved", Modifier.padding(horizontal = 12.dp),
+                        style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
+                    modeControl()
+                }
+            }
             if (state.model == null) item("model") { modelAction() }
             items(visibleMessages, key = { it.id }, contentType = { it.user }) { message ->
                 val canRetry = !state.generating && !state.modelBusy && !state.storageError &&
@@ -887,15 +1001,26 @@ private fun ChatScreen(
                     canRegenerate = canRetry,
                     canContinue = canRetry && !message.user && !message.demo && message.incomplete,
                     continueResponse = vm::continueResponse,
-                    branch = if (state.generating) null else ({ setDraft(""); vm.branch(conversation.id, message.id) }),
+                    branch = if (state.generating || conversation.temporary) null else ({ setDraft(""); vm.branch(conversation.id, message.id) }),
                     bookmarked = conversation.bookmarked,
                     regenerate = vm::regenerate,
+                    openFile = openFile,
+                    edit = if (message.user && message.text.isNotBlank() && !state.generating) ({ onEdit(message) }) else null,
+                    reading = reading == message.id,
+                    readAloud = { vm.reader.toggle(message.id, message.text) },
+                    organize = !conversation.temporary,
                     toggleBookmark = { vm.modify(conversation.id) { it.copy(bookmarked = !it.bookmarked) } },
                     manage = { go(Destination.Branches) },
                     notice = vm::notice,
                 ) }
                 if (!message.user && conversation.messages.last().id == message.id) conversation.messages.getOrNull(conversation.messages.size - 2)?.takeIf { it.user }?.let {
                     PhoneActionCard(it.text, conversation.updatedAt, vm::notice)
+                    // The model alone cannot know today's news: offer to look, where the person will miss it.
+                    if (canRetry && !state.web && asksForNews(it.text) && files.documents.none { d -> conversation.id in d.chats }) TextButton(onLookUp, Modifier.offset(x = (-12).dp)) {
+                        Icon(NiteIcons.Language, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Look this up on the web")
+                    }
                 }
                 }
             }
@@ -937,6 +1062,11 @@ private fun MessageView(
     branch: (() -> Unit)?,
     bookmarked: Boolean,
     regenerate: () -> Unit,
+    openFile: (SentFile) -> Unit,
+    edit: (() -> Unit)?,
+    reading: Boolean,
+    readAloud: () -> Unit,
+    organize: Boolean,
     toggleBookmark: () -> Unit,
     manage: () -> Unit,
     notice: (String) -> Unit,
@@ -966,14 +1096,15 @@ private fun MessageView(
             shape = RoundedCornerShape(20.dp),
             border = MaterialTheme.colorScheme.chromeBorder(),
         ) {
-            DropdownMenuItem(text = { Text("Copy") }, onClick = { menu = false; copy() })
+            if (message.text.isNotBlank()) DropdownMenuItem(text = { Text("Copy") }, onClick = { menu = false; copy() })
+            if (edit != null) DropdownMenuItem(text = { Text("Edit") }, onClick = { menu = false; edit() })
             if (!message.user && !message.demo) {
                 DropdownMenuItem(text = { Text("Report AI response") }, onClick = {
                     menu = false
                     reporting = true
                 })
             }
-            DropdownMenuItem(text = { Text("Share") }, onClick = { menu = false; share() })
+            if (message.text.isNotBlank()) DropdownMenuItem(text = { Text("Share") }, onClick = { menu = false; share() })
             if (!message.user) DropdownMenuItem(text = { Text("Save or send") }, onClick = { menu = false; using = true })
             if (canRegenerate) DropdownMenuItem(text = { Text(if (message.user) "Retry response" else "Regenerate") },
                 onClick = { menu = false; regenerate() })
@@ -981,15 +1112,21 @@ private fun MessageView(
                 onClick = { menu = false; continueResponse() })
             if (branch != null) DropdownMenuItem(text = { Text("Branch from here") },
                 onClick = { menu = false; branch() })
-            DropdownMenuItem(text = { Text(if (bookmarked) "Remove bookmark" else "Bookmark conversation") },
+            if (organize) DropdownMenuItem(text = { Text(if (bookmarked) "Remove bookmark" else "Bookmark conversation") },
                 onClick = { menu = false; toggleBookmark() })
-            DropdownMenuItem(text = { Text("Manage conversation") }, onClick = { menu = false; manage() })
+            if (organize) DropdownMenuItem(text = { Text("Manage conversation") }, onClick = { menu = false; manage() })
         }
     }
     if (message.user) {
         // Right-aligned bubble; long press opens the message actions.
-        Column(Modifier.fillMaxWidth().padding(start = 72.dp), horizontalAlignment = Alignment.End) {
-            Box {
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+            // Reference: a file is the message itself, across the chat; any words follow in their bubble.
+            message.files.forEach { file ->
+                SentFileCard(file, userBubble(), { openFile(file) }) { haptics.performHapticFeedback(HapticFeedbackType.LongPress); menu = true }
+                Spacer(Modifier.height(8.dp))
+            }
+            if (message.text.isBlank()) Box { menuContent() }
+            else Box(Modifier.padding(start = 72.dp)) {
                 Text(
                     message.text,
                     Modifier.semantics { contentDescription = "$label: ${message.text}" }
@@ -1007,14 +1144,13 @@ private fun MessageView(
         }
     } else Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         SelectionContainer { RichText(message.text) }
-        if (message.sources.isNotEmpty()) Text("From " + message.sources.joinToString(", "), style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (message.sources.isNotEmpty()) Sources(message.sources, notice)
         if (message.incomplete) Text("Incomplete response", color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.labelMedium)
         Row(Modifier.offset(x = (-10).dp), verticalAlignment = Alignment.CenterVertically) {
             val action = Modifier.size(40.dp, 48.dp)
             ActionIcon(NiteIcons.ContentCopy, "Copy response", ::copy, modifier = action)
-            ActionIcon(NiteIcons.Share, "Share response", ::share, modifier = action)
+            ActionIcon(if (reading) NiteIcons.Stop else NiteIcons.ReadAloud, if (reading) "Stop reading" else "Read aloud", readAloud, modifier = action)
             if (canRegenerate) ActionIcon(NiteIcons.Refresh, "Regenerate", regenerate, modifier = action)
             Box {
                 ActionIcon(NiteIcons.MoreVert, "Message actions", { menu = true }, modifier = action)

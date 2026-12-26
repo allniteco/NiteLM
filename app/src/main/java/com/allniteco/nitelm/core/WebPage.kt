@@ -3,6 +3,7 @@ package com.allniteco.nitelm.core
 import android.text.Html
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URISyntaxException
@@ -87,6 +88,18 @@ private fun article(topic: String): Pair<String, String> {
     } catch (_: JSONException) { throw IOException("Wikipedia sent an unexpected answer") }
 }
 
+/** All of [input], unless it is larger than any page of text. */
+internal fun readAtMost(input: InputStream): ByteArray {
+    val bytes = ByteArrayOutputStream()
+    val buffer = ByteArray(32 * 1024)
+    while (true) {
+        val n = input.read(buffer)
+        if (n < 0) return bytes.toByteArray()
+        bytes.write(buffer, 0, n)
+        if (bytes.size() > MAX_PAGE) throw IOException("That page is too large to read")
+    }
+}
+
 private fun fetch(address: String): String {
     var next = address
     repeat(6) {
@@ -106,17 +119,7 @@ private fun fetch(address: String): String {
             if (status != 200) throw IOException(if (status == 404) "There is no page at that address" else "That page could not be opened ($status)")
             val type = connection.contentType.orEmpty().lowercase()
             if (type.isNotEmpty() && listOf("text/", "json", "xml").none { it in type }) throw IOException("That address is not a page of text. Download the file and add it instead.")
-            val bytes = ByteArrayOutputStream()
-            connection.inputStream.use { input ->
-                val buffer = ByteArray(32 * 1024)
-                while (true) {
-                    val n = input.read(buffer)
-                    if (n < 0) break
-                    bytes.write(buffer, 0, n)
-                    if (bytes.size() > MAX_PAGE) throw IOException("That page is too large to read")
-                }
-            }
-            return plainText(bytes.toByteArray())
+            return plainText(connection.inputStream.use(::readAtMost))
         } catch (e: IllegalArgumentException) {
             throw IOException("That page could not be opened", e)
         } finally {
