@@ -59,13 +59,14 @@ Keenable's keyless access is free and limited per IP address, and its terms are 
 
 ## Build record
 
-Built again 2026-12-27 at 23:04, with better web search and picture reading made fast enough for a phone (all in `LIVE_LEDGER.md`) and everything before them. Sign from this code, not from an earlier copy.
+Built again 2026-12-28 at 00:51 (the last change, the typed opening title, is NOT TESTED yet), with the new look (Crescent icon, Moonrise opening, New moon mascot), better web search and picture reading made fast enough for a phone (all in `LIVE_LEDGER.md`) and everything before them. Sign from this code, not from an earlier copy.
 
-- Unsigned bundle: 21,745,008 bytes, SHA-256 `920cf12dc57a7f43531c0d22427c2bd85489da5413bf4949ae81af84edb1991c`. Android Studio builds its own
+- Unsigned bundle: 21,946,998 bytes, SHA-256 `dde2d04067060bea5132f4a48dedd1988b626c3dde52dfcc83a267d144dfdc0d`. Android Studio builds its own
   copy when signing, so the signed file has another hash; compare the signer instead (`docs/PHASE_08_RELEASE.md`).
-- 178 unit tests passed, none skipped. Release lint: 0 errors. Bundle valid (bundletool 1.18.3), ARM64 only, 16 KB aligned, no microphone, camera or photo
+- 178 unit tests passed, none skipped. Release lint: 0 errors. ARM64 only. Checked on the build of 23:04 and not repeated, as only drawings and the mascot changed since: bundle valid (bundletool 1.18.3), 16 KB aligned, no microphone, camera or photo
   permission. The native engine has a new part (`libmtmd.so`, for pictures), so it is no longer identical to 1.0.1.
-- 30 device tests passed on the emulator with the debug build of this code.
+- 30 device tests passed on the emulator with the debug build before the new look. After it, on the phone in a separate copy: NavigationTest (17, one skipped: it needs saved chats),
+  ConversationStorageTest and LocalSettingsTest (5), and both mascot tests. Picture and web page tests were not repeated.
 - This release build on the emulator, ARM64 run through translation, test-signed, installed over an earlier 1.1.0 copy: the saved chat was kept, the 205 MB picture part was downloaded in the
   app, a photo shared from Google Photos arrived, and "What breed of dog is this?" was answered with Labrador Retriever (279 s through translation, which says nothing about a phone). The answer
   ended with a false remark about the World Cup, taken from the older question in that chat. All of this was on the build of 15:46, before the smaller picture part
@@ -77,4 +78,4 @@ Built again 2026-12-27 at 23:04, with better web search and picture reading made
 - Phone (debug copy of the same code): web search in Fast mode was wrong at first and is fixed; five of five answers right, median 6.5 s (`LIVE_LEDGER.md`).
 
 Not done: the release build itself has not run on a phone, only the debug copy, and the update signed by Google Play is untested.
-Store pictures 1, 3 and 8 still show the avatar with its old smile.
+The Play Store icon and store pictures 1, 3 and 8 still show the old face. The new 512 px icon is `NiteLM-assets/icon-options/NiteLM-play-icon-512.png`.

@@ -762,6 +762,26 @@ With the owner's yes, on the CPH2719 (Dimensity MT6897, 8 GB), debug build, `Pic
 - The 54 chats and the models were untouched throughout; the test copies were removed. The 0.8B's picture part was left in place.
 - **UNVERIFIED:** the release build on a phone; the 2B on the phone with the published file (timed with the one converted here); the 4B picture part at all; photos taken with this phone; many pictures in a row.
 
+## New look, checked on the phone (2026-12-28)
+
+Owner's choice: Crescent as the app icon, New moon as the mascot, Moonrise as the welcome (the app has no welcome page, so it is the opening screen), Wink and Side glance as playful expressions.
+Drawn by `tools/brand/gen_brand.py`; the mascot is drawn live in `PeekBot.kt`, its eyes laid on a ball. Dark on a light screen, light on a dark one.
+
+- CPH2719, light theme, 27 % battery, 30.6 °C: four cold starts photographed (28 pictures). The moon rises, turns, blinks and fades into Home's mascot in the same place. No jump seen, but screenshots are too
+  sparse to count dropped frames. (Replaced the same night, below.)
+- Mascot tests in both themes: 12 faces each, the ball never moved or changed size. A tap winks, the next tap glances aside.
+- Chats and models unchanged (same SHA-256 before and after). Test copies removed.
+- `screenrecord` does not work through adb on this phone: it cannot write files, and streaming hung. Two idle recorder processes could not be ended and stay until the phone restarts. Use bursts of `screencap -p`.
+- **One motion from icon to Home**, later the same night: the opening follows the app's theme. It starts as the icon's Crescent, dips behind the horizon, looks up (Moonrise), rises while its phase completes
+  (new moon on light, full moon on dark), blinks and is Home's bot: same size, face, place and background, so nothing fades. The mascot is 120 dp wide on Home, it was 96.
+- Handover, separate copy, light, 9 cold starts: 1,152 to 1,183 ms after the opening begins (it lasts 1,050). First drawn frame of the owner's app, which has chats to load: 1,301 to 1,446 ms, 5 starts; it blinks if it waits longer.
+  All debug builds. Pictures: about 50 in each theme. Dropped frames were not counted.
+- Defect found and fixed while building it: Android 13+ reports an animated icon's whole length, so extra blinks made Home come 3 s late (4,035 ms). MainActivity now waits for its own fixed INTRO.
+- **Opening changed again, built but NOT TESTED** (owner: "do not test anything"). The checks above are of the version before it. The horizon line that cut the ball is gone: the Crescent rolls down looking up, floats up
+  past its place and settles while its phase completes. "NiteLM by AllNite Co." is then typed under the bot at a terminal prompt with a block cursor, holds, and each letter flickers into code and falls away as 0s and 1s (a typewriter and dust version came first; the owner saw it and asked for this, then found the letters unclear: 20 dp bold was tried and rejected; now JetBrains Mono Regular (OFL, license bundled), 18 dp, on whole pixels); the bot smiles while it falls; only then does Home come in. Chats and the last
+  used model load behind it. Then the owner asked for "super fast": intro 1,050 to 480 ms, title about 4.0 to 1.2 s (typing, 350 ms to read, 500 ms ending), and the title no longer waits for the model. Android 12 and newer only. UNVERIFIED: all of it on a phone, both themes, smoothness, and the mascot tests with it.
+- **UNVERIFIED:** a start by tapping the icon by hand, the opening on Android 8 to 11, the one-colour themed icon and the notification icon on a screen, the release build.
+
 ## Hypotheses to test (from research, unverified)
 
 - A6: the platform echo canceller likely has no proper reference in MODE_NORMAL with USAGE_ASSISTANT; candidate fix is

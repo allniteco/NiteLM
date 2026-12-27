@@ -99,7 +99,7 @@ internal fun EmptyHome(
         ) {
             PeekBot(
                 // Required: no keyboard, window or text size may make it smaller.
-                Modifier.requiredSize(144.dp, 128.dp),
+                Modifier.requiredSize(180.dp, 160.dp),
                 when {
                     state.modelBusy -> BotActivity.LoadingModel
                     typing -> BotActivity.Typing

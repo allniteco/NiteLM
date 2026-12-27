@@ -120,6 +120,8 @@ class LiveStageShots {
         Thread.sleep(2500)
         press(1); Thread.sleep(700); save("face-$name-tap")
         Thread.sleep(2200)
+        press(1); Thread.sleep(700); save("face-$name-next-tap")
+        Thread.sleep(2200)
         press(2); Thread.sleep(700); save("face-$name-two-taps")
         Thread.sleep(2600)
         press(4); Thread.sleep(450); save("face-$name-many-taps")

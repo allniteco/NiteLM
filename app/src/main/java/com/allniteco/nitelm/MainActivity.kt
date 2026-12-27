@@ -29,6 +29,8 @@ class MainActivity : ComponentActivity() {
     private val handoff = LaunchHandoff()
     private var exitStarted = false
 
+    private companion object { /** Milliseconds until the opening rests on Home's bot (tools/brand/gen_brand.py). */ const val INTRO = 480 }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -118,9 +120,10 @@ class MainActivity : ComponentActivity() {
                 splash.remove()
                 return@setOnExitAnimationListener
             }
-            // Lets the intro finish before handing over, even when the app is ready sooner.
+            // Lets the intro finish before handing over, even when the app is ready sooner. Its length is INTRO, not Android's
+            // iconAnimationDuration: that also counts the blinks it goes on with while a slow start keeps it waiting.
             val introLeft = (splash.iconAnimationStart?.toEpochMilli() ?: 0L) +
-                ((splash.iconAnimationDuration?.toMillis() ?: 0L) * (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) ValueAnimator.getDurationScale()
+                (INTRO * (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) ValueAnimator.getDurationScale()
                 else android.provider.Settings.Global.getFloat(contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f))).toLong() -
                 System.currentTimeMillis()
             var gone = false
@@ -135,7 +138,7 @@ class MainActivity : ComponentActivity() {
                 splash.animate().alpha(0f).setDuration(240).setInterpolator(easing).withEndAction { splash.remove() }.start()
             }
             icon.postDelayed({
-                // The opening bot sits centred in the icon and is as large as Home's (tools/splash/gen_splash.py):
+                // The opening bot sits centred in the icon and is as large as Home's (tools/brand/gen_brand.py):
                 // Home's bot takes over from exactly there.
                 val at = IntArray(2).also(icon::getLocationInWindow)
                 handoff.arrival = LaunchArrival(

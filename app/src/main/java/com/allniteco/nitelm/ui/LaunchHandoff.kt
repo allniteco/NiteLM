@@ -19,7 +19,7 @@ class LaunchArrival(val center: Offset, val shown: () -> Unit)
 /**
  * Carries the opening animation's bot over to the Home screen bot. While [awaiting], Home's bot stays hidden under
  * the opening screen; once [arrival] is set it draws itself exactly over the opening bot, calls [LaunchArrival.shown]
- * (which removes the opening screen) and glides into its place.
+ * (which removes the opening screen), waits while the [title] is written under it and glides into its place.
  */
 @Stable
 class LaunchHandoff {
@@ -27,6 +27,12 @@ class LaunchHandoff {
     var arrival by mutableStateOf<LaunchArrival?>(null)
     /** How far the bot has glided home, 0 to 1: the rest of Home fades in with it, so nothing shows under the bot. */
     var settle by mutableFloatStateOf(1f)
+    /** Top centre of the title under the bot, in window pixels, while it is on screen (see LaunchTitle). */
+    var title by mutableStateOf<Offset?>(null)
+    /** How much of the title is typed, 0 to 1; the bot's eyes read along. */
+    var typed by mutableFloatStateOf(0f)
+    /** True once the title falls apart: the bot smiles at it. */
+    var leaving by mutableStateOf(false)
 }
 
 val LocalLaunchHandoff = staticCompositionLocalOf<LaunchHandoff?> { null }

@@ -1,10 +1,10 @@
 <resources>
     <style name="Theme.NiteLM" parent="Base.Theme.NiteLM">
-        <item name="android:windowBackground">#FFFFFF</item>
+        <item name="android:windowBackground">#F9F9F9</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
-        <item name="android:windowSplashScreenBackground">#FFFFFF</item>
+        <item name="android:windowSplashScreenBackground">#F9F9F9</item>
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/native_launch_mark</item>
-        <item name="android:windowSplashScreenAnimationDuration">1050</item>
+        <item name="android:windowSplashScreenAnimationDuration">480</item>
     </style>
 </resources>

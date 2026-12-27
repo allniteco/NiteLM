@@ -6,4 +6,6 @@ Other models offered in the Model Store belong to their makers and have their ow
 
 The makers' marks shown beside models come from Lobe Icons, copyright (c) 2023 LobeHub, under the MIT License. The license is included in this directory. Names and logos are trademarks of their owners. They only show who made a model and do not mean that its maker endorses NiteLM.
 
+The opening title is set in JetBrains Mono, copyright 2020 The JetBrains Mono Project Authors, under the SIL Open Font License 1.1. The license is included in this directory.
+
 Articles added through "Add from the web" come from Wikipedia and are available under the Creative Commons Attribution-ShareAlike License.

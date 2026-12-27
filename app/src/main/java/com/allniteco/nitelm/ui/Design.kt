@@ -85,7 +85,7 @@ internal fun NiteTheme(p: Preferences, tint: Tint = Tint.Tide, content: @Composa
 @Composable
 fun Mark(size: Dp = 38.dp) {
     Image(
-        painterResource(if (LocalDarkAppearance.current) R.drawable.brand_mark_dark else R.drawable.brand_mark),
+        painterResource(R.drawable.brand_mark),
         "NiteLM logo",
         Modifier.size(size).clip(ContinuousRoundedShape(size / 4)),
     )

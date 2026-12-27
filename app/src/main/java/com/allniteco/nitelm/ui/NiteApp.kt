@@ -620,6 +620,7 @@ fun NiteApp(
                 ChatSearch(state.conversations, searchPlace, searching, state.preferences.reducedMotion, { openChat(it); searching = false }, { searching = false }) { searchShown = false }
             }
             viewing?.let { Box(Modifier.fillMaxSize().zIndex(2f)) { FileViewer(it, vm.library) { viewing = null } } }
+            LocalLaunchHandoff.current?.let { Box(Modifier.zIndex(3f)) { LaunchTitle(it) } }
             if (legacyLaunch) {
                 AnimatedVisibility(
                     visible = !state.ready,
@@ -631,7 +632,7 @@ fun NiteApp(
                         Image(
                             painterResource(if (LocalDarkAppearance.current) R.drawable.launch_mark_dark else R.drawable.launch_mark),
                             contentDescription = null,
-                            modifier = Modifier.size(88.dp),
+                            modifier = Modifier.size(288.dp),
                         )
                     }
                 }
