@@ -1,6 +1,7 @@
 package com.allniteco.nitelm.ui
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import androidx.activity.compose.BackHandler
@@ -26,8 +27,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -39,13 +43,20 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.allniteco.nitelm.core.Document
 import com.allniteco.nitelm.core.Library
+import com.allniteco.nitelm.core.NiteViewModel
 import com.allniteco.nitelm.core.PAGE_BREAK
 import com.allniteco.nitelm.core.SentFile
-import com.allniteco.nitelm.core.fileStarters
+import com.allniteco.nitelm.core.UiState
+import com.allniteco.nitelm.distribution.DownloadPhase
+import com.allniteco.nitelm.distribution.ModelCatalog
+import com.allniteco.nitelm.distribution.ModelDownload
+import com.allniteco.nitelm.core.SavedPrompt
 import java.io.File
 import java.io.IOException
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -82,7 +93,7 @@ private fun FileKind(name: String) {
 
 /** The files that wait in the message box, and the one being read. */
 @Composable
-internal fun WaitingFiles(files: List<Document>, reading: String?, open: (SentFile) -> Unit, remove: (Document) -> Unit) {
+internal fun WaitingFiles(files: List<Document>, reading: String?, picture: (String) -> File?, open: (SentFile) -> Unit, remove: (Document) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val card = Modifier.width(124.dp).heightIn(min = 120.dp)
     val shape = RoundedCornerShape(20.dp)
@@ -90,7 +101,9 @@ internal fun WaitingFiles(files: List<Document>, reading: String?, open: (SentFi
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         files.forEach { file ->
             Box {
-                Column(card.clip(shape).border(colors.chromeBorder(), shape)
+                if (file.picture) Thumbnail(picture(file.id), file.name, Modifier.size(124.dp).clip(shape).border(colors.chromeBorder(), shape)
+                    .clickable(onClickLabel = "Open the picture") { open(SentFile(file.id, file.name)) })
+                else Column(card.clip(shape).border(colors.chromeBorder(), shape)
                     .clickable(onClickLabel = "Open the file") { open(SentFile(file.id, file.name)) }.padding(12.dp)) {
                     FileKind(file.name)
                     Spacer(Modifier.height(8.dp))
@@ -115,14 +128,61 @@ internal fun WaitingFiles(files: List<Document>, reading: String?, open: (SentFi
 
 /** Ideas for a file that waits on the home screen, above the message box. */
 @Composable
-internal fun FileStarters(pick: (String) -> Unit) = Column(Modifier.padding(bottom = 12.dp)) {
+internal fun FileStarters(starters: List<SavedPrompt>, pick: (String) -> Unit) = Column(Modifier.padding(bottom = 12.dp)) {
     val icons = listOf(NiteIcons.Checklist, NiteIcons.History, NiteIcons.Layers)
-    fileStarters.forEachIndexed { index, starter ->
+    starters.forEachIndexed { index, starter ->
         Row(Modifier.fillMaxWidth().clip(NiteChrome.capsule).clickable { pick(starter.text) }.heightIn(min = NiteChrome.actionTarget).padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Icon(icons[index], null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(starter.name, Modifier.padding(start = 14.dp), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+    }
+}
+
+/** [file] small, cut to fill its place. */
+@Composable
+private fun Thumbnail(file: File?, name: String, modifier: Modifier) {
+    val small by produceState<Bitmap?>(null, file) {
+        value = withContext(Dispatchers.IO) { file?.let { BitmapFactory.decodeFile(it.path, BitmapFactory.Options().apply { inSampleSize = 2 }) } }
+    }
+    Box(modifier.background(selectedChrome()).semantics { contentDescription = "Picture $name" }) {
+        small?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+    }
+}
+
+/** A picture as part of the person's message. Reference: the picture itself, without a card around it. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun SentPicture(file: SentFile, picture: File?, open: () -> Unit, menu: () -> Unit) = Thumbnail(picture, file.name,
+    Modifier.size(200.dp).clip(RoundedCornerShape(20.dp))
+        .combinedClickable(onClickLabel = "Open the picture", onClick = open, onLongClickLabel = "Message actions", onLongClick = menu))
+
+/** Why the picture that waits cannot be read yet, and the way to change that. Nothing when it can. */
+@Composable
+internal fun PictureHelp(state: UiState, vm: NiteViewModel, goToModels: () -> Unit) {
+    val model = state.models.firstOrNull { it.sha256 == (state.model?.sha256 ?: state.rememberedModel) }
+    if (model == null || model.sha256 in state.seeing) return
+    val part = ModelCatalog.eyes[model.sha256]
+    Column(Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(RoundedCornerShape(20.dp)).background(selectedChrome()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (part == null) {
+            Text("${model.name} can't see pictures. Qwen3.5 0.8B, 2B and 4B can.", style = MaterialTheme.typography.bodyMedium)
+            TextButton(goToModels) { Text("Open Model Store") }
+            return@Column
+        }
+        val download by remember(part.sha256) { vm.download(part) }.collectAsStateWithLifecycle(ModelDownload())
+        val size = "${(part.bytes / 1e6).roundToInt()} MB"
+        val busy = download.phase == DownloadPhase.Downloading || download.phase == DownloadPhase.Queued || download.phase == DownloadPhase.Verifying
+        Text(when (download.phase) {
+            DownloadPhase.Downloading -> "Downloading picture reading: ${(download.bytes / 1e6).roundToInt()} of $size"
+            DownloadPhase.Queued -> "Picture reading is waiting for the network."
+            DownloadPhase.Verifying -> "Checking the download"
+            DownloadPhase.Failed -> download.message ?: "The download failed."
+            else -> "To read pictures, ${model.name} needs one more file: $size from Hugging Face. After that it works offline, and your pictures stay on this phone."
+        }, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodyMedium)
+        if (busy) LinearProgressIndicator({ (download.bytes.toFloat() / part.bytes).coerceIn(0f, 1f) }, Modifier.fillMaxWidth())
+        if (busy) TextButton({ vm.pauseDownload(part) }) { Text("Pause") }
+        else TextButton({ vm.startDownload(part) }) { Text(if (download.bytes > 0) "Resume" else "Download $size") }
     }
 }
 
@@ -172,6 +232,7 @@ private sealed interface Shown {
     data object Opening : Shown
     data object Gone : Shown
     class Pages(val pdf: PdfPages) : Shown
+    class Photo(val image: Bitmap) : Shown
     class Words(val parts: List<Pair<Int?, String>>) : Shown
 }
 
@@ -181,6 +242,10 @@ internal fun FileViewer(file: SentFile, library: Library, close: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     var shown by remember(file.id) { mutableStateOf<Shown>(Shown.Opening) }
     LaunchedEffect(file.id) {
+        if (file.picture) {
+            shown = withContext(Dispatchers.IO) { library.picture(file.id)?.let { BitmapFactory.decodeFile(it.path) } }?.let(Shown::Photo) ?: Shown.Gone
+            return@LaunchedEffect
+        }
         val pdf = withContext(Dispatchers.IO) {
             // A PDF this phone cannot draw still has its text.
             library.pdf(file.id)?.let { try { PdfPages(it) } catch (_: IOException) { null } catch (_: SecurityException) { null } }
@@ -218,6 +283,14 @@ internal fun FileViewer(file: SentFile, library: Library, close: () -> Unit) {
                 Text("This file is no longer on this phone.", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
             }
             is Shown.Pages -> Pages(now.pdf)
+            is Shown.Photo -> {
+                var zoom by remember { mutableFloatStateOf(1f) }
+                var move by remember { mutableStateOf(Offset.Zero) }
+                val pinch = rememberTransformableState { change, pan, _ -> zoom = (zoom * change).coerceIn(1f, 5f); move = if (zoom == 1f) Offset.Zero else move + pan }
+                Image(now.image.asImageBitmap(), file.name, Modifier.fillMaxSize().clipToBounds()
+                    .pointerInput(Unit) { detectTapGestures(onDoubleTap = { zoom = if (zoom > 1.2f) 1f else 2.5f; move = Offset.Zero }) }
+                    .transformable(pinch).graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = move.x; translationY = move.y })
+            }
             is Shown.Words -> SelectionContainer {
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp, 8.dp, 20.dp, 40.dp)) {
                     items(now.parts) { (page, text) ->

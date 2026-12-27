@@ -15,4 +15,5 @@
 - Alarms, timers and calendar events are recognised in plain English sentences only ("Set an alarm for 7 am"). Anything else goes to the model, which cannot set them. NiteLM fills in the Clock or Calendar app and cannot see whether the person then saved it there.
 - "Add from the web" reads the text of one public HTTPS page or one English Wikipedia article. Pages that need a sign-in, or that are drawn by scripts, have little or no text to read.
 - Small models can still get facts wrong when the answer is in the file they were given. The file is named under the answer so it can be checked.
-- Images and photos are not understood yet: that needs a second model file for each vision model.
+- Pictures are read by Qwen3.5 0.8B, 2B and 4B only, after downloading one more file for the model (116 to 367 MB). Small text, tables, code, Bangla and unfamiliar objects are often read wrong, and
+  it is not as accurate as ChatGPT or Claude. At most four pictures in one message. After several pictures only the latest message with pictures is seen. Live does not see pictures.

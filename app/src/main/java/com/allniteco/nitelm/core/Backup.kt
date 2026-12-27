@@ -10,7 +10,7 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 /*
- * A backup is one zip the person keeps where they like: the chats, the memories and the text of added files, in the same
+ * A backup is one zip the person keeps where they like: the chats, the memories, the text of added files and the pictures, in the same
  * form as in the app's own storage. Models are not in it; they are downloaded again.
  */
 
@@ -20,7 +20,7 @@ private const val FILES = "library/"
 private const val MAX_ENTRY = 256L * 1024 * 1024
 private const val MAX_TOTAL = 1024L * 1024 * 1024
 /** Files are kept under random ids; nothing else is taken from a zip, so no name in it can lead elsewhere. */
-private val fileId = Regex("[0-9A-Za-z-]{1,64}")
+private val fileId = Regex("""[0-9A-Za-z-]{1,64}(\.jpg)?""")
 
 internal fun writeBackup(context: Context, uri: Uri, chats: Snapshot, library: Library) {
     val (list, files) = library.backup()

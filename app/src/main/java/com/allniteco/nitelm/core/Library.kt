@@ -27,7 +27,7 @@ import org.json.JSONObject
 data class Memory(val id: String, val text: String, val project: String? = null)
 
 /** A file whose text NiteLM can look things up in: for one [project], or for the [chats] it was added to. */
-data class Document(val id: String, val name: String, val project: String?, val chats: Set<String>, val characters: Int)
+data class Document(val id: String, val name: String, val project: String?, val chats: Set<String>, val characters: Int) { val picture get() = isPicture(name) }
 
 /** A prompt the person reuses, offered when they type "/". */
 data class SavedPrompt(val name: String, val text: String)
@@ -43,7 +43,8 @@ data class LibraryData(
 ) {
     /** Files added to [chat] that go with its next message. */
     fun waitingFor(chat: Conversation?) = documents.filter { d -> chat != null && chat.id in d.chats && chat.messages.none { m -> m.files.any { it.id == d.id } } }
-    fun documentsFor(chat: Conversation) = documents.filter { chat.id in it.chats || (it.project != null && it.project == chat.project) }
+    /** Files with text to look things up in; pictures go to the model itself. */
+    fun documentsFor(chat: Conversation) = documents.filter { !it.picture }.filter { chat.id in it.chats || (it.project != null && it.project == chat.project) }
     fun memoriesFor(project: String) = memories.filter { it.project == null || it.project == project }
     /** Without the chats that [keep] refuses, and without files only they used. */
     fun withoutChats(keep: (String) -> Boolean) = copy(documents = documents.mapNotNull { d ->
@@ -77,6 +78,13 @@ internal val fileStarters = listOf(
     SavedPrompt("Create a short brief", "Write a short brief of this file: what it is for, the situation it describes, and what has to be done by when. Use only what the file says."),
     SavedPrompt("Find the deadlines", "What are the deadlines and dates in this file?"),
     SavedPrompt("Make it concise", "Sum up this file in one short paragraph. Use only what it says."),
+)
+
+/** What it offers for a picture that waits. */
+internal val pictureStarters = listOf(
+    SavedPrompt("Read the text in it", "Copy out all the text in this picture, exactly as written."),
+    SavedPrompt("Describe it", "Describe this picture in two or three sentences."),
+    SavedPrompt("Explain it", "What does this picture show, and what does it mean?"),
 )
 
 // ---------------------------------------------------------------- Looking things up
@@ -296,7 +304,7 @@ class Library(private val context: Context, private val scope: CoroutineScope, p
                     write(mutable.value)
                     // A file's text goes only once the list without it is safely stored.
                     val kept = mutable.value.documents.mapTo(mutableSetOf()) { it.id }
-                    before.documents.filter { it.id !in kept }.forEach { File(texts, it.id).delete(); File(texts, "${it.id}.pdf").delete(); cut.remove(it.id) }
+                    before.documents.filter { it.id !in kept }.forEach { File(texts, it.id).delete(); File(texts, "${it.id}.pdf").delete(); File(texts, "${it.id}.jpg").delete(); cut.remove(it.id) }
                 } catch (_: IOException) { notice("Could not save. Free some storage and try again.") }
             }
         }
@@ -326,13 +334,21 @@ class Library(private val context: Context, private val scope: CoroutineScope, p
     /** Reads [uri] and keeps its text for [chat] or [project]. */
     fun add(uri: Uri, chat: String?, project: String?) {
         val name = try { displayName(uri) } catch (_: Exception) { "File" }
-        add(name, chat, project) { id -> name to documentText(context, uri, File(texts, "$id.pdf")) }
+        // Only a chat can use a picture: a project's files are looked through as text.
+        if (chat != null && isImage(context, uri)) add(name, chat, null) { id ->
+            savePicture(context, uri, File(texts, "$id.jpg"))
+            // The camera's own copy, with place and time in it, does not stay.
+            if (uri.authority == "${context.packageName}.camera") context.contentResolver.delete(uri, null, null)
+            name.substringBeforeLast('.') + ".jpg" to ""
+        } else add(name, chat, project) { id -> name to documentText(context, uri, File(texts, "$id.pdf")) }
     }
 
     /** The text kept of a file; null when it is gone. */
     internal suspend fun text(id: String): String? = withContext(Dispatchers.IO) { try { File(texts, id).readText() } catch (_: IOException) { null } }
     /** The PDF itself, to look at; null for other files and for those added before it was kept. */
     internal fun pdf(id: String): File? = File(texts, "$id.pdf").takeIf { it.isFile }
+    /** A picture as NiteLM keeps it; null when it is gone. */
+    internal fun picture(id: String): File? = File(texts, "$id.jpg").takeIf { it.isFile }
     fun remove(id: String) = change { d -> d.copy(documents = d.documents.filter { it.id != id }) }
 
     /** One web page, or the Wikipedia article on a topic, kept as a file on this phone. */
@@ -395,14 +411,14 @@ class Library(private val context: Context, private val scope: CoroutineScope, p
     internal fun backup(): Pair<ByteArray, List<Pair<String, File>>> {
         if (!readable) throw IOException("Memories and files are unavailable")
         val data = mutable.value
-        return encode(data) to data.documents.map { it.id to File(texts, it.id) }.filter { it.second.isFile }
+        return encode(data) to data.documents.flatMap { d -> listOfNotNull(d.id, "${d.id}.jpg".takeIf { d.picture }) }.map { it to File(texts, it) }.filter { it.second.isFile }
     }
 
     /** Adds what [saved] has and this phone does not; [files] holds its files' texts by id. Nothing here is overwritten. */
     internal fun restore(saved: LibraryData, files: Map<String, File>) {
         if (!readable || (!texts.isDirectory && !texts.mkdirs())) throw IOException("Memories and files are unavailable")
         val here = mutable.value.documents.mapTo(mutableSetOf()) { it.id }
-        saved.documents.forEach { d -> if (d.id !in here) files[d.id]?.copyTo(File(texts, d.id), overwrite = true) }
+        saved.documents.forEach { d -> if (d.id !in here) listOf(d.id, "${d.id}.jpg").forEach { name -> files[name]?.copyTo(File(texts, name), overwrite = true) } }
         change { it.withRestored(saved, files.keys) }
     }
 

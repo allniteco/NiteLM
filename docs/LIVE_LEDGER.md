@@ -701,6 +701,67 @@ The owner put one PDF (7 pages, about 11,000 characters) into ChatGPT, Claude an
   the field. The ghost is NiteLM's own drawing. Device tests for both passed on the emulator. Opening was looked at frame by frame on the phone (CPH2719); leaving and the search animation were not.
 - 171 unit tests passed; none is new for this work. The full navigation run had two failures (Chat tools, search) and was cut short; the search test passed on its own afterwards. No full run since.
 
+## Better web search and picture reading (2026-12-27, afternoon)
+
+The owner found web search too weak and asked for picture reading. The phone was used only for the Chat tools test below; everything else is from the PC and the emulator.
+
+- **Web search:** questions about news carry today's date, pages in another script are passed over, and the passage that answers the question is chosen instead of the page's opening.
+  76 questions with known answers on saved results: the text given to the model held the answer in 76 of 76.
+- **Answers, Qwen3.5-0.8B Q4_K_M on the PC, one seed:** 70 of 76 by pattern with the room Fast has (350 tokens), 73 of 76 with the default room (700); one of those three misses is only a spelling
+  (Khasru, Khosru). Read by eye at 700, about 72 are right in the main point and several of those have a wrong side detail. Clear errors: Real Madrid's last match, the independence of Bangladesh
+  (gave the 1972 recognition), vitamin D (contradicts itself), UN headquarters (no New York). The wording was tuned on part of these questions, so this is not an independent score.
+- **Pictures:** Qwen3.5 0.8B, 2B and 4B read them with one more file each (`mmproj-F16.gguf`, pinned by SHA-256), through llama.cpp's mtmd library. The picture part is loaded only while a prompt is read.
+  Pictures are kept upright, at most 1600 pixels, without camera data. No photo or camera permission. A question sent with a picture is not looked up on the web.
+
+| 33 questions, greedy, PC, 6 threads | Right | Median reading time |
+| --- | --- | --- |
+| 0.8B, up to 1024 tokens a picture (used) | 29 | 4.6 s |
+| 0.8B, up to 512 | 26 | 2.3 s |
+| 2B, up to 1024 | 31 | 9.5 s |
+
+  Most of the 33 are clean drawn pictures and nine are Wikimedia photos; real phone photos will be harder. 0.8B misses: a comparison in a table, a code bug, Bangla, an ancient stone.
+- **Follow-up questions** start after the picture. Emulator, native engine asked directly: 118 of 157 tokens reused, about 3 s instead of 12, every token and score the same as from scratch, and another
+  picture is not mixed up with it. Phones under 6 GB keep nothing between questions, by design, so they read the picture again.
+- **Tests:** 177 unit tests. Emulator (Android 15, x86_64 debug build): PictureDeviceTest 4, NavigationTest 17 (two of them run separately, as they need no model or a saved chat), ConversationStorageTest 4,
+  LocalSettingsTest 1, WebPageDeviceTest 4, all passed. Repeated on the final code. One run in between had 10 NavigationTest failures: a picture left waiting in
+  the message box hides the home greeting the tests look for (by design). With it removed, the same build passed. Start NavigationTest with an empty message box. The Chat tools swipe test also passed 5 of 5 on the phone (CPH2719) before these changes.
+- **By hand on the emulator:** photo picker, thumbnail, sending a picture alone, a right answer, and the offer of the 205 MB file when it is missing. That answer took almost 50 s there.
+- Also by hand on the emulator: a picture taken with the camera app, and one shared from Google Photos to the release build.
+- **Found and fixed:** a picture attached seconds before the power went was left empty, and the camera's own copy had already been deleted. Pictures are now synced to storage first; with the
+  emulator killed about two seconds after attaching, the picture file was whole. The note that it was waiting in the message box was still lost in that test.
+- **Small-model weakness:** with a picture, the 0.8B model can still mix in the earlier, unrelated questions of the chat.
+- **UNVERIFIED** at that point: speed, heat and memory of picture reading on a phone (measured below); 2B and 4B pictures in the app; photos taken with a phone.
+  The 4B picture part was never tried. A Stop while a picture is being read takes effect only after it. If a phone is too slow, 512 tokens halves the reading time and costs accuracy.
+
+## Phone check: picture reading was unusable, now 8 s (2026-12-27, night)
+
+With the owner's yes, on the CPH2719 (Dimensity MT6897, 8 GB), debug build, `PictureBenchmarkTest`, 4 threads, three Wikimedia photos once per setting, battery 32.5 to 36.0 C, thermal status 0 or 1, owner's other apps left as they were.
+
+| Reading the cat photo | 0.8B | 2B |
+| --- | --- | --- |
+| As built that afternoon: F16 picture part, 1024 tokens | **114.5 s** | not timed |
+| + CPU build without SVE | 43.8 s | not timed |
+| + picture part in 8 bits (Q8_0) | 19.9 s | 54.5 s |
+| + at most 512 tokens (used) | **8.2 s**; 8.5 s with the published file | about 23 s |
+
+- **Cause:** the pinned llama.cpp leaves its fast matrix code for attention out of builds with SVE (`ggml-cpu/simd-gemm.h`), and NiteLM preferred those builds. The armv9 builds are no longer chosen.
+  Plain text gained too: 0.8B prompts went from 113 to about 156 tokens/s, writing stayed at 16 to 18.
+- **Picture part:** the published Q8_0 files of ggml-org (0.8B, 4B) and mradermacher (2B; ggml-org has none), pinned by SHA-256: 116, 365 and 367 MB instead of 205, 668 and 672.
+- **Accuracy on the PC**, same 33 questions, by pattern: 0.8B F16 30 at 1024 and 26 at 512; Q8_0 26 at 1024, 26 at 768, 28 at 512; 2B 31 at 1024 with either file. (The 29 above was corrected by eye.) Most differences are
+  wording, so these say "no clear loss", not "better". Two drawn pages of text, 16 questions, 0.8B Q8_0: 15 at 512, 16 at 1024. Those Q8_0 files were converted here (`picture-reading/eight_bit.py`).
+  **As the app now has it** (published files, 512): 0.8B 26 of 33, 2B 32 of 33.
+- **Fast mode** used two threads and took 20.1 s for the same photo. A question with a picture now uses the person's own thread setting in every mode: through the app's own engine, first words after
+  8.5 s in Balanced and 8.4 s in Fast, a new engine each time. A second question about the same picture started after 0.3 s.
+- **Memory:** peak 1.4 to 1.6 GB with the 0.8B, 2.9 GB with the 2B.
+- **PictureDeviceTest** 4 of 4 on the phone with the published 0.8B file, through the app's own engine.
+- **Web search on the phone**, 0.8B Balanced, in a temporary chat: six questions in 11 to 22 s. Right by an independent search: World Cup final, prime minister of Bangladesh, iPhone 18 Pro price, Nobel literature.
+  The gold price fits the evening before; Dhaka's weather was not checked.
+- **Temporary chat** closes to the ordinary home, the question is gone and the chat file did not change by a byte. Leaving it, and opening and closing search, dropped 1 to 7 % of frames (median 10 to 11 ms, debug build).
+  Not compared with Claude's app, whose screens show the owner's chats.
+- **Final code:** 178 unit tests; 30 emulator tests (one, which needs no model installed, run separately). One emulator run before that stalled after 7 tests and was not counted; a clean restart passed.
+- The 54 chats and the models were untouched throughout; the test copies were removed. The 0.8B's picture part was left in place.
+- **UNVERIFIED:** the release build on a phone; the 2B on the phone with the published file (timed with the one converted here); the 4B picture part at all; photos taken with this phone; many pictures in a row.
+
 ## Hypotheses to test (from research, unverified)
 
 - A6: the platform echo canceller likely has no proper reference in MODE_NORMAL with USAGE_ASSISTANT; candidate fix is

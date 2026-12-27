@@ -28,7 +28,8 @@ internal object NativeBridge {
     external fun resetCancellation(handle: Long)
     external fun load(handle: Long, path: ByteArray): Boolean
     external fun prepare(handle: Long, messages: Array<ByteArray>, context: Int, limit: Int, threads: Int,
-        temperature: Float, topP: Float, presencePenalty: Float, topK: Int, seed: Int, continuing: Boolean, thinking: Boolean): Int
+        temperature: Float, topP: Float, presencePenalty: Float, topK: Int, seed: Int, continuing: Boolean, thinking: Boolean,
+        eyes: ByteArray?, pictures: Array<ByteArray>?, pictureTokens: Int): Int
     external fun outputLimit(handle: Long): Int
     external fun next(handle: Long): ByteArray?
     external fun end(handle: Long, keepContext: Boolean)
@@ -163,18 +164,27 @@ class NativeEngine(context: Context) : IntelligenceEngine {
                 thinking -> minOf(p.outputTokens, THINKING_TOKENS)
                 else -> p.outputTokens
             }
-            val budget = hardware(initialHeat).budget(p.context, output, p.threads)
+            // The latest message with pictures is shown to the model again with every question that follows it.
+            val shown = if (request.eyes == null) -1 else request.conversation.indexOfLast { m -> m.user && m.files.any { it.picture } }
+            val sent = request.conversation.getOrNull(shown)?.files.orEmpty().filter { it.picture }.mapNotNull { request.picture(it.id) }.take(MOST_PICTURES)
+            // Fast's two threads would take over twice as long to read a picture.
+            val threads = if (sent.isEmpty()) p.threads else request.configuration.threads
+            val budget = hardware(initialHeat).budget(p.context, output, threads, loadingBytes = if (sent.isEmpty()) 0 else request.eyes!!.length())
             if (cancelled()) return@withLock
             val start = SystemClock.elapsedRealtime()
             emit(GenerationEvent.Phase(RuntimeState.Preparing))
             val relevant = inferenceHistory(request.conversation, p.useChatContext, budget.context)
             val inputUser = relevant.indexOfLast { it.user }
+            val pictures = if (relevant.any { it.id == request.conversation.getOrNull(shown)?.id }) sent else emptyList()
             // Leaves room for NiteLM's own instructions, and a third of the rest for the conversation so far.
-            val room = (budget.context - budget.output - tokens(request.prompt) - 320) * 2 / 3
+            val room = (budget.context - budget.output - tokens(request.prompt) - 320 - pictures.size * pictureTokens(pictures.size)) * 2 / 3
             val preface = if (room > 0) request.preface?.invoke(room) else null
             val messages = relevant
                 .mapIndexed { index, message ->
-                    val role = if (message.user) "u" else "a"
+                    val shows = pictures.isNotEmpty() && message.id == request.conversation[shown].id
+                    val role = if (shows) "p" else if (message.user) "u" else "a"
+                    // Said plainly, or a model describes a picture it was never given.
+                    val unseen = if (!shows && message.files.any { it.picture }) "\n[A picture came with this message. You cannot see it now.]" else ""
                     val facts = if (index == inputUser) identityFacts(message.asked, request.model) else null
                     val content = if (message.user && index == inputUser && (p.customInstructions.isNotBlank() || p.localName.isNotBlank() || preface != null || facts != null)) {
                         buildString {
@@ -182,12 +192,12 @@ class NativeEngine(context: Context) : IntelligenceEngine {
                         if (p.customInstructions.isNotBlank()) append("Response preferences: ").appendLine(p.customInstructions)
                         if (preface != null) appendLine(preface)
                         if (facts != null) appendLine(facts)
-                        append("\nCurrent request:\n").append(message.asked)
+                        append("\nCurrent request:\n").append(message.asked).append(unseen)
                     }
                     } else if (request.continuing && index == relevant.lastIndex && !message.user) {
                         // A long reply is continued from its tail, so it never outgrows the context window.
                         message.text.takeLast(budget.context * 3 / 2).let { if (it.firstOrNull()?.isLowSurrogate() == true) it.drop(1) else it }
-                    } else message.asked
+                    } else message.asked + unseen
                     (role + content).encodeToByteArray()
                 }.let { listOf("s$IDENTITY${request.style?.let { "\n\n$it" }.orEmpty()}".encodeToByteArray()) + it }
                 .toTypedArray()
@@ -195,7 +205,9 @@ class NativeEngine(context: Context) : IntelligenceEngine {
             try {
                 emit(GenerationEvent.Phase(RuntimeState.Evaluating))
                 val promptTokens = belowUi { NativeBridge.prepare(id, messages, budget.context, budget.output, budget.threads,
-                    p.temperature, p.topP, p.presencePenalty, p.topK, p.seed, request.continuing, thinking) }
+                    p.temperature, p.topP, p.presencePenalty, p.topK, p.seed, request.continuing, thinking,
+                    request.eyes?.absolutePath?.encodeToByteArray(), pictures.takeIf { it.isNotEmpty() }?.map { it.absolutePath.encodeToByteArray() }?.toTypedArray(),
+                    pictureTokens(pictures.size)) }
                 val evaluated = SystemClock.elapsedRealtime()
                 if (cancelled()) return@withLock
                 emit(GenerationEvent.Phase(RuntimeState.Generating))

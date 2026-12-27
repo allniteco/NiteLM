@@ -122,6 +122,8 @@ fun NiteApp(
     var backStack by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var openModel by rememberSaveable { mutableStateOf(ModelCatalog.reference.toJson()) }
     val pickFile = rememberFilePicker(vm::attach)
+    val pickPicture = rememberPicturePicker(vm::attach)
+    val takePicture = rememberCamera(vm::attach)
     // The file being looked at.
     var viewing by rememberSaveable(stateSaver = listSaver<SentFile?, String>({ it?.let { f -> listOf(f.id, f.name) }.orEmpty() }, { SentFile(it[0], it[1]) })) { mutableStateOf(null) }
     val storeSearch = remember { StoreSearch() }
@@ -425,7 +427,7 @@ fun NiteApp(
                                                 ChatScreen(state, vm, composerHeight, { modeSheet = true }, ::go, draft::setTextAndPlaceCursorAtEnd,
                                                     onLookUp = { if (vm.webExplained) { vm.setWeb(true); vm.regenerate() } else { askAgain = true; webSearch = true } },
                                                     onNewChat = ::startNewChat,
-                                                    openFile = { viewing = it },
+                                                    openFile = { viewing = it }, picture = vm.library::picture,
                                                     onEdit = { message ->
                                                         editing = message.id
                                                         draft.setTextAndPlaceCursorAtEnd(message.text)
@@ -533,7 +535,9 @@ fun NiteApp(
                                 SlashPrompts(vm.library, draft)
                                 // Reference: ideas for the file, until something is typed.
                                 val untyped by remember(draft) { derivedStateOf { draft.text.isEmpty() } }
-                                if (emptyChat && untyped && !keyboardUp && waiting.isNotEmpty()) FileStarters { draft.setTextAndPlaceCursorAtEnd(it) }
+                                if (emptyChat && untyped && !keyboardUp && waiting.isNotEmpty()) FileStarters(if (waiting.all { it.picture }) pictureStarters else fileStarters) { draft.setTextAndPlaceCursorAtEnd(it) }
+                                val pictureWaits = editing == null && waiting.any { it.picture }
+                                if (pictureWaits) PictureHelp(state, vm) { go(Destination.Models) }
                                 if (editing != null) Row(
                                     Modifier.padding(bottom = 8.dp).clip(NiteChrome.capsule).background(selectedChrome()).padding(start = 14.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -552,7 +556,8 @@ fun NiteApp(
                                         else if (vm.send(draft.text.toString(), edits = editing)) { draft.clearText(); editing = null }
                                     },
                                     // Nothing goes until the file is read, so it is never left behind.
-                                    state.canSend && files.reading == null, if (editing == null) waiting else emptyList(), files.reading,
+                                    // Nor does a picture the model cannot see: the answer would be made up.
+                                    state.canSend && files.reading == null && (!pictureWaits || (state.model?.sha256 ?: state.rememberedModel) in state.seeing), if (editing == null) waiting else emptyList(), files.reading, vm.library::picture,
                                     { viewing = it }, { vm.library.remove(it.id) },
                                     keyboardProgress,
                                     composerFocus,
@@ -638,6 +643,10 @@ fun NiteApp(
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Heading("Chat tools")
+                RowItem("Add a picture", "Ask about a photo, a screenshot or a page", NiteIcons.Photo,
+                    onClick = { toolsSheet = false; pickPicture() })
+                if (takePicture != null) RowItem("Take a picture", "With this phone's camera", NiteIcons.CameraAlt,
+                    onClick = { toolsSheet = false; takePicture() })
                 RowItem("Add a file", "PDF, Word, Excel, PowerPoint or text. It stays on this phone.", NiteIcons.AttachFile,
                     onClick = { toolsSheet = false; pickFile() })
                 if (showEmptyHome) {
@@ -694,6 +703,7 @@ private fun Composer(
     ready: Boolean,
     files: List<Document>,
     reading: String?,
+    picture: (String) -> java.io.File?,
     openFile: (SentFile) -> Unit,
     removeFile: (Document) -> Unit,
     keyboardProgress: () -> Float,
@@ -763,7 +773,7 @@ private fun Composer(
         color = surface,
     ) {
         Column {
-        if (filesWaiting || reading != null) WaitingFiles(files, reading, openFile, removeFile)
+        if (filesWaiting || reading != null) WaitingFiles(files, reading, picture, openFile, removeFile)
         Box(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp)) {
             BasicTextField(
                 state = draft,
@@ -877,6 +887,7 @@ private fun ChatScreen(
     onLookUp: () -> Unit,
     onEdit: (Message) -> Unit,
     openFile: (SentFile) -> Unit,
+    picture: (String) -> java.io.File?,
     onNewChat: (() -> Unit)? = null,
 ) {
     val topPadding = LocalPageTopPadding.current
@@ -1004,7 +1015,7 @@ private fun ChatScreen(
                     branch = if (state.generating || conversation.temporary) null else ({ setDraft(""); vm.branch(conversation.id, message.id) }),
                     bookmarked = conversation.bookmarked,
                     regenerate = vm::regenerate,
-                    openFile = openFile,
+                    openFile = openFile, picture = picture,
                     edit = if (message.user && message.text.isNotBlank() && !state.generating) ({ onEdit(message) }) else null,
                     reading = reading == message.id,
                     readAloud = { vm.reader.toggle(message.id, message.text) },
@@ -1063,6 +1074,7 @@ private fun MessageView(
     bookmarked: Boolean,
     regenerate: () -> Unit,
     openFile: (SentFile) -> Unit,
+    picture: (String) -> java.io.File?,
     edit: (() -> Unit)?,
     reading: Boolean,
     readAloud: () -> Unit,
@@ -1122,7 +1134,8 @@ private fun MessageView(
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
             // Reference: a file is the message itself, across the chat; any words follow in their bubble.
             message.files.forEach { file ->
-                SentFileCard(file, userBubble(), { openFile(file) }) { haptics.performHapticFeedback(HapticFeedbackType.LongPress); menu = true }
+                if (file.picture) SentPicture(file, picture(file.id), { openFile(file) }) { haptics.performHapticFeedback(HapticFeedbackType.LongPress); menu = true }
+                else SentFileCard(file, userBubble(), { openFile(file) }) { haptics.performHapticFeedback(HapticFeedbackType.LongPress); menu = true }
                 Spacer(Modifier.height(8.dp))
             }
             if (message.text.isBlank()) Box { menuContent() }

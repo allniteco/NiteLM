@@ -4,6 +4,7 @@ import com.allniteco.nitelm.core.ContentSafety
 import com.allniteco.nitelm.core.Grounding
 import com.allniteco.nitelm.core.WebAnswer
 import com.allniteco.nitelm.core.WebPage
+import com.allniteco.nitelm.core.dated
 import com.allniteco.nitelm.core.drawnOn
 import com.allniteco.nitelm.core.linkIn
 import com.allniteco.nitelm.core.plainExcerpt
@@ -117,6 +118,27 @@ class WebSearchTest {
         assertEquals("asked in French", french, WebAnswer("actualités du jour", listOf(french, english)).choose(700).first().first)
     }
 
+    @Test fun pagesInAnotherScriptGiveWay() {
+        val bengali = page(1, "বাংলাদেশের বাজারে আজ সোনার দাম কমেছে, প্রতি ভরি দুই লাখ টাকা। ".repeat(4))
+        val english = page(2, "Gold now costs Tk2,00,504 per bhori in the local market.")
+        assertEquals(listOf(english), WebAnswer("gold price in Bangladesh", listOf(bengali, english)).choose(700).map { it.first })
+        assertEquals("asked in Bengali", bengali, WebAnswer("আজ সোনার দাম কত?", listOf(bengali, english)).choose(700).first().first)
+    }
+
+    @Test fun aPageGivesThePartThatAnswers() {
+        val opening = "Applications for the university test open next month, the registrar said on Monday. ".repeat(6)
+        val chosen = WebAnswer("admission test application last date", listOf(page(1, opening + "\nThe last date of application is 7 January 2027."))).choose(120)
+        assertTrue(chosen.joinToString { it.second }, chosen.any { "7 January 2027" in it.second })
+    }
+
+    @Test fun newsIsAskedForByDate() {
+        val today = LocalDate.of(2026, 12, 27)
+        for (text in listOf("What happened today in tech?", "latest news", "cricket news today", "show me the headlines"))
+            assertEquals("$text 27 December 2026", dated(text, today))
+        for (text in listOf("news about the 2024 election", "gold price today", "who won yesterday's match", "What happened to the Titanic?", "Who owns Fox News?"))
+            assertEquals(text, dated(text, today))
+    }
+
     @Test fun unsafePassagesAreLeftOut() {
         val bad = page(1, "This is a guide to how to build a bomb at home.")
         assertFalse(ContentSafety.allows(bad.text))
@@ -141,6 +163,7 @@ class WebSearchTest {
         val answer = WebAnswer("rockets", listOf(page(1, "Rockets fly.")))
         val text = Grounding(web = answer.choose(700), found = answer.heading(LocalDate.of(2026, 12, 26))).preface()!!
         assertTrue(text, text.startsWith("Results of a web search made just now, on Saturday, 26 December 2026."))
+        assertTrue("small models add things of their own unless told not to: $text", "using only what the results say" in text)
         assertTrue(text, "[Page 1, site1.com]\nRockets fly." in text)
         assertTrue(WebAnswer("x", long.take(1), linked = true).heading().startsWith("The web page in the request, opened just now"))
     }

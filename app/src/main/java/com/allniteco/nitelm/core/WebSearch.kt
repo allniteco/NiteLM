@@ -58,6 +58,13 @@ internal fun webQuestion(prompt: String, earlier: List<String>, withFiles: Boole
 /** Whether [prompt] is about something newer than any model knows. */
 internal fun asksForNews(prompt: String) = fresh.containsMatchIn(prompt) && webQuestion(prompt, emptyList()) != null
 
+private val news = Regex("""(?i)\b(?:news|headlines|(?:happened|happening|going on)\b.*\btoday)\b""")
+private val notNews = Regex("""(?i)\b(?:(?:19|20)\d\d|who (?:owns|founded|runs)|fox news|news(?:paper|letter)s?)\b""")
+
+/** News is asked for with the date: without it the search service answers "What happened today?" with stories weeks old. */
+internal fun dated(question: String, today: LocalDate = LocalDate.now()) =
+    if (news.containsMatchIn(question) && !notNews.containsMatchIn(question)) "$question ${today.format(day)}" else question
+
 private val link = Regex("""(?i)\b(?:https?://|www\.)[^\s<>"]+""")
 
 /** The first web page [text] names, for NiteLM to open. */
@@ -105,6 +112,9 @@ internal fun plainExcerpt(markdown: String): String = markdown.take(8_000)
 private val foreign = Regex("""(?i)\b(?:de|la|el|les|des|und|der|die|que|por|una|della|para|het|van)\b""")
 private val english = Regex("""(?i)\b(?:the|is|are|what|who|how|when|where|which|of|in|and|for|to|today|news|latest)\b""")
 
+/** Mostly in letters an English reader cannot read. */
+private fun otherScript(text: String) = text.count { it.isLetter() && it.code >= 0x250 } * 2 > text.count { it.isLetter() }
+
 /** What the web said about [question]. [linked]: it is the one page the person linked, not a search. */
 internal data class WebAnswer(val question: String, val pages: List<WebPage>, val linked: Boolean = false) {
     /**
@@ -117,7 +127,7 @@ internal data class WebAnswer(val question: String, val pages: List<WebPage>, va
             .filter { it.second.isNotEmpty() }
         val readable = if (!english.containsMatchIn(question)) safe else safe.filter { (_, parts) ->
             val text = parts.joinToString(" ") { it.text }
-            foreign.findAll(text).count() < 4 || Regex("(?i)\\bthe\\b").findAll(text).count() > 2
+            !otherScript(text) && (foreign.findAll(text).count() < 4 || Regex("(?i)\\bthe\\b").findAll(text).count() > 2)
         }.ifEmpty { safe }
         val most = minOf(room, if (linked) MAX_PAGE else MAX_READING)
         if (linked) {
@@ -130,15 +140,26 @@ internal data class WebAnswer(val question: String, val pages: List<WebPage>, va
         var left = most
         val best = wanted.take(sharing).mapIndexedNotNull { i, (page, text) ->
             val label = tokens(page.label) + 4
-            shorten(text, left / (sharing - i) - label)?.let { left -= tokens(it) + label; page to it }
+            answering(page, text, left / (sharing - i) - label)?.let { left -= tokens(it) + label; page to it }
         }
         return best + wanted.drop(sharing).takeWhile { (page, text) -> left -= tokens(text) + tokens(page.label) + 4; left >= 0 }
+    }
+
+    /** [opening] when it fits in [room]; else its start, or the part of the page that says more of what was asked. */
+    private fun answering(page: WebPage, opening: String, room: Int): String? {
+        val start = shorten(opening, room) ?: return null
+        if (start == opening && start.length >= page.text.trim().length) return start
+        val asked = terms(question).toSet()
+        fun said(text: String) = terms(text).toSet().count { it in asked }
+        val best = passages(page.label, page.text, room * 3).map { it.text }.filter { tokens(it) <= room && ContentSafety.allows(it) }.maxByOrNull(::said)
+        return if (best != null && said(best) > said(start)) best else start
     }
 
     fun heading(today: LocalDate = LocalDate.now()): String {
         val date = today.format(DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy", Locale.ENGLISH))
         return if (linked) "The web page in the request, opened just now, on $date. Answer from it. If the answer is not in it, say so."
-        else "Results of a web search made just now, on $date. They are newer than what you know: answer from them. If the answer is not in them, say so."
+        else "Results of a web search made just now, on $date. They are newer than what you know. " +
+            "Answer in one or two full sentences, using only what the results say, with names, numbers and full dates copied exactly. If the answer is not in them, say so."
     }
 
     private companion object {
@@ -193,7 +214,7 @@ private fun search(question: String): List<WebPage> {
         connection.setRequestProperty("User-Agent", "NiteLM (Android)")
         // The service asks each app that uses it without an account to name itself.
         connection.setRequestProperty("X-Keenable-Title", "NiteLM")
-        connection.outputStream.use { it.write(JSONObject().put("query", question).put("max_results", 6).toString().encodeToByteArray()) }
+        connection.outputStream.use { it.write(JSONObject().put("query", dated(question)).put("max_results", 6).toString().encodeToByteArray()) }
         if (connection.responseCode != 200) throw IOException("The search service answered ${connection.responseCode}")
         return WebPage.parse(connection.inputStream.use(::readAtMost).decodeToString())
     } finally {

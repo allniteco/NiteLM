@@ -108,7 +108,7 @@ internal class ModelDownloads(private val context: Context) {
 class ModelDownloadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val hash = inputData.getString(HASH)
-        val artifact = (ModelCatalog.artifacts.firstOrNull { it.sha256 == hash }
+        val artifact = ((ModelCatalog.artifacts + ModelCatalog.eyes.values).firstOrNull { it.sha256 == hash }
             ?: inputData.getString(ARTIFACT)?.let(ModelArtifact::fromJson)?.takeIf { it.sha256 == hash })
             ?: return@withContext Result.failure()
         transfers.withLock {

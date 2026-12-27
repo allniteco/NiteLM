@@ -249,6 +249,15 @@ internal object ModelCatalog {
             repository = "TheBloke/TinyLlama-1.1B-Chat-v1.0-GGUF", filename = "tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf", name = "TinyLlama 1.1B",
             publisher = "TinyLlama", license = "Apache-2.0", about = "An early small chat model."),
     )
+    /** What lets a model see pictures, by that model's SHA-256: a second file. In 8 bits, as phones read a picture at least twice as fast with it as with F16. */
+    val eyes: Map<String, ModelArtifact> = listOf(
+        artifacts[0].copy(repository = "ggml-org/Qwen3.5-0.8B-GGUF", revision = "1c0b5292de5ccd62235595d1557c0d70d46c3d9d", filename = "mmproj-Qwen3.5-0.8B-Q8_0.gguf",
+            bytes = 115_923_616, sha256 = "6c956be1be0cedf25f0c0452c0ec3d084608a5207ffca064f28ced88ace4d84d"),
+        artifacts[1].copy(repository = "mradermacher/Qwen3.5-2B-GGUF", revision = "064259e76b8b1f0ab1b0f5d948f58cf911507933", filename = "Qwen3.5-2B.mmproj-Q8_0.gguf",
+            bytes = 364_664_384, sha256 = "526dbf85f350baf3a5107b1f14e629e94571c7cbab4277476fbdaaa8c4a31a64"),
+        artifacts[2].copy(repository = "ggml-org/Qwen3.5-4B-GGUF", revision = "8d43d974efc48399cb58957ad49c8b26bf5a109c", filename = "mmproj-Qwen3.5-4B-Q8_0.gguf",
+            bytes = 366_894_560, sha256 = "5a5ba634d46f9888599963bfc52194eadf099e1efdbee46d71957d911cf62654"),
+    ).mapIndexed { i, part -> artifacts[i].sha256 to part.copy(name = "Picture reading for ${part.name}", about = "") }.toMap()
     val reference get() = artifacts.first()
     /** The makers above, in that order. */
     val brands = artifacts.mapNotNull { it.brand }.distinct()

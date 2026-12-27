@@ -8,7 +8,7 @@ import java.util.UUID
 enum class ThemeChoice { System, Light, Dark }
 enum class Mode(val description: String) {
     Adaptive("Uses your inference limits and adapts them to device conditions."),
-    Lite("Uses at most 1,024 context tokens (2,048 with a file), 256 output tokens, and two CPU threads.");
+    Lite("Uses at most 1,024 context tokens (2,048 with a file), 256 output tokens, and two CPU threads (your own setting for pictures).");
 
     /** [files]: a file is to be read, which half of Fast's usual room cannot hold. */
     internal fun limits(p: Preferences, files: Boolean = false): Preferences = when (this) {
@@ -30,10 +30,19 @@ data class Message(val id: String = UUID.randomUUID().toString(), val user: Bool
     /** The files the person sent with it. */
     val files: List<SentFile> = emptyList()) {
     /** What it asks NiteLM: a file sent without a word asks what is in it. */
-    val asked get() = text.ifBlank { when (files.size) { 0 -> ""; 1 -> ABOUT_FILE; else -> ABOUT_FILES } }
+    val asked get() = text.ifBlank { when {
+        files.isEmpty() -> ""
+        files.all { it.picture } -> if (files.size == 1) ABOUT_PICTURE else ABOUT_PICTURES
+        files.size == 1 -> ABOUT_FILE
+        else -> ABOUT_FILES
+    } }
 }
 /** A file as it was sent. The file itself is in the library under [id] until the person removes it. */
-data class SentFile(val id: String, val name: String)
+data class SentFile(val id: String, val name: String) { val picture get() = isPicture(name) }
+/** Every picture is kept as a JPEG, under a name that ends that way; no file read as text can. */
+internal fun isPicture(name: String) = name.endsWith(".jpg")
+private const val ABOUT_PICTURE = "What is in this picture? If there is text in it, say what it says."
+private const val ABOUT_PICTURES = "What is in each of these pictures? If there is text in them, say what it says."
 // Worded on a real seven-page file with a 0.8B model: asked for "the key figures", it filled lists with wrong ones.
 private const val MAIN_POINTS = "then give the five most important points as short bullets, with any deadline last. Copy names and numbers exactly as written."
 private const val ABOUT_FILE = "What is this file about? Say it in one or two sentences, $MAIN_POINTS"
@@ -93,7 +102,9 @@ data class GenerationRequest(val prompt: String, val mode: Mode, val conversatio
     /** What to put before the latest request, in at most this many tokens: memories, facts and passages from files. */
     val preface: (suspend (room: Int) -> String?)? = null,
     /** Files are to be read for it. */
-    val files: Boolean = false)
+    val files: Boolean = false,
+    /** The model's picture part, and where a picture is kept by its id; null when the model cannot see. */
+    val eyes: java.io.File? = null, val picture: (String) -> java.io.File? = { null })
 interface IntelligenceEngine {
     val isDemo: Boolean
     fun generate(request: GenerationRequest): Flow<GenerationEvent>

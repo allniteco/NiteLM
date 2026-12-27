@@ -1,7 +1,7 @@
 # Upstream notices
 
 - llama.cpp and ggml are included from the MIT-licensed pinned llama.cpp archive. Keep the copyright and license text in `LLAMA_CPP_LICENSE.txt`.
-- The upstream archive includes vendor notices for its bundled sources. The common template implementation uses nlohmann JSON. Its MIT license is retained as `NLOHMANN_JSON_LICENSE.txt`. Keep the other notices in the pinned source archive with any redistribution of those sources.
+- The upstream archive includes vendor notices for its bundled sources. The common template implementation uses nlohmann JSON. Its MIT license is retained as `NLOHMANN_JSON_LICENSE.txt`. Picture reading adds xxHash (BSD 2-Clause) and rotate-bits (MIT), in `app/src/main/assets/licenses/PICTURE_LICENSES.txt`, and the public-domain stb_image, miniaudio, SHA-1, SHA-256 and subprocess.h. Keep the other notices in the pinned source archive with any redistribution of those sources.
 - Qwen3.5-0.8B and the reference GGUF are distributed under Apache 2.0. Retain `QWEN_LICENSE.txt`, the provenance record, and publisher attributions when distributing weights.
 - The model store links to models under other terms, listed in [the license inventory](MODEL_LICENSE_INVENTORY.md). None is bundled.
 - The ideas of files, workspaces, memories, saved prompts and small tools were inspired by AnythingLLM. No AnythingLLM code is used: its mobile app is GPL-3.0.

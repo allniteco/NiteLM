@@ -27,6 +27,8 @@ data class UiState(val ready: Boolean = false, val conversations: List<Conversat
     val tint: String? = null,
     /** Questions are looked up on the web before they are answered. Off until the person turns it on. */
     val web: Boolean = false,
+    /** The installed models, by SHA-256, whose picture part is installed too. */
+    val seeing: Set<String> = emptySet(),
     /** The next new chat is a temporary one. */
     val temporary: Boolean = false) {
     val active get() = conversations.firstOrNull { it.id == activeId }
@@ -89,20 +91,20 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
             val installedModels = async(Dispatchers.IO) {
                 models.clearInterruptedImport()
                 LegacyRecovery.clearInterruptedExport(app)
-                models.installed()
+                models.installed().let { it to it.seeing() }
             }
             val saved = withContext(Dispatchers.IO) {
                 try { store.read() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
             }
             library.load()
             val chats = saved?.conversations.orEmpty().let { all -> if (saved?.keepsFiles != false) all else all.map { it.withEarlierFiles(library.state.value.documents) } }
-            val installed = installedModels.await()
+            val (installed, seeing) = installedModels.await()
             mutable.update { state ->
                 val runtime = if (installed.isEmpty()) RuntimeState.NoModel else RuntimeState.Available
                 if (saved != null) state.copy(ready = true, conversations = chats,
                     preferences = saved.preferences, activeId = saved.activeId?.takeIf { id -> saved.conversations.any { it.id == id } },
-                    models = installed, runtime = runtime)
-                else state.copy(ready = true, storageError = true, models = installed, runtime = runtime,
+                    models = installed, seeing = seeing, runtime = runtime)
+                else state.copy(ready = true, storageError = true, models = installed, seeing = seeing, runtime = runtime,
                     notice = "Saved data could not be read. Writes are disabled to protect it.")
             }
             // The file of a temporary chat that was open when the app was closed.
@@ -131,10 +133,11 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
+    private fun List<LocalModel>.seeing() = filter { models.eyes(it) != null }.mapTo(mutableSetOf()) { it.sha256 }
     private suspend fun refreshInstalled() {
-        val installed = withContext(Dispatchers.IO) { models.installed() }
+        val (installed, seeing) = withContext(Dispatchers.IO) { models.installed().let { it to it.seeing() } }
         mutable.update { state ->
-            val updated = state.copy(models = installed)
+            val updated = state.copy(models = installed, seeing = seeing)
             if (state.modelBusy || state.generating) updated else updated.copy(runtime = restingState(updated))
         }
     }
@@ -573,18 +576,20 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         round: Int = 0, think: Boolean = !continuing && thinks(spoken = false),
         messageId: String? = null, voice: String? = null) {
         // Spoken answers never wait for the web, and an answer being carried on keeps what was found for it.
-        val toLookUp = if (voice != null || continuing || round > 0 || !mutable.value.web) null
+        val withPicture = c.messages.last { it.user }.files.any { it.picture }
+        // A question sent with a picture is about the picture.
+        val toLookUp = if (voice != null || continuing || round > 0 || withPicture || !mutable.value.web) null
             else linkIn(prompt) ?: webQuestion(prompt, c.messages.dropLast(1).filter { it.user && it.text.isNotBlank() }.map { it.text },
                 withFiles = library.state.value.documents.any { c.id in it.chats })
         val always = mutable.value.model?.reasoning == Reasoning.Always
         // Small models talk themselves out of what they just read: with a 0.8B model 7 of 12 answers from the web were
         // right after reasoning and 12 of 12 without it.
-        val think = think && (toLookUp == null || always)
+        val think = think && ((toLookUp == null && !withPicture) || always)
         val p = mutable.value.preferences.let { base ->
             if (voice == null) base
             else base.copy(outputTokens = minOf(base.outputTokens, LIVE_OUTPUT_TOKENS))
         }.tunedFor(mutable.value.model?.architecture ?: "qwen35",
-            files = voice == null && !think && (toLookUp != null || foundFor(messageId ?: c.messages.last().id) != null ||
+            files = voice == null && !think && (withPicture || toLookUp != null || foundFor(messageId ?: c.messages.last().id) != null ||
                 library.state.value.documentsFor(c).isNotEmpty()), thinking = think)
         if ((replace || continuing) && !allowsGeneration(c, prompt, p)) {
             if (round > 0) {
@@ -639,7 +644,8 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
                     alwaysThinks = always, preface = { room ->
                         // Spoken answers skip files: reading passages first would hold up the reply.
                         library.ground(c, prompt, room, files = voice == null, web = web, quick = p.mode == Mode.Lite).also { sources = it.sources; webPages = it.web; trace.file = it.passages.isNotEmpty() }.preface()
-                    }, files = voice == null && library.state.value.documentsFor(c).isNotEmpty()))
+                    }, files = voice == null && (withPicture || library.state.value.documentsFor(c).isNotEmpty()),
+                    eyes = if (voice != null) null else mutable.value.model?.let(models::eyes), picture = library::picture))
                     .transform<GenerationEvent, Any> { event ->
                         if (event !is GenerationEvent.Delta) { emit(event); return@transform }
                         val answer = split.feed(event.text)

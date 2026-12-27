@@ -84,6 +84,13 @@ class ModelRepository(private val context: Context) {
         return File(directory, "${model.sha256}.gguf")
     }
 
+    /** The installed part that lets [model] see pictures. It was checked when it was put there. */
+    internal fun eyes(model: LocalModel): File? = ModelCatalog.eyes[model.sha256]?.let { part -> target(part).takeIf { it.length() == part.bytes } }
+
+    private fun isEyes(artifact: ModelArtifact) = ModelCatalog.eyes.values.any { it.sha256 == artifact.sha256 }
+    /** Under another ending, so the picture part of a model is never listed as a model. */
+    private fun target(artifact: ModelArtifact) = File(directory, artifact.sha256 + if (isEyes(artifact)) ".mmproj" else ".gguf")
+
     suspend fun import(selection: ModelSelection, progress: (Long) -> Unit, authorize: (String) -> Unit = {}, validate: suspend (File) -> Unit): LocalModel {
         if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Could not open private model storage")
         val budget = minOf(directory.usableSpace - STORAGE_RESERVE, MAX_IMPORT_BYTES)
@@ -131,11 +138,11 @@ class ModelRepository(private val context: Context) {
     }
 
     internal fun hasVerifiedArtifact(artifact: ModelArtifact, check: () -> Unit): Boolean {
-        val target = File(directory, "${artifact.sha256}.gguf")
+        val target = target(artifact)
         if (!target.isFile) return false
         return try {
             HuggingFaceTransfer.verify(target, artifact.bytes, artifact.sha256, check)
-            inspect(target, artifact.sha256)
+            if (!isEyes(artifact)) inspect(target, artifact.sha256)
             true
         } catch (_: IOException) {
             false
@@ -147,15 +154,16 @@ class ModelRepository(private val context: Context) {
     internal fun installVerified(source: File, artifact: ModelArtifact, check: () -> Unit) {
         if (!directory.isDirectory && !directory.mkdirs()) throw DownloadRejected("Could not create model storage")
         HuggingFaceTransfer.verify(source, artifact.bytes, artifact.sha256, check)
-        val model = try {
-            inspect(source, artifact.sha256)
+        // The picture part is no chat model: its fingerprint, fixed in the catalogue, is its whole check.
+        try {
+            if (!isEyes(artifact)) inspect(source, artifact.sha256)
         } catch (_: IOException) {
             throw DownloadRejected("Unsupported or damaged GGUF model")
         } catch (_: IllegalArgumentException) {
             throw DownloadRejected("Unsupported or damaged GGUF model")
         }
         check()
-        Files.move(source.toPath(), file(model).toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        Files.move(source.toPath(), target(artifact).toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
     }
 
     suspend fun verifiedFile(model: LocalModel): File {
@@ -175,6 +183,7 @@ class ModelRepository(private val context: Context) {
     fun remove(model: LocalModel) {
         verified.remove(model.sha256)
         if (!file(model).delete()) throw IOException("Could not remove the model")
+        ModelCatalog.eyes[model.sha256]?.let { target(it).delete() }
     }
 
     // Buffered: the vocabulary holds ~250k strings, and unbuffered reads kept startup on the splash for ~12 s.

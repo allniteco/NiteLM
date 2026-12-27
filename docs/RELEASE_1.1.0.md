@@ -1,11 +1,12 @@
 # NiteLM 1.1.0 (versionCode 5)
 
-Status 2026-12-26: built and checked, **not signed, not uploaded**.
+Status 2026-12-27: built and checked on the PC and the emulator, **not signed, not uploaded, not yet run on a phone**.
 
 ## What's new (paste into Play, en-US)
 
 ```text
 • Web search: turn it on and NiteLM looks things up before answering, with links
+• Pictures: ask about a photo or screenshot, read on your phone (Qwen3.5 only)
 • Have answers read aloud, or speak instead of typing
 • Edit a message, start a temporary chat, back up and restore
 • A bigger Model Store: search Hugging Face and see what should run well on your phone
@@ -33,13 +34,15 @@ In section 6: "Wikipedia: articles you look up by topic."
 
 ### Still to publish, with the owner's yes, before 1.1.0 goes out
 
-The page does not yet mention web search, reading aloud, voice typing, temporary chats or backups. Use the four paragraphs in
+The page does not yet mention web search, reading aloud, voice typing, temporary chats, pictures or backups. Use the five paragraphs in
 `app/src/main/assets/privacy-policy.txt` from "Web search is off until you turn it on" to "it is not encrypted", and add
 "Keenable: questions you ask while web search is on" to section 6.
 
 In Data safety, look again at "In-app search history" and "Other user-generated content": while web search is on, the person's questions go to Keenable,
 which keeps them with the IP address. It is optional and starts only after the in-app explanation, but Keenable is not AllNite Co.'s contracted
 service provider, so the answer to "shared" has to be decided for it.
+
+Pictures: they stay on the phone and are never uploaded, so "Photos and videos" should stay "not collected". Reading them needs one more file from Hugging Face, like a model.
 
 Read the store description again for any promise that nothing leaves the phone, and the content rating answer about browsing the web. The captions on
 the eight store pictures were checked and are still true.
@@ -56,15 +59,19 @@ Keenable's keyless access is free and limited per IP address, and its terms are 
 
 ## Build record
 
-Built again 2026-12-27 at 00:58, with files working as in ChatGPT and Claude (cards, viewer, answers from every page), and with web search, reading aloud, voice typing, editing, temporary chats and backups (all in `LIVE_LEDGER.md`), after the
-chat fix, the new side bar and the new avatar of the same day. Sign from this code, not from an earlier copy.
+Built again 2026-12-27 at 23:04, with better web search and picture reading made fast enough for a phone (all in `LIVE_LEDGER.md`) and everything before them. Sign from this code, not from an earlier copy.
 
-- **Out of date:** built before the web button, Chat tools, temporary chat and search changes of 2026-12-27. Build it again before signing.
-- Unsigned bundle: 19,634,133 bytes, SHA-256 `67d161ba47580994a543e99fe7a8d14e67a6c4ebf1a77750d30d211e3e23bfda`. Android Studio builds its own
+- Unsigned bundle: 21,745,008 bytes, SHA-256 `920cf12dc57a7f43531c0d22427c2bd85489da5413bf4949ae81af84edb1991c`. Android Studio builds its own
   copy when signing, so the signed file has another hash; compare the signer instead (`docs/PHASE_08_RELEASE.md`).
-- 171 unit tests passed, none skipped. Release lint: 0 errors. Bundle valid (bundletool 1.18.3), ARM64 only, 16 KB aligned, no microphone
-  permission. Native engine files are identical to the published 1.0.1.
-- Emulator, ARM64 release build run through translation, test-signed: 1.0.1 updated in place to this build with every chat
+- 178 unit tests passed, none skipped. Release lint: 0 errors. Bundle valid (bundletool 1.18.3), ARM64 only, 16 KB aligned, no microphone, camera or photo
+  permission. The native engine has a new part (`libmtmd.so`, for pictures), so it is no longer identical to 1.0.1.
+- 30 device tests passed on the emulator with the debug build of this code.
+- This release build on the emulator, ARM64 run through translation, test-signed, installed over an earlier 1.1.0 copy: the saved chat was kept, the 205 MB picture part was downloaded in the
+  app, a photo shared from Google Photos arrived, and "What breed of dog is this?" was answered with Labrador Retriever (279 s through translation, which says nothing about a phone). The answer
+  ended with a false remark about the World Cup, taken from the older question in that chat. All of this was on the build of 15:46, before the smaller picture part
+  (now 116 MB) and the speed fix.
+- Phone, debug copy of this code: a photo is read in about 8 s with the 0.8B and 23 s with the 2B, it was 114 s before; web search and temporary chats checked (`LIVE_LEDGER.md`).
+- Earlier build, not repeated: Emulator, ARM64 release build run through translation, test-signed: 1.0.1 updated in place to this build with every chat
   kept, no crash. "Who won the 2026 World Cup?" with web search on was answered correctly with two sources (246 s through translation, which
   says nothing about a phone), and reading aloud started; its sound was not heard. Done on the build before the Fast mode and file fixes, not repeated.
 - Phone (debug copy of the same code): web search in Fast mode was wrong at first and is fixed; five of five answers right, median 6.5 s (`LIVE_LEDGER.md`).

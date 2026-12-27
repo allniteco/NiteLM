@@ -25,6 +25,9 @@ set(LLAMA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_SERVER OFF CACHE BOOL "" FORCE)
+# The part that reads pictures; its video support would need the ffmpeg program.
+set(LLAMA_BUILD_MTMD ON CACHE BOOL "" FORCE)
+set(MTMD_VIDEO OFF CACHE BOOL "" FORCE)
 set(LLAMA_CURL OFF CACHE BOOL "" FORCE)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(NITELM_LLAMA_ARCHIVE "https://codeload.github.com/ggml-org/llama.cpp/tar.gz/8e23278c7c36f4429fb237467d50e2935a91e655"
@@ -36,4 +39,4 @@ FetchContent_Declare(llama_upstream
 FetchContent_MakeAvailable(llama_upstream)
 add_library(nitelm_native SHARED inference.cpp)
 target_compile_features(nitelm_native PRIVATE cxx_std_17)
-target_link_libraries(nitelm_native PRIVATE llama llama-common log)
+target_link_libraries(nitelm_native PRIVATE llama llama-common mtmd log)

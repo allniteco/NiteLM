@@ -2,9 +2,11 @@ package com.allniteco.nitelm.ui
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -39,12 +41,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.allniteco.nitelm.core.Conversation
 import com.allniteco.nitelm.core.Library
@@ -54,6 +58,7 @@ import com.allniteco.nitelm.core.UiState
 import com.allniteco.nitelm.core.builtInPrompts
 import com.allniteco.nitelm.core.webAddress
 import com.allniteco.nitelm.core.webLink
+import java.io.File
 
 /** Android's file picker, for the kinds of file NiteLM can read. */
 @Composable
@@ -61,6 +66,24 @@ internal fun rememberFilePicker(onFile: (Uri) -> Unit): () -> Unit {
     // Any type: phones label Word and Markdown files in many ways, and an unreadable file is refused with a reason.
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(onFile) }
     return { picker.launch(arrayOf("*/*")) }
+}
+
+/** Android's photo picker: NiteLM is given only the pictures chosen, and needs no permission. */
+@Composable
+internal fun rememberPicturePicker(onPicture: (Uri) -> Unit): () -> Unit {
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { it?.let(onPicture) }
+    return { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+}
+
+/** The phone's own camera app takes the picture, so NiteLM needs no camera permission. Null when the phone has none. */
+@Composable
+internal fun rememberCamera(onPicture: (Uri) -> Unit): (() -> Unit)? {
+    val context = LocalContext.current
+    if (!remember { context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY) }) return null
+    val shot = remember(context) { File(context.cacheDir, "camera/picture.jpg") }
+    val place = remember(shot) { shot.parentFile!!.mkdirs(); FileProvider.getUriForFile(context, "${context.packageName}.camera", shot) }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken -> if (taken) onPicture(place) else shot.delete() }
+    return { try { camera.launch(place) } catch (_: ActivityNotFoundException) { } }
 }
 
 /** Asks for the one page or topic to read. */

@@ -2,12 +2,15 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <deque>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
 #include "llama.h"
 #include "chat.h"
+#include "mtmd.h"
+#include "mtmd-helper.h"
 #include "ggml-backend.h"
 #include <android/log.h>
 #include <dlfcn.h>
@@ -28,6 +31,8 @@ struct Session {
      */
     std::vector<uint8_t> checkpoint;
     size_t checkpoint_tokens = 0;
+    /** Where the checkpoint stands in the model's own count, in which a picture takes fewer places than it has tokens. */
+    llama_pos checkpoint_pos = 0;
     llama_token pending_token = LLAMA_TOKEN_NULL;
     int remaining = 0;
     int output_limit = 0;
@@ -83,8 +88,8 @@ jbyteArray output(JNIEnv * env, const std::string & value) {
 bool load_cpu_backend() {
 #ifdef GGML_BACKEND_DL
     // The arm64 Android variants of the pinned llama.cpp (ggml/src/CMakeLists.txt): update with the pin.
-    static const char * const variants[] = {"android_armv9.2_2", "android_armv9.2_1", "android_armv9.0_1",
-        "android_armv8.6_1", "android_armv8.2_2", "android_armv8.2_1", "android_armv8.0_1"};
+    // Its armv9 builds are left out: with SVE its attention falls back to plain loops (ggml-cpu/simd-gemm.h), which reading pictures needs most.
+    static const char * const variants[] = {"android_armv8.6_1", "android_armv8.2_2", "android_armv8.2_1", "android_armv8.0_1"};
     std::string best;
     int best_score = 0;
     for (const auto * variant : variants) {
@@ -140,6 +145,109 @@ std::vector<llama_token> prompt_tokens(Session & s, common_chat_templates_inputs
     if (tokens.empty()) throw std::runtime_error("Empty model prompt");
     return tokens;
 }
+/** The model's picture part. It is held only while a prompt is read: it takes 200 to 700 MB the answer does not need. */
+using Eyes = std::unique_ptr<mtmd_context, decltype(&mtmd_free)>;
+using Chunks = std::unique_ptr<mtmd_input_chunks, decltype(&mtmd_input_chunks_free)>;
+using Picture = std::unique_ptr<mtmd_bitmap, decltype(&mtmd_bitmap_free)>;
+/** Where the pictures go in the message they were sent with; taken out of anything a person wrote. */
+const std::string PICTURES = "<__pictures__>";
+/** The prompt as tokens with [pictures] in it. What people wrote is never read as control tokens, as in prompt_tokens. */
+Chunks picture_prompt(Session & s, mtmd_context * eyes, common_chat_templates_inputs & input, const std::vector<Picture> & pictures) {
+    const auto prompt = render(s, input).prompt;
+    std::vector<mtmd_input_part> parts;
+    // Deques: the parts point into them.
+    std::deque<std::string> words;
+    std::deque<mtmd_input_text> texts;
+    const auto text = [&](std::string value, bool special) {
+        if (value.empty()) return;
+        words.push_back(std::move(value));
+        texts.push_back({});
+        texts.back().text = words.back().c_str();
+        texts.back().text_len = words.back().size();
+        texts.back().parse_special = special;
+        parts.push_back({&texts.back(), nullptr});
+    };
+    for (const auto & part : prompt.parts) {
+        const auto at = part.text.find(PICTURES);
+        text(part.text.substr(0, at), !part.is_input);
+        if (at == std::string::npos) continue;
+        for (const auto & picture : pictures) parts.push_back({nullptr, picture.get()});
+        text(part.text.substr(at + PICTURES.size()), !part.is_input);
+    }
+    std::vector<const mtmd_input_part *> list;
+    for (const auto & part : parts) list.push_back(&part);
+    Chunks chunks(mtmd_input_chunks_init(), mtmd_input_chunks_free);
+    if (mtmd_tokenize_from_parts(eyes, chunks.get(), list.data(), list.size(), true) != 0)
+        throw std::runtime_error("The picture could not be prepared");
+    return chunks;
+}
+/** Loads the picture part in [file]; null when it does not go with the model. [most]: the tokens it may make of one picture. */
+Eyes open_eyes(Session & s, const std::string & file, int threads, int most) {
+    auto params = mtmd_context_params_default();
+    params.use_gpu = false;
+    params.warmup = false;
+    params.print_timings = false;
+    params.n_threads = threads;
+    params.image_max_tokens = most;
+    params.progress_callback = continue_load;
+    params.progress_callback_user_data = &s;
+    Eyes eyes(mtmd_init_from_file(file.c_str(), s.model.get(), params), mtmd_free);
+    if (eyes && !mtmd_support_vision(eyes.get())) eyes.reset();
+    return eyes;
+}
+/** [chunks] as the tokens [Session::past] holds. A picture stands there as a number below zero made from its contents. */
+std::vector<llama_token> as_tokens(const mtmd_input_chunks * chunks, size_t count) {
+    std::vector<llama_token> all;
+    for (size_t i = 0; i < count; ++i) {
+        const auto * chunk = mtmd_input_chunks_get(chunks, i);
+        size_t n = 0;
+        if (const auto * text = mtmd_input_chunk_get_tokens_text(chunk, &n)) all.insert(all.end(), text, text + n);
+        else all.insert(all.end(), mtmd_input_chunk_get_n_tokens(chunk),
+            -2 - static_cast<llama_token>(std::hash<std::string>{}(mtmd_input_chunk_get_id(chunk)) & 0x3fffffff));
+    }
+    return all;
+}
+/** Reads the prompt with its pictures. The state after the last picture is kept, so the questions that follow start there. */
+bool look(JNIEnv * env, Session & s, mtmd_context * eyes, const mtmd_input_chunks * chunks) {
+    auto * context = s.context.get();
+    auto * memory = llama_get_memory(context);
+    const size_t count = mtmd_input_chunks_size(chunks);
+    size_t start = 0;
+    for (size_t i = 0; i < count; ++i)
+        if (mtmd_input_chunk_get_type(mtmd_input_chunks_get(chunks, i)) == MTMD_INPUT_CHUNK_TYPE_IMAGE) start = i + 1;
+    const size_t after_pictures = start;
+    const auto head = as_tokens(chunks, after_pictures);
+    llama_pos past = 0;
+    std::vector<uint8_t> saved;
+    if (s.checkpoint_tokens == head.size() && shared_prefix(s.past, head) == head.size() &&
+        llama_state_seq_set_data_ext(context, s.checkpoint.data(), s.checkpoint.size(), 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY) &&
+        llama_memory_seq_rm(memory, 0, s.checkpoint_pos, -1)) {
+        past = s.checkpoint_pos;
+        saved = std::move(s.checkpoint);
+    } else {
+        llama_memory_clear(memory, true);
+        start = 0;
+    }
+    const size_t kept = start ? head.size() : 0;
+    forget(s);
+    for (size_t i = start; i < count; ++i) {
+        // A picture itself is looked at in one go: a stop takes effect right after it.
+        if (s.cancelled) return false;
+        if (mtmd_helper_eval_chunk_single(eyes, context, mtmd_input_chunks_get(chunks, i), past, 0, 128, i + 1 == count, &past) != 0) {
+            if (!s.cancelled) fail(env, "The picture could not be read");
+            return false;
+        }
+        if (i + 1 != after_pictures) continue;
+        saved.resize(llama_state_seq_get_size_ext(context, 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY));
+        if (llama_state_seq_get_data_ext(context, saved.data(), saved.size(), 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY) != saved.size()) saved.clear();
+        s.checkpoint_pos = past;
+    }
+    s.past = as_tokens(chunks, count);
+    s.checkpoint = std::move(saved);
+    s.checkpoint_tokens = s.checkpoint.empty() ? 0 : head.size();
+    __android_log_print(ANDROID_LOG_INFO, "NiteNative", "prompt with pictures %zu tokens, %zu reused", s.past.size(), kept);
+    return true;
+}
 }
 
 #define JNI_METHOD(name) Java_com_allniteco_nitelm_core_NativeBridge_##name
@@ -148,6 +256,7 @@ extern "C" JNIEXPORT jlong JNICALL JNI_METHOD(create)(JNIEnv * env, jobject) {
     try {
         static const bool initialized = [] {
             llama_log_set([](ggml_log_level, const char *, void *) {}, nullptr);
+            mtmd_helper_log_set([](ggml_log_level, const char *, void *) {}, nullptr);
             llama_backend_init();
             return load_cpu_backend();
         }();
@@ -197,7 +306,8 @@ extern "C" JNIEXPORT void JNICALL JNI_METHOD(setThreads)(JNIEnv *, jobject, jlon
 }
 
 extern "C" JNIEXPORT jint JNICALL JNI_METHOD(prepare)(JNIEnv * env, jobject, jlong id, jobjectArray messages,
-    jint context, jint limit, jint threads, jfloat temperature, jfloat topP, jfloat presencePenalty, jint topK, jint seed, jboolean continuing, jboolean thinking) {
+    jint context, jint limit, jint threads, jfloat temperature, jfloat topP, jfloat presencePenalty, jint topK, jint seed, jboolean continuing, jboolean thinking,
+    jbyteArray eyesFile, jobjectArray pictureFiles, jint pictureTokens) {
     auto & s = session(id);
     try {
         common_chat_templates_inputs input;
@@ -211,21 +321,52 @@ extern "C" JNIEXPORT jint JNICALL JNI_METHOD(prepare)(JNIEnv * env, jobject, jlo
             auto value = bytes(env, array);
             env->DeleteLocalRef(array);
             input.messages.emplace_back();
-            input.messages.back().role = value.at(0) == 'u' ? "user" : value.at(0) == 's' ? "system" : "assistant";
-            input.messages.back().content = value.substr(1);
+            // 'p': the message the pictures were sent with.
+            const bool shows = value.at(0) == 'p';
+            input.messages.back().role = shows || value.at(0) == 'u' ? "user" : value.at(0) == 's' ? "system" : "assistant";
+            value.erase(0, 1);
+            for (size_t at; (at = value.find(PICTURES)) != std::string::npos;) value.erase(at, PICTURES.size());
+            input.messages.back().content = shows ? PICTURES + "\n" + value : value;
         }
 
-        auto tokens = prompt_tokens(s, input);
+        Eyes eyes(nullptr, mtmd_free);
+        std::vector<Picture> pictures;
+        Chunks chunks(nullptr, mtmd_input_chunks_free);
+        if (pictureFiles) {
+            eyes = open_eyes(s, bytes(env, eyesFile), threads, pictureTokens);
+            if (!eyes) {
+                if (!s.cancelled) fail(env, "This model's picture part could not be loaded. Remove it and download it again.");
+                return 0;
+            }
+            for (int i = 0; i < env->GetArrayLength(pictureFiles); ++i) {
+                auto array = static_cast<jbyteArray>(env->GetObjectArrayElement(pictureFiles, i));
+                const auto file = bytes(env, array);
+                env->DeleteLocalRef(array);
+                pictures.emplace_back(mtmd_helper_bitmap_init_from_file(eyes.get(), file.c_str(), false, mtmd_helper_init_opt_default()).bitmap, mtmd_bitmap_free);
+                if (!pictures.back()) { fail(env, "The picture could not be opened"); return 0; }
+            }
+        }
+        // Reads the messages again after each change; how many tokens they take.
+        std::vector<llama_token> tokens;
+        const auto measure = [&]() -> size_t {
+            if (pictures.empty()) { tokens = prompt_tokens(s, input); return tokens.size(); }
+            chunks = picture_prompt(s, eyes.get(), input, pictures);
+            return mtmd_helper_get_n_tokens(chunks.get());
+        };
+        const auto shows = [](const auto & message) { return message.content.find(PICTURES) != std::string::npos; };
+        size_t length = measure();
         // Too long: the oldest exchanges go first; the system message stays.
         const auto fixed = input.messages.empty() || input.messages.front().role != "system" ? 0 : 1;
-        while (tokens.size() + limit > static_cast<size_t>(context) && !s.cancelled) {
-            const auto oldest = input.messages.begin() + fixed;
+        const auto asks = [](const auto & message) { return message.role == "user"; };
+        while (length + limit > static_cast<size_t>(context) && !s.cancelled) {
+            auto oldest = input.messages.begin() + fixed;
+            // The message with the pictures stays too.
+            if (oldest != input.messages.end() && shows(*oldest)) oldest = std::find_if(oldest + 1, input.messages.end(), asks);
             if (oldest == input.messages.end()) break;
-            const auto next = std::find_if(oldest + 1, input.messages.end(),
-                [](const auto & message) { return message.role == "user"; });
+            const auto next = std::find_if(oldest + 1, input.messages.end(), asks);
             if (next == input.messages.end()) break;
             input.messages.erase(oldest, next);
-            tokens = prompt_tokens(s, input);
+            length = measure();
         }
         // The checkpoint goes where the latest request's text begins: the next turn starts the same way up to there
         // (the request itself changes, as only the latest one carries the person's response preferences). Found by
@@ -233,20 +374,20 @@ extern "C" JNIEXPORT jint JNICALL JNI_METHOD(prepare)(JNIEnv * env, jobject, jlo
         size_t history = 0;
         const auto latest = std::find_if(input.messages.rbegin(), input.messages.rend(),
             [](const auto & message) { return message.role == "user"; });
-        if (latest != input.messages.rend() && latest + 1 != input.messages.rend()) {
+        if (pictures.empty() && latest != input.messages.rend() && latest + 1 != input.messages.rend()) {
             auto probe = input;
             probe.messages[std::distance(input.messages.begin(), latest.base()) - 1].content = "";
             // Only an optimisation: a template that cannot render the probe simply gets no checkpoint.
             try { history = shared_prefix(prompt_tokens(s, probe), tokens); } catch (...) { history = 0; }
         }
         if (s.cancelled) return 0;
-        if (tokens.size() >= static_cast<size_t>(context)) {
+        if (length >= static_cast<size_t>(context)) {
             fail(env, "The latest prompt exceeds the context budget. Shorten it or reduce the output limit.");
             return 0;
         }
         size_t reused = 0;
         if (s.context && s.context_capacity == context) {
-            reused = reuse_memory(s, tokens);
+            if (pictures.empty()) reused = reuse_memory(s, tokens);
             llama_set_n_threads(s.context.get(), threads, threads);
         } else {
             s.context.reset();
@@ -278,12 +419,13 @@ extern "C" JNIEXPORT jint JNICALL JNI_METHOD(prepare)(JNIEnv * env, jobject, jlo
             llama_sampler_chain_add(s.sampler.get(), llama_sampler_init_temp(temperature));
             llama_sampler_chain_add(s.sampler.get(), llama_sampler_init_dist(static_cast<uint32_t>(seed)));
         }
-        s.output_limit = std::min<int>(limit, context - static_cast<int>(tokens.size()));
+        s.output_limit = std::min<int>(limit, context - static_cast<int>(length));
         s.traced.clear();
         s.remaining = s.output_limit;
         s.pending_token = LLAMA_TOKEN_NULL;
-        const int total = tokens.size();
+        const int total = length;
         // Until the prompt is fully read the memory matches nothing reusable.
+        if (!pictures.empty()) return look(env, s, eyes.get(), chunks.get()) ? total : 0;
         const auto checkpoint = std::move(s.checkpoint);
         const auto checkpoint_tokens = s.checkpoint_tokens;
         forget(s);
