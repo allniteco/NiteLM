@@ -13,7 +13,7 @@ class ProductionFunctionalityTest {
     @Test fun liteChangesOnlyInferenceLimits() {
         val settings = Preferences(context = 4096, outputTokens = 1024, threads = 4, temperature = 0.8f)
         assertEquals(settings, Mode.Adaptive.limits(settings))
-        assertEquals(settings.copy(context = 1024, outputTokens = 256, threads = 2), Mode.Lite.limits(settings))
+        assertEquals(settings.copy(context = 1024, outputTokens = 256), Mode.Lite.limits(settings))
         // A file needs room to be read, in Fast too, but never more than the person allowed.
         assertEquals(2048, Mode.Lite.limits(settings.copy(context = 4096), files = true).context)
         assertEquals(1500, Mode.Lite.limits(settings.copy(context = 1500), files = true).context)

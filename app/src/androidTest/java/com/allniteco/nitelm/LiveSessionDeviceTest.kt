@@ -484,13 +484,13 @@ class LiveSessionDeviceTest {
         val rows = JSONArray(); val samples = JSONArray()
         shell("logcat -c")
         front()
-        shows("Start NiteLM Live")
+        shows("Chat tools")
         samples.put(resources("before live"))
         try {
             repeat(cycles) { cycle ->
                 val way = WAYS[args.getString("way")?.toInt() ?: (cycle % WAYS.size)]
                 val row = JSONObject().put("cycle", cycle).put("way", way)
-                tap("Start NiteLM Live")
+                tap("Chat tools"); tap("NiteLM Live")
                 if (way != "ended while loading") { shows("Listening"); recording(way); assertEquals("the chat behind Live can be reached", null, node("New conversation")) }
                 when (way) {
                     "ended" -> { tap("End"); row.put("recorderOffMs", off(way)) }
@@ -501,7 +501,7 @@ class LiveSessionDeviceTest {
                         row.put("recorderOffMs", off(way))
                         assertTrue("released in the background", waitFor(60_000) { liveThreads().isEmpty() })
                         front()
-                        shows("Start NiteLM Live") // Live is closed, not resumed
+                        shows("Chat tools") // Live is closed, not resumed
                         assertTrue("the microphone came back by itself", !waitFor(3_000) { recorders() > 0 })
                     }
                     "other app takes the audio" -> {
@@ -518,7 +518,7 @@ class LiveSessionDeviceTest {
                     "paused and resumed" -> { tap("Pause"); shows("Paused"); tap("Resume"); shows("Listening"); tap("End"); row.put("recorderOffMs", off(way)) }
                 }
                 assertTrue("$way: threads left ${liveThreads()}", waitFor(60_000) { liveThreads().isEmpty() })
-                shows("Start NiteLM Live")
+                shows("Chat tools")
                 rows.put(row.put("ok", true)); Log.i(TAG, "SCREEN $row")
                 if (cycle % WAYS.size == WAYS.size - 1) samples.put(resources("after ${cycle + 1} cycles"))
             }

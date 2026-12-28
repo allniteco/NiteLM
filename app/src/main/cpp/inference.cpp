@@ -12,14 +12,29 @@
 #include "mtmd.h"
 #include "mtmd-helper.h"
 #include "ggml-backend.h"
+#include "ggml-cpu.h"
 #include <android/log.h>
 #include <dlfcn.h>
 
 namespace {
+/** A function of the CPU build that was loaded: on phones it is a library of its own, not linked here. */
+template <typename F> F * cpu_function(const char * name) {
+    auto * device = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+    return device ? reinterpret_cast<F *>(ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(device), name)) : nullptr;
+}
+void free_pool(ggml_threadpool * pool) {
+    if (const auto release = pool ? cpu_function<decltype(ggml_threadpool_free)>("ggml_threadpool_free") : nullptr) release(pool);
+}
 struct Session {
     std::atomic_bool cancelled{false};
     std::unique_ptr<llama_model, decltype(&llama_model_free)> model{nullptr, llama_model_free};
     common_chat_templates_ptr templates;
+    /**
+     * Worker threads kept for as long as the context: without them ggml starts and ends its threads for every single token.
+     * The last one works; those before it, of another size, sleep, as the context still points to them when it changes over.
+     */
+    std::vector<std::unique_ptr<ggml_threadpool, decltype(&free_pool)>> pools;
+    int pool_threads = 0;
     std::unique_ptr<llama_context, decltype(&llama_free)> context{nullptr, llama_free};
     std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)> sampler{nullptr, llama_sampler_free};
     int context_capacity = 0;
@@ -36,6 +51,8 @@ struct Session {
     llama_token pending_token = LLAMA_TOKEN_NULL;
     int remaining = 0;
     int output_limit = 0;
+    /** What is still to be read before the next question comes (see readAhead); [past] says how far it got. */
+    std::vector<llama_token> ahead;
     /** Tests only: each generated token with its top logit and its lead over the runner-up, since the last prompt. */
     bool trace = false;
     std::vector<float> traced;
@@ -47,6 +64,29 @@ void forget(Session & s) {
     s.past.clear();
     s.checkpoint.clear();
     s.checkpoint_tokens = 0;
+}
+void use_threads(Session & s, int threads) {
+    llama_set_n_threads(s.context.get(), threads, threads);
+    if (s.pool_threads == threads) return;
+    const auto start = cpu_function<decltype(ggml_threadpool_new)>("ggml_threadpool_new");
+    auto params = ggml_threadpool_params_default(threads);
+    auto * pool = start ? start(&params) : nullptr;
+    if (!pool) return;
+    s.pools.emplace_back(pool, free_pool);
+    s.pool_threads = threads;
+    llama_attach_threadpool(s.context.get(), pool, nullptr);
+}
+void drop_context(Session & s) {
+    s.context.reset();
+    s.pools.clear();
+    s.pool_threads = 0;
+    s.context_capacity = 0;
+}
+/** The recurrent state as it is now, to go back to later; empty when it cannot be saved. */
+std::vector<uint8_t> save_state(Session & s) {
+    std::vector<uint8_t> state(llama_state_seq_get_size_ext(s.context.get(), 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY));
+    if (llama_state_seq_get_data_ext(s.context.get(), state.data(), state.size(), 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY) != state.size()) state.clear();
+    return state;
 }
 size_t shared_prefix(const std::vector<llama_token> & a, const std::vector<llama_token> & b) {
     size_t n = 0;
@@ -238,8 +278,7 @@ bool look(JNIEnv * env, Session & s, mtmd_context * eyes, const mtmd_input_chunk
             return false;
         }
         if (i + 1 != after_pictures) continue;
-        saved.resize(llama_state_seq_get_size_ext(context, 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY));
-        if (llama_state_seq_get_data_ext(context, saved.data(), saved.size(), 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY) != saved.size()) saved.clear();
+        saved = save_state(s);
         s.checkpoint_pos = past;
     }
     s.past = as_tokens(chunks, count);
@@ -293,22 +332,25 @@ extern "C" JNIEXPORT void JNICALL JNI_METHOD(end)(JNIEnv *, jobject, jlong id, j
     auto & s = session(id);
     s.sampler.reset();
     s.pending_token = LLAMA_TOKEN_NULL;
+    s.ahead.clear();
+    // Until the next graph wakes them, the kept threads sleep instead of watching for work.
+    if (const auto pause = s.pools.empty() ? nullptr : cpu_function<decltype(ggml_threadpool_pause)>("ggml_threadpool_pause")) pause(s.pools.back().get());
     if (!keep_context) {
-        s.context.reset();
-        s.context_capacity = 0;
+        drop_context(s);
         forget(s);
     }
 }
 
 extern "C" JNIEXPORT void JNICALL JNI_METHOD(setThreads)(JNIEnv *, jobject, jlong id, jint threads) {
     auto & s = session(id);
-    if (s.context) llama_set_n_threads(s.context.get(), threads, threads);
+    if (s.context) use_threads(s, threads);
 }
 
 extern "C" JNIEXPORT jint JNICALL JNI_METHOD(prepare)(JNIEnv * env, jobject, jlong id, jobjectArray messages,
     jint context, jint limit, jint threads, jfloat temperature, jfloat topP, jfloat presencePenalty, jint topK, jint seed, jboolean continuing, jboolean thinking,
-    jbyteArray eyesFile, jobjectArray pictureFiles, jint pictureTokens) {
+    jbyteArray eyesFile, jobjectArray pictureFiles, jint pictureTokens, jboolean ahead) {
     auto & s = session(id);
+    s.ahead.clear();
     try {
         common_chat_templates_inputs input;
         input.use_jinja = true;
@@ -358,14 +400,26 @@ extern "C" JNIEXPORT jint JNICALL JNI_METHOD(prepare)(JNIEnv * env, jobject, jlo
         // Too long: the oldest exchanges go first; the system message stays.
         const auto fixed = input.messages.empty() || input.messages.front().role != "system" ? 0 : 1;
         const auto asks = [](const auto & message) { return message.role == "user"; };
-        while (length + limit > static_cast<size_t>(context) && !s.cancelled) {
+        // Once some have to go, a quarter of the room is freed: the next turns then add to what was read, where dropping just
+        // enough would move the beginning, and so read everything again, at every turn. That beginning is kept while it fits.
+        // An answer being carried on takes what room is left before it gives up the beginning.
+        const size_t room = std::max(context - (continuing ? std::max(limit / 4, 32) : limit), 0);
+        bool dropped = false;
+        const auto settled = [&] {
+            return !dropped || length <= room * 3 / 4 ||
+                (s.checkpoint_tokens * 2 >= length && shared_prefix(s.past, tokens) >= s.checkpoint_tokens);
+        };
+        while ((length > room || !settled()) && !s.cancelled) {
             auto oldest = input.messages.begin() + fixed;
             // The message with the pictures stays too.
             if (oldest != input.messages.end() && shows(*oldest)) oldest = std::find_if(oldest + 1, input.messages.end(), asks);
             if (oldest == input.messages.end()) break;
             const auto next = std::find_if(oldest + 1, input.messages.end(), asks);
             if (next == input.messages.end()) break;
+            // The exchange just before the question stays if it fits: the question may be about it.
+            if (length <= room && std::find_if(next + 1, input.messages.end(), asks) == input.messages.end()) break;
             input.messages.erase(oldest, next);
+            dropped = true;
             length = measure();
         }
         // The checkpoint goes where the latest request's text begins: the next turn starts the same way up to there
@@ -385,12 +439,16 @@ extern "C" JNIEXPORT jint JNICALL JNI_METHOD(prepare)(JNIEnv * env, jobject, jlo
             fail(env, "The latest prompt exceeds the context budget. Shorten it or reduce the output limit.");
             return 0;
         }
+        if (ahead) {
+            if (history == 0) return 0;
+            tokens.resize(history);
+            if (s.context && s.context_capacity == context && s.checkpoint_tokens == history && shared_prefix(s.past, tokens) == history) return 0;
+        }
         size_t reused = 0;
         if (s.context && s.context_capacity == context) {
             if (pictures.empty()) reused = reuse_memory(s, tokens);
-            llama_set_n_threads(s.context.get(), threads, threads);
         } else {
-            s.context.reset();
+            drop_context(s);
             forget(s);
             auto params = llama_context_default_params();
             params.n_ctx = context;
@@ -404,6 +462,13 @@ extern "C" JNIEXPORT jint JNICALL JNI_METHOD(prepare)(JNIEnv * env, jobject, jlo
             s.context_capacity = context;
         }
         if (!s.context) { fail(env, "Insufficient resources to initialize the model context"); return 0; }
+        use_threads(s, threads);
+        if (ahead) {
+            if (s.checkpoint_tokens > reused) { s.checkpoint.clear(); s.checkpoint_tokens = 0; }
+            s.past.assign(tokens.begin(), tokens.begin() + reused);
+            s.ahead = std::move(tokens);
+            return static_cast<jint>(s.ahead.size() - reused);
+        }
         auto sampling = llama_sampler_chain_default_params();
         s.sampler.reset(llama_sampler_chain_init(sampling));
         if (!s.sampler) { fail(env, "Could not initialize sampling"); return 0; }
@@ -447,23 +512,40 @@ extern "C" JNIEXPORT jint JNICALL JNI_METHOD(prepare)(JNIEnv * env, jobject, jlo
         size_t saved_tokens = 0;
         if (history > reused) {
             if (!read(reused, history)) return 0;
-            saved.resize(llama_state_seq_get_size_ext(s.context.get(), 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY));
-            if (llama_state_seq_get_data_ext(s.context.get(), saved.data(), saved.size(), 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY) == saved.size())
-                saved_tokens = history;
-            else saved.clear();
+            saved = save_state(s);
+            saved_tokens = saved.empty() ? 0 : history;
             reused = history;
         } else if (checkpoint_tokens <= reused) {
             saved = checkpoint;
             saved_tokens = checkpoint_tokens;
         }
         if (!read(reused, tokens.size())) return 0;
-        __android_log_print(ANDROID_LOG_INFO, "NiteNative", "prompt %d tokens, %zu reused, checkpoint at %zu (%zu KiB)",
-            total, kept, saved_tokens, saved.size() / 1024);
+        __android_log_print(ANDROID_LOG_INFO, "NiteNative", "prompt %d tokens of %d, %zu reused, checkpoint at %zu (%zu KiB)",
+            total, context, kept, saved_tokens, saved.size() / 1024);
         s.past = std::move(tokens);
         s.checkpoint = std::move(saved);
         s.checkpoint_tokens = saved_tokens;
         return total;
     } catch (...) { fail(env, "Could not format or evaluate the model prompt"); return 0; }
+}
+/** Reads one more batch of what prepare(ahead) left to read; false when it is all read or was stopped. */
+extern "C" JNIEXPORT jboolean JNICALL JNI_METHOD(readAhead)(JNIEnv * env, jobject, jlong id) {
+    auto & s = session(id);
+    try {
+        const size_t from = s.past.size();
+        if (s.cancelled || !s.context || from >= s.ahead.size()) return false;
+        const size_t to = std::min<size_t>(from + 128, s.ahead.size());
+        if (llama_decode(s.context.get(), llama_batch_get_one(s.ahead.data() + from, to - from)) != 0) {
+            // As in next(): a stop leaves what was read before this batch usable.
+            if (!s.cancelled) forget(s);
+            return false;
+        }
+        s.past.insert(s.past.end(), s.ahead.begin() + from, s.ahead.begin() + to);
+        if (to < s.ahead.size()) return true;
+        s.checkpoint = save_state(s);
+        s.checkpoint_tokens = s.checkpoint.empty() ? 0 : to;
+        return false;
+    } catch (...) { fail(env, "Could not read ahead"); return false; }
 }
 extern "C" JNIEXPORT void JNICALL JNI_METHOD(setTrace)(JNIEnv *, jobject, jlong id, jboolean on) { session(id).trace = on; }
 extern "C" JNIEXPORT jint JNICALL JNI_METHOD(checkpointTokens)(JNIEnv *, jobject, jlong id) {

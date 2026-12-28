@@ -46,6 +46,8 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
     private var cancelRequested = false
     private var importJob: Job? = null
     private var idleJob: Job? = null
+    private var aheadJob: Job? = null
+    private var foreground = false
     private var pendingRestriction: RuntimeState? = null
     private val mainExecutor = java.util.concurrent.Executor { command -> android.os.Handler(android.os.Looper.getMainLooper()).post(command) }
     private val thermalListener = if (Build.VERSION.SDK_INT >= 29) PowerManager.OnThermalStatusChangedListener { status ->
@@ -79,6 +81,8 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
     private var pendingGeneration: Pair<Conversation, String>? = null
     /** The spoken style for [pendingGeneration] when it came from NiteLM Live. */
     private var pendingVoice: String? = null
+    /** Talk is open: the next question is a spoken one, and the chat is read ahead for that. */
+    private var talking = false
     init {
         mutable.update { it.copy(rememberedModel = runtimePrefs.getString(LAST_MODEL, null),
             thinking = runtimePrefs.getBoolean(THINKING, true),
@@ -164,7 +168,13 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         val s = mutable.value
         if (s.ready && !s.storageError) writes.trySend(Snapshot(s.conversations, s.preferences, s.activeId).toKeep())
     }
-    fun preferences(transform: (Preferences)->Preferences) { mutable.update { it.copy(preferences = transform(it.preferences)) }; save() }
+    fun preferences(transform: (Preferences)->Preferences) {
+        val before = mutable.value.preferences
+        mutable.update { it.copy(preferences = transform(it.preferences)) }
+        save()
+        // Another mode or context length starts the model's memory anew.
+        if (mutable.value.preferences.let { it.mode != before.mode || it.context != before.context }) readAhead()
+    }
     fun notice(text: String?) { mutable.update { it.copy(notice=text) } }
     fun open(id: String?) {
         val s = mutable.value
@@ -175,6 +185,7 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         mutable.update { it.copy(activeId = id, temporary = false, conversations = if (ended.isEmpty()) it.conversations else it.conversations.filterNot { c -> c.id in ended }) }
         save()
         if (ended.isNotEmpty()) library.forget { it in ended }
+        readAhead()
     }
 
     /** Makes the empty chat on screen, and so what is written in it, temporary or not. */
@@ -435,11 +446,39 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         importJob?.cancel()
     }
 
+    fun onForegrounded() {
+        foreground = true
+        ensureModel()
+        readAhead()
+    }
+
+    /** The open chat is read before its next question comes, so the answer to that starts sooner. */
+    private fun readAhead() {
+        aheadJob?.cancel()
+        aheadJob = viewModelScope.launch {
+            // Chats and settings that are only passed through are not read.
+            delay(300)
+            val s = mutable.value
+            if (s.model == null || s.generating || s.modelBusy) return@launch
+            val c = s.active ?: Conversation()
+            try {
+                engine.readAhead(GenerationRequest("", s.preferences.mode, c.messages, s.preferences, thinking = thinks(talking),
+                    alwaysThinks = s.model.reasoning == Reasoning.Always,
+                    style = if (talking) liveStyle(false) else null,
+                    files = !talking && library.state.value.documentsFor(c).isNotEmpty(), eyes = if (talking) null else models.eyes(s.model)))
+            } catch (_: IOException) {
+                // Only a head start: the question itself says what is wrong, if it still is.
+            }
+        }
+    }
+
     fun onBackgrounded() {
+        foreground = false
         val s = mutable.value
         // An answer or a model load carries on in the background (GenerationService keeps the process up), so
         // leaving for recents and coming back never cuts it off. Only an idle context is released.
         if (s.generating || s.modelBusy) return
+        aheadJob?.cancel()
         viewModelScope.launch { engine.releaseContext() }
     }
 
@@ -456,7 +495,8 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun settleResources() {
+    /** [spoken]: after a spoken turn nothing is read ahead, as the voice still needs the processor. */
+    private fun settleResources(spoken: Boolean = false) {
         val restriction = pendingRestriction
         pendingRestriction = null
         if (restriction != null) {
@@ -467,13 +507,13 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         idleJob?.cancel()
-        if (mutable.value.model != null) idleJob = viewModelScope.launch {
-            delay(30_000L)
-            engine.releaseContext()
-            delay(270_000L)
+        if (mutable.value.model == null) return
+        idleJob = viewModelScope.launch {
+            delay(300_000L)
             idleJob = null
             unload()
         }
+        if (!foreground) viewModelScope.launch { engine.releaseContext() } else if (!spoken) readAhead()
     }
 
     /**
@@ -759,7 +799,7 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
                         mutable.update { it.copy(generating = false, runtime = result, streamingId = null) }
                         preview.value = ""
                         trace.finish(result)
-                        settleResources()
+                        settleResources(spoken = voice != null)
                     }
                 }
             }
@@ -790,6 +830,13 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
             else -> (if (isLink) "That page could not be read." else "The web search found nothing.") + " This answer comes from the model alone."
         })
         return null
+    }
+
+    /** Talk opened or closed. [open] again once an answer has been said: its voice no longer needs the processor. */
+    fun talk(open: Boolean) {
+        if (!open) stopLive()
+        talking = open
+        readAhead()
     }
 
     /** NiteLM Live ended: its answer stops, and a turn still waiting for the model to load is no longer answered. */

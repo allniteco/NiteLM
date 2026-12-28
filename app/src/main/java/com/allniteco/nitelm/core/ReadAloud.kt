@@ -19,6 +19,16 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** Sets a voice for [language] that is on the phone. */
+internal fun TextToSpeech.choose(language: Locale): Boolean {
+    if (setLanguage(language) < TextToSpeech.LANG_AVAILABLE) return false
+    fun usable(v: android.speech.tts.Voice) = !v.isNetworkConnectionRequired && TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in v.features
+    val chosen = voice
+    if (chosen != null && usable(chosen)) return true
+    val local = try { voices } catch (_: Exception) { null }?.filter { it.locale.language == language.language && usable(it) }?.maxByOrNull { it.quality } ?: return false
+    return setVoice(local) == TextToSpeech.SUCCESS
+}
+
 /** Reads an answer aloud with a voice installed on the phone; voices that need the internet are never used. */
 internal class ReadAloud(private val context: Context, private val scope: CoroutineScope, private val notice: (String) -> Unit) {
     private val current = MutableStateFlow<String?>(null)
@@ -82,16 +92,6 @@ internal class ReadAloud(private val context: Context, private val scope: Corout
         val works = try { started.await() } catch (e: kotlinx.coroutines.CancellationException) { tts.shutdown(); throw e }
         if (!works) { tts.shutdown(); return null }
         return tts.also { engine = it }
-    }
-
-    /** Sets a voice for [language] that is on the phone. */
-    private fun TextToSpeech.choose(language: Locale): Boolean {
-        if (setLanguage(language) < TextToSpeech.LANG_AVAILABLE) return false
-        fun usable(v: android.speech.tts.Voice) = !v.isNetworkConnectionRequired && TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in v.features
-        val chosen = voice
-        if (chosen != null && usable(chosen)) return true
-        val local = try { voices } catch (_: Exception) { null }?.filter { it.locale.language == language.language && usable(it) }?.maxByOrNull { it.quality } ?: return false
-        return setVoice(local) == TextToSpeech.SUCCESS
     }
 
     /** The language [text] is written in, or the phone's own when Android cannot tell. */

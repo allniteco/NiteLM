@@ -12,6 +12,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.ui.unit.Dp
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -171,6 +173,22 @@ internal fun ThinkingPanel(trace: Trace, live: Boolean, reducedMotion: Boolean) 
     }
 }
 
+/** Text that runs on past an edge melts into it over [fade]: the more there is beyond, up to [fade], the softer. */
+internal fun Modifier.fadedEdges(scroll: ScrollState, fade: Dp) = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+    .drawWithContent {
+        drawContent()
+        val deep = minOf(fade.toPx(), size.height / 2)
+        fun edge(beyond: Int, from: Float, to: Float, top: Float) {
+            val seen = 1f - (beyond / deep).coerceIn(0f, 1f)
+            // Eased, so no line shows where the fade begins.
+            if (seen < 1f) drawRect(Brush.verticalGradient(0f to Color.Black.copy(alpha = seen), .35f to Color.Black.copy(alpha = seen + (1f - seen) * .22f),
+                .7f to Color.Black.copy(alpha = seen + (1f - seen) * .78f), 1f to Color.Black, startY = from, endY = to),
+                topLeft = Offset(0f, top), size = size.copy(height = deep), blendMode = BlendMode.DstIn)
+        }
+        edge(scroll.value, 0f, deep, 0f)
+        edge(scroll.maxValue - scroll.value, size.height, size.height - deep, size.height - deep)
+    }
+
 /**
  * The model's reasoning, rendered like the answer (math included). While it runs it streams in a short window that
  * scrolls: it follows the newest line, and stays put once the person scrolls back to read, until they return to the end.
@@ -195,17 +213,7 @@ private fun Thought(raw: String, running: Boolean, color: Color) {
     }
     Box(
         Modifier.fillMaxWidth().heightIn(max = 160.dp)
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent {
-                drawContent()
-                // Each edge fades only when there is more beyond it.
-                val fade = 28.dp.toPx()
-                if (scroll.value > 0) drawRect(Brush.verticalGradient(0f to Color.Transparent, 1f to Color.Black,
-                    endY = fade), size = size.copy(height = fade), blendMode = BlendMode.DstIn)
-                if (scroll.value < scroll.maxValue) drawRect(Brush.verticalGradient(0f to Color.Black, 1f to Color.Transparent,
-                    startY = size.height - fade, endY = size.height), topLeft = Offset(0f, size.height - fade),
-                    size = size.copy(height = fade), blendMode = BlendMode.DstIn)
-            }
+            .fadedEdges(scroll, 28.dp)
             // A drag or fling that reaches either end stops there instead of moving the conversation behind.
             .nestedScroll(ContainScroll)
             .verticalScroll(scroll),

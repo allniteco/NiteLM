@@ -30,6 +30,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Modifier
@@ -66,6 +67,7 @@ import kotlin.random.Random
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** What the bot is doing; each has its own face. */
 internal enum class BotActivity { Idle, Typing, LoadingModel, Processing, Generating }
@@ -109,14 +111,29 @@ private val Reading = both(19f, 17f, 32f, pitch = -8f)
 // Touch reactions.
 /** One tap: a wink... */
 private val Wink = Face(Eye(-20f, 0f, 17f, 37f), Eye(20f, -4f, 28f, LID, 5f), -12f, 12f, 9f)
-/** ...and the next, a glance to the side. */
-private val SideGlance = both(16f, 14.5f, 34f, 34f, 20f, -8f)
+/** ...and the next, a glance to one side or the other. */
+private val SideGlances = listOf(both(16f, 14.5f, 34f, 34f, 20f, -8f), both(16f, 14.5f, 34f, -34f, 20f, 8f))
 /** Two taps: fond, softly closed eyes. */
 private val Fond = both(19f, 24f, LID, -8f, 8f, 7f, y = -3f, bend = 5f)
 /** Many quick taps: surprised. */
 private val Surprised = both(20f, 24f, 42f, pitch = 12f)
 /** Held: eyes close into gentle curves, like being petted. */
 private val Cozy = both(20f, 25f, LID, pitch = 2f, bend = -5f)
+
+/**
+ * Where the head turns, in degrees, for a face that rests at [yaw], [pitch] while the eyes look towards [gaze] (-1..1, y down).
+ * The further it looks, the less the resting pose counts, so it reaches every side alike and comes back to that pose.
+ */
+internal fun headTurn(yaw: Float, pitch: Float, gaze: Offset): Offset {
+    val rest = 1f - min(1f, gaze.getDistance())
+    return Offset(yaw * rest + gaze.x * 30f, pitch * rest - gaze.y * 20f)
+}
+
+/** Towards a letter being typed at [letter], for eyes at [eyes] in the middle of the screen: its edges are as far as they turn. */
+internal fun gazeAt(letter: Offset, eyes: Offset, reach: Float): Offset {
+    val down = letter.y - eyes.y
+    return Offset(((letter.x - eyes.x) / max(eyes.x, 1f)).coerceIn(-1f, 1f), down / (abs(down) + reach))
+}
 
 private class FaceMorph(start: Face) {
     var from by mutableStateOf(start)
@@ -139,9 +156,9 @@ private class FaceMorph(start: Face) {
 /**
  * The NiteLM bot, a small moon: dark on a light screen, light on a dark one. Only its eyes move: the body stays still
  * and exactly as large as [modifier] makes it, whatever it is doing. On the home screen the eyes blink and glance around like a person's, follow your finger and the phone's tilt,
- * look at the composer while you type, circle while a model loads, close when left alone and open when you return, and
+ * follow the letters while you type, circle while a model loads, close when left alone and open when you return, and
  * react to touches and shakes. In a chat they wander while it thinks and read along while the answer is written.
- * [finger] is a touch point in root coordinates, or null.
+ * [finger] is a touch point and [caret] the typing cursor, in root coordinates, or null.
  */
 @Composable
 internal fun PeekBot(
@@ -149,6 +166,7 @@ internal fun PeekBot(
     doing: BotActivity,
     reducedMotion: Boolean,
     interactive: Boolean = true,
+    caret: () -> Offset? = { null },
     finger: () -> Offset? = { null },
 ) {
     val dark = LocalDarkAppearance.current
@@ -282,17 +300,23 @@ internal fun PeekBot(
         }
     }
     if (alive) {
-        LaunchedEffect(Unit) {
-            // People glance around in small, quick jumps rather than drifting.
+        val free = activity == BotActivity.Idle && !asleep && !opening && reaction == null
+        LaunchedEffect(free) {
+            // People glance around in small, quick jumps rather than drifting: a look or two anywhere, then back to rest.
+            val touched = suspend { snapshotFlow { finger() }.first { it != null } }
             while (true) {
-                delay(Random.nextLong(900, 2800))
-                if (activityNow != BotActivity.Idle || asleep || finger() != null) {
-                    saccade.animateTo(Offset.Zero, spring(1f, 900f)); continue
+                saccade.animateTo(Offset.Zero, spring(1f, 900f))
+                if (!free) break
+                delay(Random.nextLong(1200, 3000))
+                for (look in 0..Random.nextInt(3)) {
+                    if (finger() != null) break
+                    val way = Random.nextFloat() * 2 * PI.toFloat()
+                    val far = .5f + .4f * Random.nextFloat()
+                    saccade.animateTo(Offset(cos(way), sin(way) * .8f) * far, spring(1f, 1400f))
+                    if (Random.nextInt(4) == 0) blinkOnce()
+                    // A finger on the screen takes its attention at once.
+                    withTimeoutOrNull(Random.nextLong(500, 1300)) { touched() }
                 }
-                val target = if (Random.nextInt(3) == 0) Offset.Zero
-                else Offset(Random.nextFloat() * .7f - .35f, Random.nextFloat() * .45f - .25f)
-                saccade.animateTo(target, spring(1f, 1400f))
-                if (Random.nextInt(4) == 0) blinkOnce()
             }
         }
         LaunchedEffect(Unit) {
@@ -309,7 +333,7 @@ internal fun PeekBot(
             // Now and then a small expression of its own.
             while (true) {
                 delay(Random.nextLong(9_000, 17_000))
-                if (activityNow == BotActivity.Idle && !asleep && reaction == null && finger() == null) react(if (Random.nextBoolean()) Wink else SideGlance, 1300)
+                if (activityNow == BotActivity.Idle && !asleep && reaction == null && finger() == null) react(if (Random.nextBoolean()) Wink else SideGlances.random(), 1300)
             }
         }
         var wasLoading by remember { mutableStateOf(false) }
@@ -317,7 +341,10 @@ internal fun PeekBot(
             if (wasLoading && activity == BotActivity.Idle) react(Happy, 1700)
             wasLoading = activity == BotActivity.LoadingModel
             if (activity != BotActivity.Idle) wake()
-            focus.animateTo(if (activity == BotActivity.Typing) Offset(0f, 1f) else Offset.Zero, spring(.75f, 240f))
+            // Each letter moves the eyes along the line; a new line takes them back to its start.
+            if (activity == BotActivity.Typing) snapshotFlow { caret()?.let { gazeAt(it, center, reach) } ?: Offset(0f, .75f) }
+                .collectLatest { focus.animateTo(it, spring(.9f, 500f)) }
+            focus.animateTo(Offset.Zero, spring(.75f, 240f))
             // Left alone, it slowly closes its eyes.
             while (activity == BotActivity.Idle) {
                 delay(1000)
@@ -349,7 +376,9 @@ internal fun PeekBot(
                     val dx = -(gravity[0] - rest[0]) / 3.5f
                     val dy = (gravity[1] - rest[1]) / 3.5f
                     if (abs(dx) > .2f || abs(dy) > .2f) wake()
-                    scope.launch { look.animateTo(Offset(dx.coerceIn(-1f, 1f), dy.coerceIn(-1f, 1f)), spring(.5f, 180f)) }
+                    // Typing shakes the phone a little; the eyes stay on the letters.
+                    val tilt = if (activityNow == BotActivity.Typing) Offset.Zero else Offset(dx.coerceIn(-1f, 1f), dy.coerceIn(-1f, 1f))
+                    scope.launch { look.animateTo(tilt, spring(.5f, 180f)) }
                     val jolt = sqrt((0..2).sumOf { ((v[it] - gravity[it]) * (v[it] - gravity[it])).toDouble() })
                     if (jolt > 9 && event.timestamp - lastShake > 2_500_000_000L) {
                         lastShake = event.timestamp
@@ -391,7 +420,7 @@ internal fun PeekBot(
                         if (reaction === Cozy) react(Cozy, 450)
                     },
                     onTap = {
-                        if (reaction !== Surprised) { react(if (glance[0]) SideGlance else Wink, 1300); glance[0] = !glance[0] }
+                        if (reaction !== Surprised) { react(if (glance[0]) SideGlances.random() else Wink, 1300); glance[0] = !glance[0] }
                     },
                     onDoubleTap = { if (reaction !== Surprised) react(Fond, 1800) },
                     onLongPress = {
@@ -427,8 +456,9 @@ internal fun PeekBot(
                 ), BALL, Center)
                 val color = lerp(Paper, Ink, night)
                 // Far enough round to be a glance, never so far that an eye leaves the ball.
-                val yaw = (f.yaw + g.x * 24f + busy.x).coerceIn(-42f, 42f)
-                val pitch = (f.pitch - g.y * 20f - busy.y).coerceIn(-32f, 32f)
+                val head = headTurn(f.yaw, f.pitch, g)
+                val yaw = (head.x + busy.x).coerceIn(-42f, 42f)
+                val pitch = (head.y - busy.y).coerceIn(-32f, 32f)
                 eye(eyePath, f.left, color, blink.value, yaw, pitch, f.roll, roll(0))
                 eye(eyePath, f.right, color, blink.value, yaw, pitch, f.roll, roll(1))
             }

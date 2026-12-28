@@ -6,8 +6,10 @@ import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -27,9 +29,11 @@ internal object NativeBridge {
     external fun cancel(handle: Long)
     external fun resetCancellation(handle: Long)
     external fun load(handle: Long, path: ByteArray): Boolean
+    /** With [ahead] nothing is read yet: [readAhead] reads up to where the latest message's text begins, a batch at a time. */
     external fun prepare(handle: Long, messages: Array<ByteArray>, context: Int, limit: Int, threads: Int,
         temperature: Float, topP: Float, presencePenalty: Float, topK: Int, seed: Int, continuing: Boolean, thinking: Boolean,
-        eyes: ByteArray?, pictures: Array<ByteArray>?, pictureTokens: Int): Int
+        eyes: ByteArray?, pictures: Array<ByteArray>?, pictureTokens: Int, ahead: Boolean = false): Int
+    external fun readAhead(handle: Long): Boolean
     external fun outputLimit(handle: Long): Int
     external fun next(handle: Long): ByteArray?
     external fun end(handle: Long, keepContext: Boolean)
@@ -48,6 +52,8 @@ class NativeEngine(context: Context) : IntelligenceEngine {
     private var handle = 0L
     private var cancelled = false
     private var closed = false
+    /** What [readAhead] reads is still wanted; anything else the engine is asked to do comes first. */
+    @Volatile private var ahead = false
     override val isDemo = false
 
     private fun hardware(thermal: Int): InferenceHardware {
@@ -69,11 +75,13 @@ class NativeEngine(context: Context) : IntelligenceEngine {
 
     fun arm() = synchronized(ownership) {
         check(!closed)
+        ahead = false
         cancelled = false
         if (handle != 0L) NativeBridge.resetCancellation(handle)
     }
 
     fun cancel() = synchronized(ownership) {
+        ahead = false
         cancelled = true
         if (handle != 0L) NativeBridge.cancel(handle)
     }
@@ -123,10 +131,60 @@ class NativeEngine(context: Context) : IntelligenceEngine {
     internal fun splits(vararg splits: Int) = synchronized(ownership) { if (handle != 0L) NativeBridge.setSplits(handle, splits) }
 
     suspend fun releaseContext() = withContext(Dispatchers.IO) {
+        ahead = false
         operations.withLock {
             val id = synchronized(ownership) { handle }
             if (id != 0L) NativeBridge.end(id, false)
         }
+    }
+
+    /**
+     * Reads the conversation of [request] up to where the next question goes, so that only the question is left to read
+     * once it is sent. A new request takes over after the batch being read, and what was read until then still counts.
+     * Nothing is read when the phone would not keep it.
+     */
+    suspend fun readAhead(request: GenerationRequest) {
+        arm()
+        ahead = true
+        withContext(Dispatchers.IO) {
+            operations.withLock {
+                val job = currentCoroutineContext()
+                val id = synchronized(ownership) { handle }
+                val p = request.mode.limits(request.configuration, request.files)
+                val heat = thermalStatus()
+                if (!ahead || id == 0L || heat >= PowerManager.THERMAL_STATUS_MODERATE) return@withLock
+                val budget = hardware(heat).budget(p.context, answerRoom(request, p), p.threads)
+                // A chat with a picture is kept up to the picture by itself.
+                if (!budget.keepContext || (request.eyes != null && request.conversation.any { m -> m.files.any { it.picture } })) return@withLock
+                val history = inferenceHistory(request.conversation + Message(user = true, text = "?"), p.useChatContext, budget.context)
+                val messages = (listOf(instructions(request)) + history.map { (if (it.user) "u" else "a") + it.asked + unseen(it) })
+                    .map { it.encodeToByteArray() }.toTypedArray()
+                try {
+                    belowUi {
+                        val left = NativeBridge.prepare(id, messages, budget.context, budget.output, budget.threads,
+                            0f, 1f, 0f, 1, 0, continuing = false, thinking = false, eyes = null, pictures = null, pictureTokens = 0, ahead = true)
+                        if (left > 0) while (ahead && job.isActive && NativeBridge.readAhead(id)) Unit
+                    }
+                } finally {
+                    NativeBridge.end(id, true)
+                }
+            }
+        }
+    }
+
+    private fun instructions(request: GenerationRequest) = "s$IDENTITY${request.style?.let { "\n\n$it" }.orEmpty()}"
+
+    // Said plainly, or a model describes a picture it was never given.
+    private fun unseen(message: Message) = if (message.files.any { it.picture }) "\n[A picture came with this message. You cannot see it now.]" else ""
+
+    private fun reasons(request: GenerationRequest) = request.thinking && !request.continuing && (request.mode != Mode.Lite || request.alwaysThinks)
+
+    /** The most tokens the answer may take. */
+    private fun answerRoom(request: GenerationRequest, p: Preferences) = when {
+        // It cannot be asked again without reasoning, so it gets room to finish.
+        reasons(request) && request.alwaysThinks -> maxOf(p.outputTokens, p.context / 2)
+        reasons(request) -> minOf(p.outputTokens, THINKING_TOKENS)
+        else -> p.outputTokens
     }
 
     suspend fun shutdown() = withContext(Dispatchers.IO) {
@@ -157,19 +215,12 @@ class NativeEngine(context: Context) : IntelligenceEngine {
             checkHeat(initialHeat)
             // Reasoning is kept short (about half a minute on a phone CPU); if it runs out before it concludes, the
             // view model asks again without reasoning, and a long answer is carried on as usual.
-            val thinking = request.thinking && !request.continuing && (request.mode != Mode.Lite || request.alwaysThinks)
-            val output = when {
-                // It cannot be asked again without reasoning, so it gets room to finish.
-                thinking && request.alwaysThinks -> maxOf(p.outputTokens, p.context / 2)
-                thinking -> minOf(p.outputTokens, THINKING_TOKENS)
-                else -> p.outputTokens
-            }
+            val thinking = reasons(request)
+            val output = answerRoom(request, p)
             // The latest message with pictures is shown to the model again with every question that follows it.
             val shown = if (request.eyes == null) -1 else request.conversation.indexOfLast { m -> m.user && m.files.any { it.picture } }
             val sent = request.conversation.getOrNull(shown)?.files.orEmpty().filter { it.picture }.mapNotNull { request.picture(it.id) }.take(MOST_PICTURES)
-            // Fast's two threads would take over twice as long to read a picture.
-            val threads = if (sent.isEmpty()) p.threads else request.configuration.threads
-            val budget = hardware(initialHeat).budget(p.context, output, threads, loadingBytes = if (sent.isEmpty()) 0 else request.eyes!!.length())
+            val budget = hardware(initialHeat).budget(p.context, output, p.threads, loadingBytes = if (sent.isEmpty()) 0 else request.eyes!!.length())
             if (cancelled()) return@withLock
             val start = SystemClock.elapsedRealtime()
             emit(GenerationEvent.Phase(RuntimeState.Preparing))
@@ -183,8 +234,7 @@ class NativeEngine(context: Context) : IntelligenceEngine {
                 .mapIndexed { index, message ->
                     val shows = pictures.isNotEmpty() && message.id == request.conversation[shown].id
                     val role = if (shows) "p" else if (message.user) "u" else "a"
-                    // Said plainly, or a model describes a picture it was never given.
-                    val unseen = if (!shows && message.files.any { it.picture }) "\n[A picture came with this message. You cannot see it now.]" else ""
+                    val unseen = if (shows) "" else unseen(message)
                     val facts = if (index == inputUser) identityFacts(message.asked, request.model) else null
                     val content = if (message.user && index == inputUser && (p.customInstructions.isNotBlank() || p.localName.isNotBlank() || preface != null || facts != null)) {
                         buildString {
@@ -199,7 +249,7 @@ class NativeEngine(context: Context) : IntelligenceEngine {
                         message.text.takeLast(budget.context * 3 / 2).let { if (it.firstOrNull()?.isLowSurrogate() == true) it.drop(1) else it }
                     } else message.asked + unseen
                     (role + content).encodeToByteArray()
-                }.let { listOf("s$IDENTITY${request.style?.let { "\n\n$it" }.orEmpty()}".encodeToByteArray()) + it }
+                }.let { listOf(instructions(request).encodeToByteArray()) + it }
                 .toTypedArray()
             var keepContext = false
             try {

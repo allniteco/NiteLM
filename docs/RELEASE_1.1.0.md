@@ -59,15 +59,18 @@ Keenable's keyless access is free and limited per IP address, and its terms are 
 
 ## Build record
 
-Built again 2026-12-28 at 00:51 (the last change, the typed opening title, is NOT TESTED yet), with the new look (Crescent icon, Moonrise opening, New moon mascot), better web search and picture reading made fast enough for a phone (all in `LIVE_LEDGER.md`) and everything before them. Sign from this code, not from an earlier copy.
+Built again 2026-12-28 at 13:32 with faster replies ("Faster replies" in `LIVE_LEDGER.md`; that code is not committed yet), the new look (Crescent icon, Moonrise opening, New moon mascot), better web search and picture reading made fast enough for a phone (all in `LIVE_LEDGER.md`) and everything before them. Sign from this code, not from an earlier copy.
 
-- Unsigned bundle: 21,946,998 bytes, SHA-256 `dde2d04067060bea5132f4a48dedd1988b626c3dde52dfcc83a267d144dfdc0d`. Android Studio builds its own
+- Unsigned bundle: 21,956,512 bytes, SHA-256 `ba2939ea9b4532f7e16290537ccca2940746b315c4f6f31eb0739d160a4543e2`. Android Studio builds its own
   copy when signing, so the signed file has another hash; compare the signer instead (`docs/PHASE_08_RELEASE.md`).
-- 178 unit tests passed, none skipped. Release lint: 0 errors. ARM64 only. Checked on the build of 23:04 and not repeated, as only drawings and the mascot changed since: bundle valid (bundletool 1.18.3), 16 KB aligned, no microphone, camera or photo
+- 178 unit tests passed, none skipped. Release lint: 0 errors. ARM64 only. All checked on this build: bundle valid (bundletool 1.18.3), 16 KB aligned, no microphone, camera or photo
   permission. The native engine has a new part (`libmtmd.so`, for pictures), so it is no longer identical to 1.0.1.
+- Faster replies, this code, emulator only: the app, mascot, picture, storage, safety, prompt memory and repetition tests passed on the x86 debug copy
+  (NavigationTest 16, one skipped: it needs a copy without a model; its keyboard test passes only with the emulator's stylus toolbar off, before the change too).
+  On the ARM64 debug copy, run through translation: the read-ahead test with the 0.8B, and both legacy recovery tests. **Faster replies have not run on a phone.** This release file itself was not installed.
 - 30 device tests passed on the emulator with the debug build before the new look. After it, on the phone in a separate copy: NavigationTest (17, one skipped: it needs saved chats),
   ConversationStorageTest and LocalSettingsTest (5), and both mascot tests. Picture and web page tests were not repeated.
-- This release build on the emulator, ARM64 run through translation, test-signed, installed over an earlier 1.1.0 copy: the saved chat was kept, the 205 MB picture part was downloaded in the
+- An earlier release build on the emulator, ARM64 run through translation, test-signed, installed over an earlier 1.1.0 copy: the saved chat was kept, the 205 MB picture part was downloaded in the
   app, a photo shared from Google Photos arrived, and "What breed of dog is this?" was answered with Labrador Retriever (279 s through translation, which says nothing about a phone). The answer
   ended with a false remark about the World Cup, taken from the older question in that chat. All of this was on the build of 15:46, before the smaller picture part
   (now 116 MB) and the speed fix.

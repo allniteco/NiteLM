@@ -9,6 +9,7 @@ import com.allniteco.nitelm.core.GenerationEvent
 import com.allniteco.nitelm.core.GenerationRequest
 import com.allniteco.nitelm.core.Message
 import com.allniteco.nitelm.core.Mode
+import com.allniteco.nitelm.core.NativeBridge
 import com.allniteco.nitelm.core.NativeEngine
 import com.allniteco.nitelm.core.Preferences
 import com.allniteco.nitelm.core.liveStyle
@@ -67,6 +68,62 @@ class PromptReuseTest {
                 reused.drop(2).sumOf { it.second } * 4 < fresh.drop(2).sumOf { it.second } * 3)
         } finally {
             engine.shutdown()
+        }
+    }
+
+    /** A chat longer than the window: what is read ahead is what the question then needs, turn after turn. */
+    @Test fun readingAheadLeavesOnlyTheQuestion() = runBlocking {
+        val model = installedModel()
+        assumeTrue(model != null)
+        assumeTrue("phone too warm", target.getSystemService(PowerManager::class.java).currentThermalStatus < PowerManager.THERMAL_STATUS_MODERATE)
+        val memory = ActivityManager.MemoryInfo().also { target.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }
+        assumeTrue("only ${memory.totalMem shr 20} MB of memory", memory.totalMem >= 6L shl 30)
+        val engine = NativeEngine(target)
+        try {
+            assertTrue(engine.load(model!!, true, 512))
+            val prefs = Preferences(context = 512, outputTokens = 32, threads = 4, temperature = 0f)
+            val history = List(10) { i -> Message(user = i % 2 == 0, text = if (i % 2 == 0) "Tell me about plant $i." else "Plant $i likes sun. ".repeat(16)) }.toMutableList()
+            fun request(question: String) = GenerationRequest(question, Mode.Adaptive, history.toList(), prefs)
+            val checkpoints = questions.take(3).map { question ->
+                engine.readAhead(request(""))
+                val ahead = engine.checkpointTokens()
+                assertTrue("nothing was read ahead", ahead > 100)
+                history += Message(user = true, text = question)
+                engine.arm()
+                val text = StringBuilder()
+                engine.generate(request(question)).collect { if (it is GenerationEvent.Delta) text.append(it.text) }
+                history += Message(user = false, text = text.toString())
+                assertEquals("read again after all", ahead, engine.checkpointTokens())
+                ahead
+            }
+            Log.i(TAG, "read ahead up to $checkpoints")
+            // The beginning stays put from turn to turn: each one only adds to what was read.
+            assertEquals(checkpoints.sorted(), checkpoints)
+        } finally {
+            engine.shutdown()
+        }
+    }
+
+    /** However long the exchanges are, trimming never drops the last one while it fits. Only prepares: nothing is read. */
+    @Test fun trimmingKeepsTheLastExchange() {
+        val model = installedModel()
+        assumeTrue(model != null)
+        val id = NativeBridge.create()
+        try {
+            assertTrue(NativeBridge.load(id, model!!.absolutePath.encodeToByteArray()))
+            val random = kotlin.random.Random(7)
+            fun ahead(vararg messages: String) = NativeBridge.prepare(id, messages.map { it.encodeToByteArray() }.toTypedArray(), 1024, 256, 2,
+                0f, 1f, 0f, 1, 0, continuing = false, thinking = false, eyes = null, pictures = null, pictureTokens = 0, ahead = true)
+            fun exchange(words: Int) = arrayOf("uTell me about plants.", "a" + "sun ".repeat(words))
+            repeat(300) { round ->
+                val last = exchange(random.nextInt(20, 650))
+                val alone = ahead("sYou are NiteLM.", *last, "u?")
+                val earlier = List(random.nextInt(1, 8)) { exchange(random.nextInt(5, 500)).toList() }.flatten().toTypedArray()
+                val all = ahead("sYou are NiteLM.", *earlier, *last, "u?")
+                assertTrue("round $round: $all tokens kept, the last exchange alone is $alone", all in alone..768)
+            }
+        } finally {
+            NativeBridge.destroy(id)
         }
     }
 

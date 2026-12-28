@@ -8,12 +8,12 @@ import java.util.UUID
 enum class ThemeChoice { System, Light, Dark }
 enum class Mode(val description: String) {
     Adaptive("Uses your inference limits and adapts them to device conditions."),
-    Lite("Uses at most 1,024 context tokens (2,048 with a file), 256 output tokens, and two CPU threads (your own setting for pictures).");
+    Lite("Uses at most 1,024 context tokens (2,048 with a file) and 256 output tokens.");
 
     /** [files]: a file is to be read, which half of Fast's usual room cannot hold. */
     internal fun limits(p: Preferences, files: Boolean = false): Preferences = when (this) {
         Adaptive -> p
-        Lite -> p.copy(context = minOf(p.context, if (files) 2048 else 1024), outputTokens = minOf(p.outputTokens, 256), threads = minOf(p.threads, 2))
+        Lite -> p.copy(context = minOf(p.context, if (files) 2048 else 1024), outputTokens = minOf(p.outputTokens, 256))
     }
 }
 enum class Destination(val label: String) {

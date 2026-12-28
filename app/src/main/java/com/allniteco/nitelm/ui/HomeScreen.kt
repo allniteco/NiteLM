@@ -59,6 +59,7 @@ internal fun EmptyHome(
     go: (Destination) -> Unit,
     motion: TemporaryMotion,
     typing: Boolean = false,
+    caret: () -> Offset? = { null },
 ) {
     val name = state.preferences.localName.trim()
     // Picked once per visit, so the text changes with each entry and the time of day but not on recomposition.
@@ -106,6 +107,7 @@ internal fun EmptyHome(
                     else -> BotActivity.Idle
                 },
                 state.preferences.reducedMotion,
+                caret = caret,
             ) { finger }
             Spacer(Modifier.height(14.dp))
             Text(

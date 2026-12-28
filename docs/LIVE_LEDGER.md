@@ -782,6 +782,76 @@ Drawn by `tools/brand/gen_brand.py`; the mascot is drawn live in `PeekBot.kt`, i
   used model load behind it. Then the owner asked for "super fast": intro 1,050 to 480 ms, title about 4.0 to 1.2 s (typing, 350 ms to read, 500 ms ending), and the title no longer waits for the model. Android 12 and newer only. UNVERIFIED: all of it on a phone, both themes, smoothness, and the mascot tests with it.
 - **UNVERIFIED:** a start by tapping the icon by hand, the opening on Android 8 to 11, the one-colour themed icon and the notification icon on a screen, the release build.
 
+## Faster replies (2026-12-28, emulator only, uncommitted)
+
+The owner: replies take a lot of time, make them as fast as possible, test on an emulator. Found by timing `ReplySpeedTest` through the app's own view model, on the code of 3254a2b and on the new code.
+
+| Cause | Change |
+| --- | --- |
+| llama.cpp started and ended its worker threads for every token, as NiteLM gave it none to keep | The threads live as long as the context and sleep between answers (`use_threads`) |
+| Fast was held to two threads | Fast uses the person's own thread setting, like Balanced |
+| The previous answer was read again only after the next question was sent | It is read right after the answer, on opening a chat, on loading a model and on coming back to the app (`NativeEngine.readAhead`); a question takes over after at most 128 tokens |
+| What was read was dropped after 30 s without a question | Kept until the model is unloaded after 5 min; still dropped at once when the app leaves the screen |
+| In a chat longer than the window the beginning moved at every turn, so everything was read again every time | Once exchanges have to go, a quarter of the room is freed and the beginning then stays. The exchange before the question stays whenever it fits |
+
+Emulator (Android 15, x86_64 without AVX, 6 cores, 6,656 MB, so 3 threads), Qwen3.5-0.8B Q4_K_M, debug build, greedy, one run each, 4 s between an answer and the next question. Seconds to the first words / to the end:
+
+| Question | Before | After |
+| --- | --- | --- |
+| Fast, first | 2.6 / 15.3 | 0.8 / 8.8 |
+| Fast, second | 9.2 / 37.2 | 2.2 / 19.2 |
+| Fast, second after a 35 s pause | 10.3 / 38.1 | 0.7 / 17.7 |
+| Fast, chat longer than the window, first | 33.1 / 49.2 | 12.3 / 24.1 |
+| Fast, the same chat, second | 30.4 / 39.6 | 3.9 / 19.6 |
+| Balanced, first | 1.9 / 10.6 | 0.8 / 8.3 |
+| Balanced, second | 5.8 / 21.1 | 1.9 / 15.0 |
+
+- The long-chat answers differ in length between the builds, as the two keep different parts of the chat; compare their first words only.
+- `PromptReuseTest`: kept memory still gives every token and score bit for bit; a chat over the window reads only the question, three turns running; 300 random chats never lose the last exchange while it fits.
+- The ARM64 build, translated on the emulator, passes the read-ahead test with the 0.8B (18, 14 and 14 new tokens read per question). Its speed there says nothing about a phone.
+- **UNVERIFIED on a phone:** all of it. An emulator does not show how a phone places threads on fast and slow cores, nor heat or battery. Earlier phone runs wrote 16 to 18 tokens/s with two threads and with four, so the gain in writing there may be small; reading gained clearly with four.
+- **Costs:** a chat that is only opened is read too (up to about 1,500 tokens). Not done when the phone is warm, in battery saver, or under 6 GB, where nothing is kept, so those phones gain only the threads.
+- **Not explained:** in one run of an earlier version of this code the third long-chat question was read with 42 tokens, as in a new chat. Not seen again in the later runs, nor in the 300 random chats. The test now fails if a question lands in another chat or loses what came before it.
+- **Still slow:** an answer that runs past the end of Fast's 1,024-token window stops to read again (13 to 19 s on the emulator), as before. Think reasons for up to 384 tokens before it answers, and it is what a new install starts with.
+
+## The glass orb is back (2026-12-28, uncommitted)
+
+The owner asked for "the previous orb animation and reflection": `LiveStage.kt` is again the version of 1d554e8 (glass ball, smoke, shine,
+brighter edge light), unchanged. Unit tests passed. The owner stopped the emulator drawing test and checks it on the phone, so **UNVERIFIED**:
+how it looks and runs with today's code. The 1.1.0 file built at 13:32 still has the matte orb.
+
+## The avatar looks everywhere (2026-12-28, uncommitted)
+
+The owner saw the eyes stuck at the top right. Cause: the resting face leans 20 degrees right and 14 up, and glances were added to that with about 8
+degrees of range. Now the lean fades the further it looks (`headTurn`), glances go in any direction and return to the same resting pose, and the side
+glance picks a side. The finger, the phone's tilt and the opening title use the same rule. `HeadTurnTest` passes; **UNVERIFIED** by eye, the owner checks it.
+
+## The avatar reads along while you type (2026-12-28, uncommitted)
+
+Asked by the owner: on Home the eyes follow the typing cursor letter by letter (`gazeAt`), also over line breaks, a scrolled box and a moved
+cursor. The phone's tilt is ignored while typing, as key presses shake it. `HeadTurnTest` 4/4; **UNVERIFIED** by eye, the owner checks it on the phone.
+
+## Talk: one tap, one question, one spoken answer (2026-12-28, uncommitted, debug builds only)
+
+The owner asked whether to replace Live, as it is extremely slow, and chose Talk: the phone's own speech recognition and voice, with Live kept as an experiment (Chat tools > NiteLM Live). `core/Talk.kt` has the turn-taking and the phone's services, `ui/TalkScreen.kt` the screen. Lost knowingly: hands-free, interrupting by speech, NiteLM's own voice.
+
+- Physical phone (CPH2719, Android 16, thermal status 0, battery 32.6 C), volume 0, separate test copy, `PhoneVoiceBenchmarkTest`: Google TTS, `en-US-language`, engine ready in 573 ms; the very first words take 1,350 ms, so Talk says one silent word on opening. Median of 6 to the first PCM (not acoustic): 74 ms (5 characters), 76 (29), 159 (68), 211 (119). Pocket TTS earlier, same phrases: 453, 1,001, 2,096, 3,044 ms.
+- The phone recognises en-US on the device. Where a phone cannot, Talk says that speech may go over the internet and waits for "Use it anyway".
+- Emulator (x86, 0.8B, Fast), `TalkDeviceTest`, INJECTED questions, one run: question to first sentence handed to the voice 843 and 1,334 ms. Every sentence said once and to its end; Stop ends voice and answer; both turns saved in the chat.
+- Emulator, real chat: one microphone user while listening, none 1.5 s after leaving the app. 190 unit tests, 17 navigation tests, lint 0 errors.
+- UNVERIFIED: real speech through a microphone, end-to-end latency on the phone, the "Use it anyway" path, sound taken by a call, talking over music, TalkBack.
+- Release needs RECORD_AUDIO in the main manifest, the privacy page and Data safety first.
+
+## Talk goes on by itself, in NiteLM's own voice (2026-12-28, uncommitted, debug builds only)
+
+The owner tried Talk on the phone and asked for an ultra realistic voice, soft edges on the scrolling answer, and continuous talking with a microphone switch.
+
+- Voice: `core/NaturalVoice.kt`, Pocket TTS (`voice/tts-en`), handing over sound while a sentence is still made. This needs the AAR patched with `pocket-stream.patch`: build with `-PnitelmSherpaAar=C:/Users/User/NiteLM-assets/src/repro-a/sherpa-onnx-2.0.3-nitelm-pocketstream.aar -PnitelmSherpaSha256=d7cdf33cf8ee0fdb4243bed400b00c85721f7aed8ae634780ea5bbfd2fbb8661` (arm64 library 106438e2, the reproducible one). A stock build works, but each sentence starts only once it is whole. Falls back to the phone's voice when the files are missing, memory is low or it fails.
+- Turns: listens again after each answer; the microphone button switches it off and on; the orb sends now or interrupts; about a minute of silence switches it off. The microphone is never open while NiteLM speaks, so speech alone cannot interrupt.
+- Emulator (x86, 0.8B, Fast, INJECTED questions, one run): first sentence handed over 982 and 1,062 ms after the question, its first sound made 73-131 ms later. Real chat: microphone open through 14 s of silence, closed 1 s after switching off and 1.5 s after leaving. 192 unit tests, lint 0 errors.
+- UNVERIFIED on a phone: first sound, gaps while the model is still writing, a start sound of the phone's recogniser at every turn, memory with a 2B model. The voice logs `first sound` and `gaps` under NiteTalk.
+- Not for release yet: the patch still awaits its listening test, the licence of the voice prompt (`voice.wav`) is unconfirmed, and the 196 MB voice has no download in the app.
+
 ## Hypotheses to test (from research, unverified)
 
 - A6: the platform echo canceller likely has no proper reference in MODE_NORMAL with USAGE_ASSISTANT; candidate fix is

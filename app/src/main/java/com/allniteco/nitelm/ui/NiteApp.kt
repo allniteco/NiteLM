@@ -34,6 +34,9 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
@@ -139,9 +142,12 @@ fun NiteApp(
     var searchShown by rememberSaveable { mutableStateOf(false) }
     var searchPlace by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
     var live by rememberSaveable { mutableStateOf(false) }
+    var talk by rememberSaveable { mutableStateOf(false) }
     /** The sent message being reworded. */
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
     val draft = rememberTextFieldState()
+    // Where the cursor stands on the screen: Home's avatar follows it with its eyes.
+    val caret = remember { mutableStateOf<Offset?>(null) }
     val composerHeight = remember { mutableIntStateOf(0) }
     var forward by remember { mutableStateOf(true) }
     // Reference: switching tabs in the dock swaps the page instantly, with no slide.
@@ -390,7 +396,7 @@ fun NiteApp(
                         val radius = DrawerBackdropBlur.toPx() * backdropProgress()
                         renderEffect = if (canBlur && radius > .5f) BlurEffect(radius, radius, TileMode.Clamp) else null
                     }
-                    .then(if (drawerOpen || live || viewing != null || searchShown) Modifier.clearAndSetSemantics { } else Modifier)) {
+                    .then(if (drawerOpen || live || talk || viewing != null || searchShown) Modifier.clearAndSetSemantics { } else Modifier)) {
                     // Reference: a tab page scrolls on under the tab bar, which fades it out; it is never cut off in a line.
                     val dockedPage = showDock && !showEmptyHome && !imeVisible
                     val pageBottom = if (dockedPage) dockBottom.asPaddingValues().calculateBottomPadding() + HomeDockClearance else 0.dp
@@ -421,6 +427,7 @@ fun NiteApp(
                                                         go = ::go,
                                                         motion = ghost,
                                                         typing = keyboardUp,
+                                                        caret = { caret.value },
                                                     )
                                                 }
                                             } else {
@@ -547,7 +554,7 @@ fun NiteApp(
                                     ActionIcon(NiteIcons.Close, "Cancel editing", { editing = null; draft.clearText() })
                                 }
                                 Composer(
-                                    draft, state.generating, {
+                                    draft, { caret.value = it }, state.generating, {
                                         dismissComposer()
                                         toolsSheet = true
                                     },
@@ -564,8 +571,8 @@ fun NiteApp(
                                     effortLabel(state),
                                     { modeSheet = true },
                                     state.web, ::toggleWeb, files.documents.any { state.activeId in it.chats },
-                                    // shortcut: NiteLM Live is debug-only until its voice models ship through the model store.
-                                    if (BuildConfig.DEBUG) ({ dismissComposer(); vm.reader.stop(); live = true }) else null,
+                                    // shortcut: Talk is debug-only until the release may ask for the microphone (privacy page, Data safety).
+                                    if (BuildConfig.DEBUG) ({ dismissComposer(); vm.reader.stop(); talk = true }) else null,
                                     dictate,
                                     dashes::value,
                                 )
@@ -616,6 +623,7 @@ fun NiteApp(
                     { dockTab = false; go(it) }, vm, ::manage, ::closeDrawer)
             }
             if (live) Box(Modifier.fillMaxSize().zIndex(2f)) { LiveScreen(state, vm) { live = false } }
+            if (talk) Box(Modifier.fillMaxSize().zIndex(2f)) { TalkScreen(state, vm) { talk = false } }
             if (searchShown) Box(Modifier.fillMaxSize().zIndex(2f)) {
                 ChatSearch(state.conversations, searchPlace, searching, state.preferences.reducedMotion, { openChat(it); searching = false }, { searching = false }) { searchShown = false }
             }
@@ -663,6 +671,9 @@ fun NiteApp(
                     onClick = { toolsSheet = false; webDialog = true })
                 RowItem("Saved prompts", "Or type / in the message field", NiteIcons.Bolt,
                     onClick = { toolsSheet = false; draft.setTextAndPlaceCursorAtEnd("/") })
+                // shortcut: NiteLM Live is debug-only until its voice models ship through the model store.
+                if (BuildConfig.DEBUG) RowItem("NiteLM Live", "Experiment: hands-free conversation, slower than Talk", NiteIcons.Voice,
+                    onClick = { toolsSheet = false; dismissComposer(); vm.reader.stop(); live = true })
                 RowItem("Import a GGUF model", "Install a model from local storage", NiteIcons.FileOpen,
                     onClick = { toolsSheet = false; go(Destination.Import) })
                 RowItem("Choose an intelligence mode", icon = NiteIcons.Tune,
@@ -698,6 +709,7 @@ private fun rememberComposerPadding(
 @Composable
 private fun Composer(
     draft: TextFieldState,
+    onCaret: (Offset?) -> Unit,
     generating: Boolean,
     onTools: () -> Unit,
     onSend: () -> Unit,
@@ -714,7 +726,7 @@ private fun Composer(
     web: Boolean,
     onWeb: () -> Unit,
     withFiles: Boolean,
-    onLive: (() -> Unit)? = null,
+    onTalk: (() -> Unit)? = null,
     onDictate: () -> Unit,
     dashed: () -> Float,
 ) {
@@ -731,8 +743,18 @@ private fun Composer(
     val empty by remember(draft) { derivedStateOf { draft.text.isEmpty() } }
     val typed by remember(draft) { derivedStateOf { draft.text.isNotBlank() } }
     val canSend = typed || filesWaiting
-    // Voice typing stands beside another button when there is one: Live, or Send for files that wait.
-    val beside = onLive != null || filesWaiting
+    val scroll = rememberScrollState()
+    var textLayout by remember { mutableStateOf<(() -> TextLayoutResult?)?>(null) }
+    var textPlace by remember { mutableStateOf(Offset.Zero) }
+    LaunchedEffect(draft) {
+        snapshotFlow {
+            val at = draft.selection.end
+            textLayout?.invoke()?.takeIf { at <= it.layoutInput.text.length }
+                ?.let { textPlace + it.getCursorRect(at).center - Offset(0f, scroll.value.toFloat()) }
+        }.collect { onCaret(it) }
+    }
+    // Voice typing stands beside another button when there is one: Talk, or Send for files that wait.
+    val beside = onTalk != null || filesWaiting
     val shape = NiteChrome.composerShape
     // Reference: closing the keyboard also drops focus, so no cursor is left beside the re-centred hint.
     // Read at placement, so the hint glides from start (keyboard up) to centre (down) without recomposing.
@@ -783,6 +805,8 @@ private fun Composer(
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = contentColor),
                 cursorBrush = SolidColor(if (imeShown && !keyboardUp) Color.Transparent else colors.primary),
                 lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 6),
+                onTextLayout = { textLayout = it },
+                scrollState = scroll,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
                 decorator = { field ->
                     // Reference: the hint is centred while the keyboard is down and slides, with the cursor beside its
@@ -790,7 +814,7 @@ private fun Composer(
                     Layout(
                         content = {
                             if (empty) Text(if (web && !withFiles) "Ask with web search" else "Ask NiteLM", maxLines = 1, overflow = TextOverflow.Ellipsis, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
-                            field()
+                            Box(Modifier.onGloballyPositioned { textPlace = it.positionInRoot() }, propagateMinConstraints = true) { field() }
                         },
                         modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp).padding(vertical = 10.dp),
                     ) { measurables, constraints ->
@@ -836,18 +860,18 @@ private fun Composer(
                     }
                 }
             }
-            // Voice typing takes the send button's place while nothing is typed, or stands beside Live once there is room.
+            // Voice typing takes the send button's place while nothing is typed, or stands beside Talk once there is room.
             if (!generating && !typed && (!beside || chipVisible)) ActionIcon(
                 NiteIcons.Mic, "Voice typing", onDictate,
                 modifier = Modifier.align(Alignment.BottomEnd).padding(end = if (beside) 48.dp else 0.dp)
                     .graphicsLayer { if (beside) alpha = keyboardProgress() },
             )
             // Reference: with nothing typed, the send button's place starts a voice conversation.
-            if (!generating && !canSend && onLive != null) FilledIconButton(
-                onClick = onLive,
+            if (!generating && !canSend && onTalk != null) FilledIconButton(
+                onClick = onTalk,
                 modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).size(36.dp),
                 colors = IconButtonDefaults.filledIconButtonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
-            ) { Icon(NiteIcons.Voice, "Start NiteLM Live", Modifier.size(22.dp)) }
+            ) { Icon(NiteIcons.Voice, "Start Talk", Modifier.size(22.dp)) }
             if (generating || canSend) FilledIconButton(
                 onClick = onSend,
                 enabled = generating || ready,

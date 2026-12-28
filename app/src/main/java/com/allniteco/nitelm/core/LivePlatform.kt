@@ -232,28 +232,17 @@ internal class AndroidLivePlatform(private val context: Context, private val ban
         val voice = File(root, if (bangla) "tts-bn" else "tts-en")
         // sherpa-onnx 2 has no built-in phonemizer, so the voices read text directly: Pocket TTS (English) through its
         // own tokenizer, the Bangla VITS voice by characters.
-        val reference = if (bangla) null else WaveReader.readWave(pickModel(voice, "voice.wav")).let { wave ->
-            GenerationConfig().apply { referenceAudio = wave.samples; referenceSampleRate = wave.sampleRate }
-        }
         val tts = made.add({
-            SherpaTts(OfflineTts(config = OfflineTtsConfig().apply {
+            if (!bangla) englishVoice(voice, min(cpus, 2)) else SherpaTts(OfflineTts(config = OfflineTtsConfig().apply {
                 maxNumSentences = 1
                 model = OfflineTtsModelConfig().apply {
                     numThreads = min(cpus, 2)
-                    if (bangla) vits = OfflineTtsVitsModelConfig().apply {
+                    vits = OfflineTtsVitsModelConfig().apply {
                         model = pickModel(voice, ".onnx")
                         tokens = pickModel(voice, "tokens.txt")
-                    } else pocket = OfflineTtsPocketModelConfig().apply {
-                        lmMain = pickModel(voice, "lm_main")
-                        lmFlow = pickModel(voice, "lm_flow")
-                        encoder = pickModel(voice, "encoder")
-                        decoder = pickModel(voice, "decoder")
-                        textConditioner = pickModel(voice, "text_conditioner")
-                        vocabJson = pickModel(voice, "vocab.json")
-                        tokenScoresJson = pickModel(voice, "token_scores.json")
                     }
                 }
-            }), reference)
+            }), null)
         }) { it.release() }
         return LiveModels(vad, onsetVad, online, offline, turn, tts)
     }
@@ -374,6 +363,30 @@ private class SherpaWhole(private val recognizer: OfflineRecognizer) : WholeReco
  */
 private class AudioSink(private val sink: (FloatArray) -> Boolean) : (FloatArray) -> Int {
     override fun invoke(samples: FloatArray): Int = if (sink(samples)) 1 else 0
+}
+
+/** Pocket TTS from [folder]. [chunks]: sizes of the pieces it hands over, as sherpa-onnx options. */
+internal fun englishVoice(folder: File, threads: Int, chunks: Map<String, String>? = null): LiveTts {
+    val wave = WaveReader.readWave(pickModel(folder, "voice.wav"))
+    val reference = GenerationConfig().apply {
+        referenceAudio = wave.samples; referenceSampleRate = wave.sampleRate
+        if (chunks != null) extra = chunks
+    }
+    return SherpaTts(OfflineTts(config = OfflineTtsConfig().apply {
+        maxNumSentences = 1
+        model = OfflineTtsModelConfig().apply {
+            numThreads = threads
+            pocket = OfflineTtsPocketModelConfig().apply {
+                lmMain = pickModel(folder, "lm_main")
+                lmFlow = pickModel(folder, "lm_flow")
+                encoder = pickModel(folder, "encoder")
+                decoder = pickModel(folder, "decoder")
+                textConditioner = pickModel(folder, "text_conditioner")
+                vocabJson = pickModel(folder, "vocab.json")
+                tokenScoresJson = pickModel(folder, "token_scores.json")
+            }
+        }
+    }), reference)
 }
 
 /** [reference]: the English voice (Pocket TTS) speaks like this recording. */

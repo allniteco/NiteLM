@@ -70,6 +70,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -193,11 +194,7 @@ internal fun LiveScreen(state: UiState, vm: NiteViewModel, onClose: () -> Unit) 
         turns.answerId = null
     }
 
-    val view = LocalView.current
-    // The app's reduced-motion setting, or animations turned off for the whole phone.
-    val reduced = state.preferences.reducedMotion || remember {
-        android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
-    }
+    val reduced = stillStage(state)
     /** On hold: nothing is heard and nothing is said. [micOff] alone lets the answer go on. */
     var paused by remember(voice) { mutableStateOf(false) }
     var micOff by remember(voice) { mutableStateOf(false) }
@@ -225,14 +222,7 @@ internal fun LiveScreen(state: UiState, vm: NiteViewModel, onClose: () -> Unit) 
             else -> voice.inputLevel to voice.inputPitch
         }
     }
-    // Immersive: the system bars step aside for Live and come back with a swipe, and when Live ends.
-    DisposableEffect(view) {
-        val window = (view.context as? Activity)?.window
-        val bars = window?.let { WindowCompat.getInsetsController(it, view) }
-        bars?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        bars?.hide(WindowInsetsCompat.Type.systemBars())
-        onDispose { bars?.show(WindowInsetsCompat.Type.systemBars()) }
-    }
+    HideSystemBars()
     val problem = when {
         !granted -> "NiteLM Live needs the microphone"
         missing != null -> "Voice models for English aren't installed on this device"
@@ -340,15 +330,43 @@ internal fun LiveScreen(state: UiState, vm: NiteViewModel, onClose: () -> Unit) 
     }
 }
 
-private val Glass = Color.White.copy(alpha = .14f)
-private val Quiet = Color.White.copy(alpha = .66f)
+/** The app's reduced-motion setting, or animations turned off for the whole phone. */
+@Composable
+internal fun stillStage(state: UiState): Boolean {
+    val context = LocalContext.current
+    return state.preferences.reducedMotion || remember {
+        android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+    }
+}
+
+/** Immersive: the system bars step aside for the stage and come back with a swipe, and when it closes. */
+@Composable
+internal fun HideSystemBars() {
+    val view = LocalView.current
+    DisposableEffect(view) {
+        val window = (view.context as? Activity)?.window
+        val bars = window?.let { WindowCompat.getInsetsController(it, view) }
+        bars?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        bars?.hide(WindowInsetsCompat.Type.systemBars())
+        onDispose { bars?.show(WindowInsetsCompat.Type.systemBars()) }
+    }
+}
+
+internal val Glass = Color.White.copy(alpha = .14f)
+internal val Quiet = Color.White.copy(alpha = .66f)
 
 /** What was said, or what is wrong: large, plain words under the glass. */
 @Composable
-private fun LiveCard(label: String, text: String, tint: Tint, modifier: Modifier, action: @Composable () -> Unit) {
+internal fun LiveCard(label: String, text: String, tint: Tint, modifier: Modifier, action: @Composable () -> Unit) {
     val scroll = rememberScrollState()
-    LaunchedEffect(text) { scroll.scrollTo(scroll.maxValue) } // the newest words stay in view
-    Column(modifier.fillMaxWidth().verticalScroll(scroll)) {
+    // The newest words stay in view, until the person scrolls back to read.
+    LaunchedEffect(scroll) {
+        var end = 0
+        snapshotFlow { scroll.maxValue }.collect { max ->
+            if (max != Int.MAX_VALUE) { if (scroll.value >= end - 8) scroll.scrollTo(max); end = max }
+        }
+    }
+    Column(modifier.fillMaxWidth().fadedEdges(scroll, 56.dp).verticalScroll(scroll)) {
         Text(label, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = tint.dark)
         // A new speaker's words start afresh.
         key(label) { CompositionLocalProvider(LocalWriting provides !LocalReducedMotion.current) { MarkupText(text, modifier = Modifier.padding(top = 5.dp), style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold, fontSize = 22.sp, lineHeight = 29.sp, letterSpacing = (-.4).sp), color = Color.White) } }
@@ -358,7 +376,7 @@ private fun LiveCard(label: String, text: String, tint: Tint, modifier: Modifier
 
 /** A Live control: an icon on a glass circle that gives a little under the finger and springs back. */
 @Composable
-private fun LiveControl(label: String, icon: ImageVector, modifier: Modifier, iconSize: Dp, container: Color, content: Color,
+internal fun LiveControl(label: String, icon: ImageVector, modifier: Modifier, iconSize: Dp, container: Color, content: Color,
     enabled: Boolean = true, on: Boolean? = null, onClick: () -> Unit) {
     val view = LocalView.current
     val press = remember { MutableInteractionSource() }
