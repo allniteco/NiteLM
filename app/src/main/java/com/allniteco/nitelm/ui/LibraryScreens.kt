@@ -116,6 +116,20 @@ internal fun WebSearchDialog(onClose: () -> Unit, onAllow: () -> Unit) {
     }, confirmButton = { TextButton(onAllow) { Text("Turn on") } }, dismissButton = { TextButton(onClose) { Text("Not now") } })
 }
 
+/** Shown once, before the first deep search. */
+@Composable
+internal fun DeepSearchDialog(onClose: () -> Unit, onAllow: () -> Unit) {
+    AlertDialog(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp, onDismissRequest = onClose,
+        icon = { Icon(NiteIcons.Search, null) }, title = { Text("Use deep search?") }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("For your next question, NiteLM makes up to three searches, opens the best pages in full and writes a longer answer from them. It can take a minute or more.")
+            Text("What is sent: your question, the earlier question it continues if there is one, and searches worded from it. They go to Keenable, a search company, which " +
+                "keeps them with your IP address. If it is busy, Wikipedia is asked instead. NiteLM also opens up to five of the pages found, so those websites see your IP address too.")
+            Text("What is never sent: answers, files and memories. Email addresses and long numbers are taken out.")
+        }
+    }, confirmButton = { TextButton(onAllow) { Text("Use it") } }, dismissButton = { TextButton(onClose) { Text("Not now") } })
+}
+
 /** What an answer drew on: web pages to open, and the names of files. */
 @Composable
 internal fun Sources(sources: List<String>, notice: (String) -> Unit) {

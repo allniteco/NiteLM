@@ -45,7 +45,7 @@ class LocalStore(private val context: Context) {
                 val m = ms.getJSONObject(j); Message(m.getString("id"),m.getBoolean("user"),m.getString("text"),m.optBoolean("demo"),m.optBoolean("incomplete"),
                     m.optJSONArray("sources")?.let { a -> (0 until a.length()).map(a::getString) }.orEmpty(),
                     m.optJSONArray("files")?.let { a -> (0 until a.length()).map(a::getJSONObject).map { SentFile(it.getString("id"), it.getString("name")) } }.orEmpty())
-            },c.optBoolean("pinned"),c.optBoolean("bookmarked"),c.optString("project","Personal"),c.optString("parentId").takeIf { it.isNotEmpty() }, c.optLong("updatedAt"))
+            },c.optBoolean("pinned"),c.optBoolean("bookmarked"),c.optString("project","Personal"),c.optString("parentId").takeIf { it.isNotEmpty() }, c.optLong("updatedAt"), skill = c.optString("skill").ifEmpty { null })
         },p,root.optString("activeId").takeIf { it.isNotEmpty() }, root.optBoolean("keepsFiles"))
     }
     private fun deviceTheme(): ThemeChoice =
@@ -63,7 +63,7 @@ class LocalStore(private val context: Context) {
         val p = snapshot.preferences
         val root = JSONObject().put("preferences",JSONObject().put("theme",p.theme.name).put("mode",p.mode.name).put("reducedMotion",p.reducedMotion).put("textScale",p.textScale.toDouble()).put("context",p.context).put("temperature",p.temperature.toDouble()).put("topP",p.topP.toDouble()).put("threads",p.threads).put("outputTokens",p.outputTokens).put("topK",p.topK).put("seed",p.seed).put("presencePenalty",p.presencePenalty.toDouble()).put("localName",p.localName).put("customInstructions",p.customInstructions).put("useChatContext",p.useChatContext))
         root.put("activeId", snapshot.activeId.orEmpty()).put("keepsFiles", snapshot.keepsFiles)
-        root.put("conversations",JSONArray().apply { snapshot.conversations.forEach { c -> put(JSONObject().put("id",c.id).put("title",c.title).put("pinned",c.pinned).put("bookmarked",c.bookmarked).put("project",c.project).put("parentId",c.parentId ?: "").put("updatedAt",c.updatedAt).put("messages",JSONArray().apply { c.messages.forEach { m -> put(JSONObject().put("id",m.id).put("user",m.user).put("text",m.text).put("demo",m.demo).put("incomplete",m.incomplete).apply {
+        root.put("conversations",JSONArray().apply { snapshot.conversations.forEach { c -> put(JSONObject().put("id",c.id).put("title",c.title).put("pinned",c.pinned).put("bookmarked",c.bookmarked).put("project",c.project).put("parentId",c.parentId ?: "").put("updatedAt",c.updatedAt).put("skill",c.skill.orEmpty()).put("messages",JSONArray().apply { c.messages.forEach { m -> put(JSONObject().put("id",m.id).put("user",m.user).put("text",m.text).put("demo",m.demo).put("incomplete",m.incomplete).apply {
             if (m.sources.isNotEmpty()) put("sources", JSONArray(m.sources))
             if (m.files.isNotEmpty()) put("files", JSONArray(m.files.map { JSONObject().put("id", it.id).put("name", it.name) }))
         }) } })) } })

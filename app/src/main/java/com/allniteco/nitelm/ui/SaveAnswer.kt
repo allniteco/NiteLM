@@ -39,6 +39,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.allniteco.nitelm.core.PhoneAction
+import com.allniteco.nitelm.core.Tool
 import com.allniteco.nitelm.core.phoneAction
 import com.allniteco.nitelm.core.whenText
 import java.io.ByteArrayOutputStream
@@ -146,7 +147,7 @@ private fun Context.launch(intent: Intent, missing: String, notice: (String) -> 
 /** Takes an answer out of the chat: into a file, or into the person's own email, messages or calendar app to finish there. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun UseAnswerSheet(text: String, notice: (String) -> Unit, onClose: () -> Unit) {
+internal fun UseAnswerSheet(text: String, off: Set<Tool>, notice: (String) -> Unit, onClose: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     fun write(uri: Uri?, bytes: () -> ByteArray) {
@@ -174,7 +175,8 @@ internal fun UseAnswerSheet(text: String, notice: (String) -> Unit, onClose: () 
                 HorizontalDivider()
                 RowItem("Plain text file", icon = NiteIcons.Description) { plain.launch("$title.txt") }
             }
-            Panel(tiles = true) {
+            if (Tool.Drafts !in off || Tool.Calendar !in off) Panel(tiles = true) {
+                if (Tool.Drafts !in off) {
                 RowItem("Draft an email", "Opens your email app. You choose who gets it.", NiteIcons.Send) {
                     open(Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:")).putExtra(Intent.EXTRA_SUBJECT, title).putExtra(Intent.EXTRA_TEXT, plainAnswer(text).take(60_000)), "No email app was found")
                 }
@@ -182,8 +184,9 @@ internal fun UseAnswerSheet(text: String, notice: (String) -> Unit, onClose: () 
                 RowItem("Draft a text message", "Opens your messages app", NiteIcons.ChatBubbleOutline) {
                     open(Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:")).putExtra("sms_body", plainAnswer(text).take(10_000)), "No messages app was found")
                 }
-                HorizontalDivider()
-                RowItem("Add to calendar", "Opens a new event with this as its notes", NiteIcons.Checklist) {
+                }
+                if (Tool.Drafts !in off && Tool.Calendar !in off) HorizontalDivider()
+                if (Tool.Calendar !in off) RowItem("Add to calendar", "Opens a new event with this as its notes", NiteIcons.Checklist) {
                     open(Intent(Intent.ACTION_INSERT, CalendarContract.Events.CONTENT_URI).putExtra(CalendarContract.Events.TITLE, title)
                         .putExtra(CalendarContract.Events.DESCRIPTION, plainAnswer(text).take(8_000)), "No calendar app was found")
                 }
@@ -194,9 +197,10 @@ internal fun UseAnswerSheet(text: String, notice: (String) -> Unit, onClose: () 
 
 /** The alarm, timer or event [prompt] asked for at [asked], ready to be set with one tap. Gone once its time has passed. */
 @Composable
-internal fun PhoneActionCard(prompt: String, asked: Long, notice: (String) -> Unit) {
+internal fun PhoneActionCard(prompt: String, asked: Long, off: Set<Tool>, notice: (String) -> Unit) {
     val context = LocalContext.current
     val action = remember(prompt, asked) { phoneAction(prompt, LocalDateTime.ofInstant(Instant.ofEpochMilli(asked), ZoneId.systemDefault())) } ?: return
+    if (action.tool in off) return
     val now = remember(prompt) { LocalDateTime.now() }
     var done by rememberSaveable(prompt, asked) { mutableStateOf(false) }
     val at = when (action) { is PhoneAction.Alarm -> action.at; is PhoneAction.Event -> action.at; is PhoneAction.Timer -> null }

@@ -867,3 +867,52 @@ The owner tried Talk on the phone and asked for an ultra realistic voice, soft e
 1. Finish P2 measurements (Whisper baseline, en-other, en-noisy10, live endpointing, Omnilingual bn).
 2. Validate the patched Pocket TTS (above) and run the listening test with the owner.
 3. A6/A7 speaker and barge-in tests on the device.
+
+## Skills and tool switches (2026-12-30, uncommitted)
+
+Owner's choice: skills and switches now; connectors (MCP), images and video wait. People pick a skill themselves.
+
+- **Skills:** name, instructions (1,000 characters), up to three starter questions, own files. Built in: Study helper, Email writer. One per chat; the text goes into the system message, so it is read once and reused. Stored in the library file and in backups.
+- **Tools** (Settings, Plugins): web search, calculator, date and time, timers and alarms, calendar, email and text drafts. All but web search start on, as before.
+- **Found and fixed:** small models signed emails "NiteLM" or "I" (now "[Your name]", in every chat); an answer that repeats itself was carried on for up to 12 rounds (now it stops).
+- **Tried and dropped:** a Proofreader skill (0.8B invented its list of changes; `/fix` covers it) and quiz starters (0.8B gave the answer away).
+
+Checks, x86-64 emulator, Qwen3.5 0.8B, Fast mode, temperature 0: SkillDeviceTest (4), NavigationTest (17) and ConversationStorageTest (4) passed; 197 unit tests, 0 failed; lint 0 errors; release Kotlin compiles. UNVERIFIED: a physical phone, 2B and 4B models, a skill during Talk, adding a skill's file through the file picker.
+
+## Wider search, deep search and unit conversion (2026-12-30, uncommitted)
+
+- **Units:** `convert` in `core/Tools.kt`, under the "Calculator and units" switch. Offline: length, mass, volume, area, speed, time, temperature. A conversion is never searched for.
+- **Wider net:** 20 results instead of 6 (the service answers as fast, 1.1-1.4 s), same amount read. `bestFirst` keeps the service's first page, then ranks by the service and the question's words together. Questions about now keep the service's order.
+  Prototype on live results, does the chosen text hold the known answer: 25 two-part questions 23 -> 24 (350 tokens) and 24 -> 25 (700); 76 single questions 73 -> 73. A small gain. The prototype without the exception for questions about now scored 74 and 76, but there the extra hits were questions about today judged by answers from 27 December, so older pages counted as right. The same questions were used to pick the method. Scripts: `NiteLM-assets/search-quality/wide.py`, `hard2.py`.
+- **Deep search** (Chat tools, one question at a time, own consent window, works with web search off): 2-3 searches, up to 5 pages opened within 12 s, up to 2,400 tokens read, context 4,096, answer up to 1,024 tokens. Nothing found: it says so and never answers from memory.
+- **Found and fixed in testing:** offline, the 0.8B answered from memory and was wrong; the 0.8B repeated the question or made up `site:` filters (now dropped, with a plain second search as fallback); an example in the prompt was copied word for word; at 768 tokens the 2B went into a second round and read every page again (over 9 minutes); at 1,600 tokens read, it gave one city's figures to both.
+- **Emulator times** (x86-64, one run each): 0.8B about 1.5-2.5 minutes; 2B over 4.5 minutes for the climate comparison (cut off by the test's limit, still writing). The emulator reads about 30 tokens/s with the 0.8B, the phone measured about 156.
+- **Known weakness:** comparisons with many figures. The 0.8B still gets some wrong ("Rajshahi 35, Sylhet 30" mixes months); how-to questions were answered well.
+- UNVERIFIED: a phone, a complete 2B answer with the final settings, 4B, TalkBack.
+- Before release: the public privacy page and Data safety need deep search too (the text inside the app has it).
+- Installed on the phone (CPH2719, phase1a copy) 2026-12-30, APK sha256 0ab7c0532a59194d; chats, library, models and voices unchanged. Not opened or tested there: the owner tests.
+
+## Side glance icon and an avatar that never sleeps (2026-12-30, uncommitted)
+
+- **Icon:** Side glance (sketch 7) replaces Crescent: launcher, themed, notification, logo and store drawing, all from `tools/brand/gen_brand.py`.
+- **Opening:** starts as the icon, draws back to the middle, turns to you and becomes Home's bot; same length as before (480 ms). The icon's pose is held 160 ms, or the launcher's fade hides it.
+- **Avatar:** rests looking at you instead of to the top right; its eyes jump anywhere while nobody uses the app; the sleep after 25 s is gone. The ball does not move or change size.
+- **Tried and dropped the same day at the owner's word:** Close up as the icon, and a bot that wandered about Home.
+
+Checks: 202 unit tests, 0 failed; lint 0 errors; release Kotlin compiles. Emulator: NavigationTest (18) and the face tests in both themes (2) passed, the latter also checking that the body never moved or resized; filmed left alone for 42 s, awake and looking every way. One frame without the bot at the handover was filmed once, on the first start after an install, with the Close up opening; 7 later starts had none. The handover code is unchanged.
+Installed on the phone (CPH2719, phase1a copy) 2026-12-30 15:06, APK sha256 31d1a1a7d585a04e; chats, library, models and voices unchanged. UNVERIFIED there: this final version was not opened; the owner tests.
+
+### Close up instead of Side glance (2026-12-30, later, uncommitted)
+
+The owner went back to Close up (sketch 8) for the icon and the opening; the avatar is as described above. The opening starts as the icon, pulls back until the whole ball is in sight and becomes Home's bot, in the same 480 ms.
+Checks: 202 unit tests, 0 failed; lint 0 errors; release Kotlin compiles; opening filmed on the emulator in both themes. NavigationTest and the face tests were not run again: only drawings changed.
+Installed on the phone (phase1a copy) 2026-12-30 15:11, APK sha256 0f5658c277e197f8; chats, library, models and voices unchanged. UNVERIFIED there: not opened by us; the owner tests.
+
+## Back returns to the previous screen; expressions without winks (2026-12-30, uncommitted)
+
+- **Cause:** the tab bar replaced Model Store with Settings instead of stacking it, so back found only Home. Also lost: the list a chat was opened or managed from, Plugins when a skill started a chat, and "Back to Model Store" stacked a second store.
+- **Fix** (`ui/NiteApp.kt`): every screen is stacked; a link to the screen one came from goes back; a screen comes back as it was left (scroll, search, filter). Opening it anew starts fresh.
+- **Avatar:** winks removed. Only a blink shuts the eyes, always both. Expressions keep both eyes open: bruh, side eye, "not sure if", raised eyebrow, thousand-yard stare, smug, mad, derp; pleading on two taps, shocked on many. `noExpressionWinks` holds this.
+
+Checks: 203 unit tests, 0 failed; lint 0 errors; release Kotlin compiles; emulator: NavigationTest (19, two of them covering back) and the face tests in both themes (2) passed. UNVERIFIED: a phone; Plugins to chat and back, and managing a chat from a list, were not tested on their own.
+Installed on the phone (phase1a copy) 2026-12-30 15:23, APK sha256 ad662a38b5f1f3fb; chats, library, models and voices unchanged. Not opened by us; the owner tests.

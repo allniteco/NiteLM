@@ -9,6 +9,13 @@ import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
 import java.util.Locale
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -37,22 +44,40 @@ private fun followsOn(text: String) = !notBack.containsMatchIn(text) &&
  * What to search the web for so [prompt] can be answered, or null when the web has nothing to add: a greeting, a sum, a
  * question about NiteLM, a text to write or change. Rules and not the model, because small models rarely ask for a search
  * when they need one. [earlier] are the person's own messages before it; one of them is added when [prompt] only makes
- * sense after it ("How old is he?"). [withFiles]: files were added to the chat, so only an outright request goes to the web. Nothing else ever leaves the phone, and never an email address or a long number.
+ * sense after it ("How old is he?"). [withFiles]: files were added to the chat, so only an outright request goes to the web. [outright]: the person asked for this search. Nothing else ever leaves the phone, and never an email address or a long number.
  */
-internal fun webQuestion(prompt: String, earlier: List<String>, withFiles: Boolean = false): String? {
+internal fun webQuestion(prompt: String, earlier: List<String>, withFiles: Boolean = false, outright: Boolean = false): String? {
     val text = prompt.trim()
     if (text.isEmpty()) return null
     val plain = asked.matchEntire(text)?.groupValues?.get(1)
+    fun inContext() = if (!followsOn(text)) text
+        else earlier.lastOrNull { !followsOn(it) && webQuestion(it, emptyList()) != null }?.let { "${it.trim().take(QUESTION / 2)} $text" } ?: text
     val question = when {
         plain != null -> plain
+        outright -> inContext()
         withFiles -> return null
         text.length > 600 || smallTalk.matches(text) || writing.matches(text) && !fresh.containsMatchIn(text) -> return null
         identityAnswer(text, null) != null || phoneAnswer(text) != null || identityFacts(text, null) != null || memoryIn(text) != null -> return null
         toolNotes(text).any { it.startsWith("Calculator") } || ownFile.containsMatchIn(text) -> return null
-        followsOn(text) -> earlier.lastOrNull { !followsOn(it) && webQuestion(it, emptyList()) != null }?.let { "${it.trim().take(QUESTION / 2)} $text" } ?: text
-        else -> text
+        else -> inContext()
     }
-    return question.replace(privateWords, " ").replace(Regex("\\s+"), " ").trim().take(QUESTION).trim().ifEmpty { null }
+    return toSend(question)
+}
+
+/** [question] without email addresses and long numbers; null when nothing is left. */
+private fun toSend(question: String) = question.replace(privateWords, " ").replace(Regex("\\s+"), " ").trim().take(QUESTION).trim().ifEmpty { null }
+
+/** Asks the model for other ways to look [question] up. Without an example: the 0.8B copies it. */
+internal fun askForSearches(question: String) = "Question: $question\n\nWhat are two different things to look up to answer this question? " +
+    "Write each as three to six search words, one on each line, and nothing else."
+
+/** The searches in what the model [wrote], and [question] itself first. A search that shares no word with the question has wandered off,
+ *  and one for a single website is for one the model made up. There are always two: small models often only repeat the question. */
+internal fun searchesIn(wrote: String, question: String): List<String> {
+    val about = terms(question).toSet()
+    val more = wrote.lines().map { it.trim().replace(Regex("""^(?:[-*•]|\d+[.)]|(?i:search \d+:))\s*"""), "").trim(' ', '"', '“', '”', '*', '`') }
+        .filter { it.length in 6..150 && "site:" !in it && ContentSafety.allows(it) && terms(it).any { t -> t in about } }.mapNotNull(::toSend)
+    return (listOf(question) + more + "${question.trimEnd('?', '.', '!', ' ')} explained in detail").distinctBy { terms(it).toSet() }.take(3)
 }
 
 /** Whether [prompt] is about something newer than any model knows. */
@@ -115,8 +140,8 @@ private val english = Regex("""(?i)\b(?:the|is|are|what|who|how|when|where|which
 /** Mostly in letters an English reader cannot read. */
 private fun otherScript(text: String) = text.count { it.isLetter() && it.code >= 0x250 } * 2 > text.count { it.isLetter() }
 
-/** What the web said about [question]. [linked]: it is the one page the person linked, not a search. */
-internal data class WebAnswer(val question: String, val pages: List<WebPage>, val linked: Boolean = false) {
+/** What the web said about [question]. [linked]: it is the one page the person linked, not a search. [deep]: several searches, with [opened] pages read in full. */
+internal data class WebAnswer(val question: String, val pages: List<WebPage>, val linked: Boolean = false, val deep: Boolean = false, val opened: Int = 0) {
     /**
      * The words to give the model, in at most [room] tokens: the opening of each page, best page first, then more of each.
      * In a small room (Fast mode) the best three share it, cut short. Measured with a 0.8B model on 24 questions about this
@@ -129,7 +154,20 @@ internal data class WebAnswer(val question: String, val pages: List<WebPage>, va
             val text = parts.joinToString(" ") { it.text }
             !otherScript(text) && (foreign.findAll(text).count() < 4 || Regex("(?i)\\bthe\\b").findAll(text).count() > 2)
         }.ifEmpty { safe }
-        val most = minOf(room, if (linked) MAX_PAGE else MAX_READING)
+        val most = minOf(room, if (deep) MAX_DEEP else if (linked) MAX_PAGE else MAX_READING)
+        if (deep) {
+            var left = most
+            val taken = mutableMapOf<WebPage, MutableList<Passage>>()
+            val owner = readable.flatMap { (page, parts) -> parts.map { it to page } }.toMap()
+            // The best of everything read, but never one page alone: others may see it differently.
+            for (part in search(question, owner.keys.toList(), Int.MAX_VALUE)) {
+                val page = owner.getValue(part)
+                val mine = taken[page].orEmpty()
+                val cost = tokens(part.text) + if (mine.isEmpty()) tokens(page.label) + 4 else 1
+                if (mine.size < 3 && cost <= left) { left -= cost; taken.getOrPut(page) { mutableListOf() } += part }
+            }
+            return readable.mapNotNull { (page, parts) -> taken[page]?.let { mine -> page to parts.filter { it in mine }.joinToString("\n") { it.text } } }
+        }
         if (linked) {
             var left = most
             return readable.flatMap { (page, parts) -> relevant(question, parts, parts.toSet(), most).map { page to it.text } }
@@ -158,6 +196,8 @@ internal data class WebAnswer(val question: String, val pages: List<WebPage>, va
     fun heading(today: LocalDate = LocalDate.now()): String {
         val date = today.format(DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy", Locale.ENGLISH))
         return if (linked) "The web page in the request, opened just now, on $date. Answer from it. If the answer is not in it, say so."
+        else if (deep) "Parts of web pages found by several searches made just now, on $date. They are newer than what you know. " +
+            "Answer every part of the question in at most 200 words, in short paragraphs or bullets, using only what the pages say, with names, numbers and full dates copied exactly. Where pages disagree, say so. A figure belongs only to the thing its page gives it for. If something asked is not in them, say so."
         else "Results of a web search made just now, on $date. They are newer than what you know. " +
             "Answer in one or two full sentences, using only what the results say, with names, numbers and full dates copied exactly. If the answer is not in them, say so."
     }
@@ -167,6 +207,8 @@ internal data class WebAnswer(val question: String, val pages: List<WebPage>, va
         const val MAX_READING = 800
         /** One page the person asked about is worth a longer wait. */
         const val MAX_PAGE = 1_400
+        /** The person chose to wait for it. With 1,600 a comparison had figures for one side only, and the model gave them to both. */
+        const val MAX_DEEP = 2_400
     }
 }
 
@@ -186,8 +228,48 @@ private const val SERVICE = "https://api.keenable.ai/v1/search/public"
 internal fun searchWeb(question: String): WebAnswer {
     val pages = try { search(question) } catch (e: UnknownHostException) { throw e } catch (_: IOException) { emptyList() } catch (_: JSONException) { emptyList() }
     // The search service is busy, over its limit or found nothing: Wikipedia still answers a good part of what people ask.
-    return WebAnswer(question, pages.ifEmpty { listOf(wikipedia(question)) })
+    return WebAnswer(question, bestFirst(question, pages).ifEmpty { listOf(wikipedia(question)) })
 }
+
+/**
+ * The pages in the order to read them: the service's first, then those that both it and the words of the question put
+ * high. On 25 questions with two parts this held one more answer than the service's own six, on 76 simple ones as many.
+ * What changes by the day keeps the service's order: the words alone also fit last week's price.
+ */
+internal fun bestFirst(question: String, pages: List<WebPage>): List<WebPage> {
+    if (pages.size < 4 || fresh.containsMatchIn(question)) return pages
+    val byWords = search(question, pages.flatMap { page -> passages(page.url, page.text).map { it.copy(text = page.title + "\n" + it.text) } }, Int.MAX_VALUE).map { it.document }.distinct()
+    return pages.take(1) + pages.drop(1).sortedByDescending { page -> 1.0 / (11 + pages.indexOf(page)) + (byWords.indexOf(page.url).takeIf { it >= 0 }?.let { 1.0 / (11 + it) } ?: 0.0) }
+}
+
+/** Pages found by several searches, those found high up and by more of them first. */
+internal fun merged(found: List<List<WebPage>>): List<WebPage> = found.flatten().distinctBy { it.url }
+    .sortedByDescending { page -> found.sumOf { pages -> pages.indexOfFirst { it.url == page.url }.takeIf { it >= 0 }?.let { 1.0 / (11 + it) } ?: 0.0 } }
+
+/**
+ * Makes all [searches], the first being the question, and opens the best pages in full. [scope] outlives this call: a
+ * page that is slow to open is left behind, not waited for.
+ */
+internal suspend fun searchDeep(searches: List<String>, scope: CoroutineScope): WebAnswer {
+    val question = searches.first()
+    val found = searches.map { scope.async(Dispatchers.IO) { runCatching { search(it) } } }.awaitAll()
+    if (found.all { it.exceptionOrNull() is UnknownHostException }) throw found.first().exceptionOrNull()!!
+    val pages = merged(found.map { it.getOrDefault(emptyList()) })
+    if (pages.isEmpty()) return withContext(Dispatchers.IO) { WebAnswer(question, listOf(wikipedia(question)), deep = true) }
+    val opening = pages.take(OPENED).map { page -> scope.async(Dispatchers.IO) { runCatching { readWeb(page.url).second.take(60_000) }.getOrNull() } }
+    withTimeoutOrNull(OPEN_MS) { opening.joinAll() }
+    val asked = terms(question).toSet()
+    fun said(text: String) = terms(text).toSet().count { it in asked }
+    var opened = 0
+    val read = pages.mapIndexed { i, page ->
+        val whole = opening.getOrNull(i)?.let { if (it.isCompleted) it.await() else null.also { _ -> it.cancel() } }
+        // A page that only asks to accept cookies or to sign in says less than what the search found in it.
+        if (whole != null && said(whole) >= said(page.text)) { opened++; page.copy(text = whole) } else page
+    }
+    return WebAnswer(question, read, deep = true, opened = opened)
+}
+private const val OPENED = 5
+private const val OPEN_MS = 12_000L
 
 /** Opens the page the person linked. Blocking. */
 internal fun openLink(address: String, request: String): WebAnswer {
@@ -214,7 +296,7 @@ private fun search(question: String): List<WebPage> {
         connection.setRequestProperty("User-Agent", "NiteLM (Android)")
         // The service asks each app that uses it without an account to name itself.
         connection.setRequestProperty("X-Keenable-Title", "NiteLM")
-        connection.outputStream.use { it.write(JSONObject().put("query", dated(question)).put("max_results", 6).toString().encodeToByteArray()) }
+        connection.outputStream.use { it.write(JSONObject().put("query", dated(question)).put("max_results", 20).toString().encodeToByteArray()) }
         if (connection.responseCode != 200) throw IOException("The search service answered ${connection.responseCode}")
         return WebPage.parse(connection.inputStream.use(::readAtMost).decodeToString())
     } finally {

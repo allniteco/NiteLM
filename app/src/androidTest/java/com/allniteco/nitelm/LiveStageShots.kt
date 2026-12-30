@@ -121,6 +121,7 @@ class LiveStageShots {
         press(1); Thread.sleep(700); save("face-$name-tap")
         Thread.sleep(2200)
         press(1); Thread.sleep(700); save("face-$name-next-tap")
+        repeat(9) { Thread.sleep(2200); press(1); Thread.sleep(700); save("face-$name-meme-$it") }
         Thread.sleep(2200)
         press(2); Thread.sleep(700); save("face-$name-two-taps")
         Thread.sleep(2600)
@@ -129,7 +130,7 @@ class LiveStageShots {
         val down = SystemClock.uptimeMillis()
         touch(down, MotionEvent.ACTION_DOWN); Thread.sleep(1500); save("face-$name-held"); touch(down, MotionEvent.ACTION_UP)
         Thread.sleep(29_500)
-        save("face-$name-asleep")
+        save("face-$name-left-alone")
         android.util.Log.i("NiteLiveSession", "OUTLINES $outlines")
         org.junit.Assert.assertEquals("the body moved or changed size: $outlines", 1, outlines.values.toSet().size)
     }

@@ -69,6 +69,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
@@ -131,8 +132,10 @@ fun NiteApp(
     var viewing by rememberSaveable(stateSaver = listSaver<SentFile?, String>({ it?.let { f -> listOf(f.id, f.name) }.orEmpty() }, { SentFile(it[0], it[1]) })) { mutableStateOf(null) }
     val storeSearch = remember { StoreSearch() }
     var modeSheet by rememberSaveable { mutableStateOf(false) }
+    var skillSheet by rememberSaveable { mutableStateOf(false) }
     var toolsSheet by rememberSaveable { mutableStateOf(false) }
     var webDialog by rememberSaveable { mutableStateOf(false) }
+    var deepDialog by rememberSaveable { mutableStateOf(false) }
     var webSearch by rememberSaveable { mutableStateOf(false) }
     /** Turning web search on also answers the last question again. */
     var askAgain by rememberSaveable { mutableStateOf(false) }
@@ -203,33 +206,38 @@ fun NiteApp(
     fun closeDrawer() = settleDrawer(false)
     // The dock belongs to pages reached from the dock; Settings opened from the drawer has none, as in the reference.
     var dockTab by rememberSaveable { mutableStateOf(false) }
+    // Going back finds a screen as it was left: scrolled, searched, filtered.
+    val screens = rememberSaveableStateHolder()
+    /** This screen, for the way back; a model's page also remembers whose it is. */
+    fun here() = if (route == Destination.Details) "$routeName:$openModel" else routeName
+    fun back() {
+        tabSwitch = false
+        dismissComposer()
+        forward = false
+        val previous = backStack.lastOrNull() ?: Destination.Chat.name
+        routeName = previous.substringBefore(':')
+        if (':' in previous) openModel = previous.substringAfter(':')
+        backStack = ArrayList(backStack.dropLast(1))
+    }
     fun go(destination: Destination) {
+        // A link to the screen it came from, like "Back to Model Store", goes back.
+        if (route != Destination.Chat && backStack.lastOrNull()?.substringBefore(':') == destination.name) { closeDrawer(); back(); return }
         tabSwitch = false
         closeDrawer()
         if (routeName != destination.name) {
             dismissComposer()
             forward = true
-            backStack = ArrayList(backStack + routeName)
+            screens.removeState(destination.name)
+            backStack = ArrayList(backStack + here())
             routeName = destination.name
         }
-    }
-    fun back() {
-        tabSwitch = false
-        dismissComposer()
-        forward = false
-        routeName = backStack.lastOrNull() ?: Destination.Chat.name
-        backStack = ArrayList(backStack.dropLast(1))
     }
     fun switchHomeDestination(destination: Destination) {
         if (destination == route) return
         when {
             route == Destination.Chat -> { go(destination); dockTab = true }
             destination == Destination.Chat -> back()
-            else -> {
-                dismissComposer()
-                forward = destination == Destination.Settings
-                routeName = destination.name
-            }
+            else -> go(destination)
         }
         tabSwitch = destination != Destination.Settings
     }
@@ -248,8 +256,10 @@ fun NiteApp(
         closeDrawer()
         tabSwitch = false
         forward = false
+        // From a list, or from Plugins with a skill, back returns there. Only the way since the last chat is kept, or it would grow without end.
+        backStack = if (route !in listOf(Destination.History, Destination.Projects, Destination.Plugins)) arrayListOf()
+            else ArrayList(listOf(Destination.Chat.name) + backStack.takeLastWhile { it != Destination.Chat.name } + here())
         routeName = Destination.Chat.name
-        backStack = arrayListOf()
     }
     // Reference: a chat started by pulling up opens with the keyboard ready.
     val composerFocus = remember { FocusRequester() }
@@ -272,11 +282,11 @@ fun NiteApp(
         openChat(id)
         forward = true
         routeName = Destination.Branches.name
-        backStack = arrayListOf(Destination.Chat.name)
+        if (backStack.isEmpty()) backStack = arrayListOf(Destination.Chat.name)
     }
     BackHandler(drawerOpen) { closeDrawer() }
     PredictiveBackHandler(!drawerOpen &&!imeVisible && (route != Destination.Chat || backStack.isNotEmpty())) { gesture ->
-        val previous = Destination.entries.firstOrNull { it.name == backStack.lastOrNull() } ?: Destination.Chat
+        val previous = Destination.entries.firstOrNull { it.name == backStack.lastOrNull()?.substringBefore(':') } ?: Destination.Chat
         forward = false
         tabSwitch = false
         try {
@@ -330,7 +340,7 @@ fun NiteApp(
         val waiting = files.waitingFor(state.active)
         // Reference: the tab bar belongs to the home and store tabs only; Settings covers it.
         val showDock = showEmptyHome || (emptyChat && dockTab && route == Destination.Models &&
-            backStack.singleOrNull() == Destination.Chat.name)
+            backStack.lastOrNull() == Destination.Chat.name)
         val dockBottom = WindowInsets.navigationBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Bottom)
         val safeBottom = WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)
         val safeSides = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
@@ -443,6 +453,7 @@ fun NiteApp(
                                                     })
                                             }
                                         }
+                                        else -> screens.SaveableStateProvider(screen.name) { when (screen) {
                                         Destination.History, Destination.Projects ->
                                             HistoryScreen(state, vm.library, ::openChat, { go(Destination.Projects) },
                                                 screen == Destination.Projects, ::manage)
@@ -455,8 +466,11 @@ fun NiteApp(
                                         Destination.Installed, Destination.Downloads, Destination.Recommend, Destination.Hardware,
                                         Destination.Configuration, Destination.Benchmarks, Destination.Import ->
                                             ModelUtility(screen, state, vm, ::go)
+                                        Destination.Plugins -> PluginsScreen(state, vm, { webSearch = true }) { openChat(null); vm.setSkill(it) }
                                         Destination.Settings, Destination.Personalization, Destination.Appearance, Destination.Accessibility, Destination.Privacy,
                                         Destination.Storage, Destination.About -> SettingsScreen(screen, state, vm, ::go)
+                                            Destination.Chat -> Unit
+                                        } }
                                     }
                                 }
                             }
@@ -543,15 +557,14 @@ fun NiteApp(
                                 // Reference: ideas for the file, until something is typed.
                                 val untyped by remember(draft) { derivedStateOf { draft.text.isEmpty() } }
                                 if (emptyChat && untyped && !keyboardUp && waiting.isNotEmpty()) FileStarters(if (waiting.all { it.picture }) pictureStarters else fileStarters) { draft.setTextAndPlaceCursorAtEnd(it) }
+                                val skill = files.skill(state.skill)
+                                if (emptyChat && untyped && !keyboardUp && waiting.isEmpty() && skill != null) FileStarters(skill.starters.map { SavedPrompt(it, it) }) { draft.setTextAndPlaceCursorAtEnd(it) }
                                 val pictureWaits = editing == null && waiting.any { it.picture }
                                 if (pictureWaits) PictureHelp(state, vm) { go(Destination.Models) }
-                                if (editing != null) Row(
-                                    Modifier.padding(bottom = 8.dp).clip(NiteChrome.capsule).background(selectedChrome()).padding(start = 14.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Icon(NiteIcons.Edit, null, Modifier.size(18.dp))
-                                    Text("Editing your message", Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelLarge)
-                                    ActionIcon(NiteIcons.Close, "Cancel editing", { editing = null; draft.clearText() })
+                                if (editing != null) ComposerChip(NiteIcons.Edit, "Editing your message", "Cancel editing") { editing = null; draft.clearText() }
+                                else if (skill != null || state.deep) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (state.deep) ComposerChip(NiteIcons.Search, "Deep search", "Turn off deep search") { vm.setDeep(false) }
+                                    if (skill != null) ComposerChip(NiteIcons.Lightbulb, skill.name, "Turn off ${skill.name}") { vm.setSkill(null) }
                                 }
                                 Composer(
                                     draft, { caret.value = it }, state.generating, {
@@ -647,7 +660,9 @@ fun NiteApp(
             }
         }
         if (webSearch) WebSearchDialog({ webSearch = false; askAgain = false }) { webSearch = false; vm.setWeb(true); if (askAgain) { askAgain = false; vm.regenerate() } }
+        if (deepDialog) DeepSearchDialog({ deepDialog = false }) { deepDialog = false; vm.setDeep(true) }
         if (webDialog) WebDialog({ webDialog = false }) { webDialog = false; vm.attachFromWeb(it) }
+        if (skillSheet) SkillSheet(files, state.skill, { skillSheet = false }, { skillSheet = false; go(Destination.Plugins) }) { skillSheet = false; vm.setSkill(it) }
         if (toolsSheet) NiteSheet({ toolsSheet = false }) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -658,6 +673,12 @@ fun NiteApp(
                     onClick = { toolsSheet = false; takePicture() })
                 RowItem("Add a file", "PDF, Word, Excel, PowerPoint or text. It stays on this phone.", NiteIcons.AttachFile,
                     onClick = { toolsSheet = false; pickFile() })
+                RowItem("Skills", files.skill(state.skill)?.let { "${it.name} is on" } ?: "Study helper, Email writer, or your own", NiteIcons.Lightbulb,
+                    onClick = { toolsSheet = false; skillSheet = true })
+                RowItem("Web search", "Look questions up before answering, with links to the pages", NiteIcons.Language,
+                    trailing = { Switch(state.web, null) }, onClick = { toolsSheet = false; toggleWeb() })
+                RowItem("Deep search", "Several searches and whole pages for your next question. Takes a minute or more.", NiteIcons.Search,
+                    trailing = { Switch(state.deep, null) }, onClick = { toolsSheet = false; if (state.deep || vm.deepExplained) vm.setDeep(!state.deep) else deepDialog = true })
                 if (showEmptyHome) {
                     Section(stringResource(R.string.home_prompt_starters))
                     PromptStarters { prompt ->
@@ -665,8 +686,6 @@ fun NiteApp(
                         draft.setTextAndPlaceCursorAtEnd(prompt)
                     }
                 }
-                RowItem("Web search", "Look questions up before answering, with links to the pages", NiteIcons.Language,
-                    trailing = { Switch(state.web, null) }, onClick = { toolsSheet = false; toggleWeb() })
                 RowItem("Add from the web", "Keep one page you name, or a Wikipedia article, with this chat", NiteIcons.Description,
                     onClick = { toolsSheet = false; webDialog = true })
                 RowItem("Saved prompts", "Or type / in the message field", NiteIcons.Bolt,
@@ -703,6 +722,17 @@ private fun rememberComposerPadding(
             override fun calculateBottomPadding() = if (expandedBottom == 0.dp) 0.dp else expandedBottom * progress()
         }
     }
+}
+
+/** Says above the message box what the next message is part of, with a way out of it. */
+@Composable
+private fun ComposerChip(icon: ImageVector, text: String, close: String, onClose: () -> Unit) = Row(
+    Modifier.padding(bottom = 8.dp).clip(NiteChrome.capsule).background(selectedChrome()).padding(start = 14.dp),
+    verticalAlignment = Alignment.CenterVertically,
+) {
+    Icon(icon, null, Modifier.size(18.dp))
+    Text(text, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelLarge)
+    ActionIcon(NiteIcons.Close, close, onClose)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1047,10 +1077,10 @@ private fun ChatScreen(
                     organize = !conversation.temporary,
                     toggleBookmark = { vm.modify(conversation.id) { it.copy(bookmarked = !it.bookmarked) } },
                     manage = { go(Destination.Branches) },
-                    notice = vm::notice,
+                    notice = vm::notice, off = state.toolsOff,
                 ) }
                 if (!message.user && conversation.messages.last().id == message.id) conversation.messages.getOrNull(conversation.messages.size - 2)?.takeIf { it.user }?.let {
-                    PhoneActionCard(it.text, conversation.updatedAt, vm::notice)
+                    PhoneActionCard(it.text, conversation.updatedAt, state.toolsOff, vm::notice)
                     // The model alone cannot know today's news: offer to look, where the person will miss it.
                     if (canRetry && !state.web && asksForNews(it.text) && files.documents.none { d -> conversation.id in d.chats }) TextButton(onLookUp, Modifier.offset(x = (-12).dp)) {
                         Icon(NiteIcons.Language, null, Modifier.size(18.dp))
@@ -1107,6 +1137,7 @@ private fun MessageView(
     toggleBookmark: () -> Unit,
     manage: () -> Unit,
     notice: (String) -> Unit,
+    off: Set<Tool>,
 ) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
@@ -1201,7 +1232,7 @@ private fun MessageView(
         }
     }
     if (reporting) ReportDialog(message.text) { reporting = false }
-    if (using) UseAnswerSheet(message.text, notice) { using = false }
+    if (using) UseAnswerSheet(message.text, off, notice) { using = false }
 }
 
 private val UserBubbleShape = RoundedCornerShape(24.dp)

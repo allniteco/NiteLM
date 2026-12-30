@@ -29,6 +29,8 @@ class Trace(val messageId: String) {
     var outcome by mutableStateOf<RuntimeState?>(null)
     /** Web pages found for the answer; null when none were looked for. */
     var pages by mutableStateOf<Int?>(null)
+    /** Of those, how many a deep search opened in full. */
+    var opened by mutableIntStateOf(0)
     /** Files are read for the answer. */
     var file by mutableStateOf(false)
     /** The model's reasoning, shown once each clause has passed review. */

@@ -22,7 +22,7 @@ enum class Destination(val label: String) {
     Recommend("Model Recommendations"), Intelligence("Intelligence Control Center"), Hardware("Hardware Capability"),
     Configuration("Inference Configuration"), Benchmarks("Model Benchmarks"), Import("Import Model"),
     Settings("Settings"), Personalization("Personalization"), Appearance("Appearance"), Accessibility("Language & Accessibility"), Privacy("Privacy Center"),
-    Storage("Storage Management"), About("About NiteLM"), Projects("Projects")
+    Storage("Storage Management"), About("About NiteLM"), Projects("Projects"), Plugins("Plugins")
 }
 data class Message(val id: String = UUID.randomUUID().toString(), val user: Boolean, val text: String, val demo: Boolean = false, val incomplete: Boolean = false,
     /** The files, with their pages, that an answer drew on. */
@@ -49,7 +49,9 @@ private const val ABOUT_FILE = "What is this file about? Say it in one or two se
 private const val ABOUT_FILES = "What are these files about? Say in one sentence each what they are, $MAIN_POINTS"
 data class Conversation(val id: String = UUID.randomUUID().toString(), val title: String = "New conversation", val messages: List<Message> = emptyList(), val pinned: Boolean = false, val bookmarked: Boolean = false, val project: String = "Personal", val parentId: String? = null, val updatedAt: Long = System.currentTimeMillis(),
     /** Kept only while it is open: never saved, and it neither uses memories nor adds any. */
-    val temporary: Boolean = false)
+    val temporary: Boolean = false,
+    /** The id of the [Skill] it is answered with. */
+    val skill: String? = null)
 /** Whether [query] is in the title, in a message or in the name of a file sent. */
 internal fun Conversation.matches(query: String) = title.contains(query, true) ||
     messages.any { it.text.contains(query, true) || it.files.any { f -> f.name.contains(query, true) } }
@@ -95,12 +97,14 @@ sealed interface GenerationEvent {
     data object Completed : GenerationEvent
 }
 data class GenerationRequest(val prompt: String, val mode: Mode, val conversation: List<Message>, val configuration: Preferences = Preferences(), val continuing: Boolean = false, val thinking: Boolean = false, val model: String? = null,
-    /** Fixed style for every turn (NiteLM Live): part of the system message, so it is read once and then reused. */
+    /** Fixed style for every turn (speech, a skill): part of the system message, so it is read once and then reused. */
     val style: String? = null,
     /** A model that reasons whether asked to or not. */
     val alwaysThinks: Boolean = false,
     /** What to put before the latest request, in at most this many tokens: memories, facts and passages from files. */
     val preface: (suspend (room: Int) -> String?)? = null,
+    /** Tools the person turned off. */
+    val off: Set<Tool> = emptySet(),
     /** Files are to be read for it. */
     val files: Boolean = false,
     /** The model's picture part, and where a picture is kept by its id; null when the model cannot see. */
@@ -155,6 +159,9 @@ internal fun Conversation.beforeEdit(messageId: String): Conversation? {
     val base = if (index == messages.indexOfLast { it.user }) this else branch().copy(title = title)
     return base.copy(messages = messages.take(index))
 }
+
+/** Whether an answer has begun to repeat itself: its last words were already said twice. More room would only add more of them. */
+internal fun inCircles(answer: String) = answer.length > 240 && answer.takeLast(80).let { end -> answer.split(end).size > 3 }
 
 /** What is saved of this: everything but temporary chats. */
 internal fun Snapshot.toKeep() = conversations.filterNot { it.temporary }.let { kept -> copy(conversations = kept, activeId = activeId?.takeIf { id -> kept.any { it.id == id } }) }

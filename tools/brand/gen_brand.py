@@ -1,4 +1,4 @@
-"""Draws NiteLM's faces: the app icon (Crescent), the logo, the notification icon and the opening animation (Crescent to Moonrise to the bot).
+"""Draws NiteLM's faces: the app icon (Close up), the logo, the notification icon and the opening animation (it pulls back from the icon to the bot).
 
 The opening ends on exactly the Home screen bot (PeekBot.kt: same ball, same light, same resting face), centred in the
 icon, so MainActivity can hand it over without a jump. Keep REST, BALL, LIT, WHITE, DARK and SCALE in step with PeekBot.kt and
@@ -9,16 +9,16 @@ Usage: python tools/brand/gen_brand.py   (from the project root; needs numpy)
 import numpy as np
 
 RES = "app/src/main/res/drawable"
-INK, PAPER, NIGHT = "#191919", "#F7F7F6", "#0E0E0F"
+INK, PAPER = "#191919", "#F7F7F6"
 WHITE = [(0, "#FCFCFB"), (.35, "#F3F3F2"), (.65, "#D9D9D8"), (1, "#A6A6A5")]
 DARK = [(0, "#4A4A4B"), (.35, "#38383A"), (.65, "#242425"), (1, "#141415")]
-SILVER = [(0, "#E2E2E1"), (.35, "#D2D2D1"), (.65, "#BEBEBD"), (1, "#9A9A99")]   # white would vanish on a light screen
+CLOSE = [(0, "#FCFCFB"), (.45, "#EFEFEE"), (.8, "#D0D0CF"), (1, "#B4B4B3")]     # the light on the icon's face, seen from so near
 LIT = (.3, -.42, 1.5)      # where the light falls on the ball, and how far it reaches, in radii
 BALL = 60                  # the bot's radius in PeekBot units
 # PeekBot units to icon viewport units (108). Home draws 1 dp per unit (180 x 160 dp) and Android draws these 108
 # units 288 dp wide, although the icon view itself reports 192 dp (measured on Android 15): 1 * 108 / 288.
 SCALE = .375
-REST = (20, 14, -10)       # the resting head: yaw, pitch, roll in degrees
+REST = (0, 4, 0)       # the resting head: yaw, pitch, roll in degrees
 
 
 def head(yaw, pitch, roll):
@@ -77,16 +77,8 @@ def disc(x, y, r):
     return f"M{x - r:.2f},{y:.2f}a{r:.2f},{r:.2f} 0 1,0 {2 * r:.2f},0a{r:.2f},{r:.2f} 0 1,0 {-2 * r:.2f},0Z"
 
 
-def crescent(x, y, r1, dx, dy, r2):
-    """What is left of a disc after another one, moved by (dx, dy), covers it."""
-    far, a = np.hypot(dx, dy), np.arctan2(dy, dx)
-    w = np.arccos((far * far + r1 * r1 - r2 * r2) / (2 * far * r1))
-    (ax, ay), (bx, by) = [(x + r1 * np.cos(a + t * w), y + r1 * np.sin(a + t * w)) for t in (1, -1)]
-    return f"M{ax:.2f},{ay:.2f}A{r1:.2f},{r1:.2f} 0 1 1 {bx:.2f},{by:.2f}A{r2:.2f},{r2:.2f} 0 0 0 {ax:.2f},{ay:.2f}Z"
-
-
-def path(d, fill, name=""):
-    name = f' android:name="{name}"' if name else ""
+def path(d, fill, name="", more=""):
+    name = (f' android:name="{name}"' if name else "") + more
     if isinstance(fill, str):
         return f'<path{name} android:fillColor="{fill}" android:pathData="{d}"/>'
     x, y, r, stops = fill
@@ -108,58 +100,57 @@ def write(name, text):
     open(f"{RES}/{name}.xml", "w", newline="\n").write(NOTE + text)
 
 
-# --- Crescent: a moon whose dark side has the eyes. Drawn so a launcher's 72 visible units show all of it. ---
-def crescent_icon(x, y, u):
-    """Moon, dark side and eyes around (x, y); u is the size of the visible square."""
-    r1, r2, dx, dy = .3828 * u, .3633 * u, -.1094 * u, .0605 * u
-    side = disc(x, y, r1 * .997), (x - .109 * u, y - .041 * u, .469 * u, [(0, "#303032"), (.65, "#222224"), (1, "#1A1A1B")])
-    moon = crescent(x, y, r1, dx, dy, r2), (x + .55 * r1, y - .35 * r1, 1.7 * r1, WHITE)
-    return side, moon, eyes((x + dx, y + dy, r2), (6, 8, -12), 16.5, 37, 19)
+# --- Close up: the bot so near that only its eyes fit. ---
+def close_up(x, y, u):
+    """The face and its eyes around (x, y); u is the size of the visible square."""
+    r = 1.0254 * u
+    return (disc(x, y, r), (x + .22 * r, y - .26 * r, .98 * r, CLOSE)), eyes((x, y, r), TILT, *NEAR)
 
 
-side, moon, look = crescent_icon(54, 54, 72)
-write("ic_launcher_background", vector(path("M0,0h108v108h-108z", NIGHT)))
-write("ic_launcher_foreground", vector(path(*side) + path(*moon) + path(look, PAPER)))
-write("ic_launcher_monochrome", vector(path(moon[0] + look, "#FFFFFFFF")))
-side, moon, look = crescent_icon(36, 36, 72)
-write("brand_mark", vector(path("M0,0h72v72h-72z", NIGHT) + path(*side) + path(*moon) + path(look, PAPER), 96, 72))
-_, moon, look = crescent_icon(12, 12, 27)
-write("ic_stat_nitelm", vector(path(moon[0] + look, "#FFFFFFFF"), 24, 24))
+TILT, NEAR = (0, 0, -24), (11.5, 25, 11.5)
+face, look = close_up(54, 54, 72)
+# The eyes are a layer of their own, so a launcher that moves the layers moves them over the face.
+write("ic_launcher_background", vector(path("M0,0h108v108h-108z", CLOSE[2][1]) + path(*face)))
+write("ic_launcher_foreground", vector(path(look, INK)))
+write("ic_launcher_monochrome", vector(path(look, "#FFFFFFFF")))
+face, look = close_up(36, 36, 72)
+write("brand_mark", vector(path(*face) + path(look, INK), 96, 72))
+_, look = close_up(12, 12, 20)
+write("ic_stat_nitelm", vector(path("M8,2h8a6,6 0 0 1 6,6v8a6,6 0 0 1 -6,6h-8a6,6 0 0 1 -6,-6v-8a6,6 0 0 1 6,-6Z" + look, "#FFFFFFFF",
+                                    more=' android:fillType="evenOdd"'), 24, 24))
 
+face, look = close_up(256, 256, 512)
+x, y, r, stops = face[1]
+open("docs/NiteLM_Icon.svg", "w", newline="\n").write(
+    f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512"><defs><radialGradient id="a" gradientUnits="userSpaceOnUse" cx="{x:.2f}" cy="{y:.2f}" r="{r:.2f}">'
+    + "".join(f'<stop offset="{o}" stop-color="{c}"/>' for o, c in stops)
+    + f'</radialGradient></defs><path fill="url(#a)" d="{face[0]}"/><path fill="{INK}" d="{look}"/></svg>\n')
 
-def svg(side, moon, look, u):
-    grad = lambda i, f: (f'<radialGradient id="{i}" gradientUnits="userSpaceOnUse" cx="{f[0]:.2f}" cy="{f[1]:.2f}" r="{f[2]:.2f}">'
-                         + "".join(f'<stop offset="{o}" stop-color="{c}"/>' for o, c in f[3]) + "</radialGradient>")
-    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {u} {u}" width="{u}" height="{u}"><defs>{grad("a", side[1])}{grad("b", moon[1])}</defs>'
-            f'<rect width="{u}" height="{u}" fill="{NIGHT}"/><path fill="url(#a)" d="{side[0]}"/><path fill="url(#b)" d="{moon[0]}"/><path fill="{PAPER}" d="{look}"/></svg>\n')
-
-
-open("docs/NiteLM_Icon.svg", "w", newline="\n").write(svg(*crescent_icon(256, 256, 512), 512))
-
-# --- The opening: the icon's Crescent rolls down, looking up (Moonrise), then floats up past its place and settles while
-# its phase completes, turns to you and blinks; the ball is never cut. On a light screen it ends as a new moon, on a dark
-# one as a full moon: Home's bot, exactly. LaunchTitle.kt then types the title under it. ---
+# --- The opening: it starts as the icon, so near that the face fills the circle Android shows, and pulls back until the
+# whole ball is in sight, upright and looking at you. On a light screen the shade passes over it on the way. It ends as
+# Home's bot, exactly. LaunchTitle.kt then types the title under it. ---
 R = BALL * SCALE
 MOON = (54, 54, R)
-LOW, HIGH = .5 * R, -.16 * R   # how far it rolls down and floats past; inside the circle Android shows
-SHADE = (54 - .286 * R, 54 + .158 * R, .949 * R)   # the icon's shadow, in the ball's own size
-PEEK_SHADE = (54 - .30 * R, 54 - .06 * R, .949 * R)  # looking up, the eyes stay inside it
-as_icon = eyes(SHADE, (6, 8, -12), 16.5, 37, 19)
-rising = eyes(MOON, (0, 30, 0), 12, 31, 12.5)
+NEARER = 1.0254 * 72 / R                             # how much larger the icon's face is than the bot's
+AWAY = (54 - 2.2 * R, 54 + 1.2 * R, .949 * R)        # a shade that does not touch the ball
+as_icon = eyes(MOON, TILT, *NEAR)
 rest = eyes(MOON, REST, 17, 38, 20)
 shut = eyes(MOON, REST, 17, 5.8, 20, -3)
 
 
-def lit(stops):
-    return 54 + LIT[0] * R, 54 + LIT[1] * R, LIT[2] * R, stops
+def lit(stops, x=LIT[0], y=LIT[1], far=LIT[2]):
+    return 54 + x * R, 54 + y * R, far * R, stops
 
 
-def moon(night, down, shade, look):
-    """The lit ball with dark eyes, and over it, inside the shadow, the dark ball with light eyes: where the shadow's edge
+def moon(night, near, shade, look):
+    """The lit ball with dark eyes, and over it, inside the shade, the dark ball with light eyes: where the shade's edge
     crosses an eye, the eye changes colour with it."""
-    return (f'<group android:name="moon" android:pivotX="54" android:pivotY="54" android:translateY="{down:.2f}">'
-            + path(disc(*MOON), lit(WHITE if night else SILVER), "ball") + path(look, INK, "inkEyes")
-            + f'<group><clip-path android:name="shade" android:pathData="{disc(*shade)}"/>' + path(disc(*MOON), lit(DARK)) + path(look, PAPER, "paperEyes")
+    close = path(disc(*MOON), lit(CLOSE, .22, -.26, .98), "close", "" if near > 1 else ' android:fillAlpha="0"')
+    return (f'<group><clip-path android:pathData="{disc(54, 54, 36)}"/>'
+            f'<group android:name="moon" android:pivotX="54" android:pivotY="54" android:scaleX="{near:.3f}" android:scaleY="{near:.3f}">'
+            + path(disc(*MOON), lit(WHITE), "ball") + close + path(look, INK, "inkEyes")
+            + ("" if night else f'<group><clip-path android:name="shade" android:pathData="{disc(*shade)}"/>' + path(disc(*MOON), lit(DARK))
+               + path(look, PAPER, "paperEyes") + "</group>")
             + "</group></group>")
 
 
@@ -184,24 +175,22 @@ def target(name, steps):
 
 for night in (False, True):
     end = "_dark" if night else ""
-    # The icon holds still while the launcher zooms it open, then everything moves.
-    done = (54 - 2.2 * R, 54 + 1.2 * R, .949 * R) if night else (54, 54, 1.03 * R)
-    look = [morph(as_icon, rising, 180, 260), morph(rising, rest, 470, 330)]
-    # It blinks once as it arrives, and on while a slow start keeps it waiting.
-    for at in (865, 1900, 3300, 4600):
+    # The icon holds still while the launcher zooms and fades it in, or it is over before it is seen.
+    covered = (54, 54, 1.03 * R)
+    look = [morph(as_icon, rest, 360, 640)]
+    # It blinks while a slow start keeps it waiting.
+    for at in (1900, 3300, 4600):
         look += [morph(rest, shut, at, 70, "fast_out_linear_in"), morph(shut, rest, at + 80, 110, "linear_out_slow_in")]
-    steps = {
-        "moon": [step("translateY", 0, f"{LOW:.2f}", 180, 260, "fast_out_slow_in"), step("translateY", f"{LOW:.2f}", f"{HIGH:.2f}", 440, 330, "fast_out_slow_in"),
-                 step("translateY", f"{HIGH:.2f}", 0, 770, 230, "fast_out_slow_in"), step("rotation", 0, -20, 180, 260, "fast_out_slow_in"),
-                 step("rotation", -20, 5, 440, 330, "fast_out_slow_in"), step("rotation", 5, 0, 770, 230, "fast_out_slow_in")],
-        "shade": [morph(disc(*SHADE), disc(*PEEK_SHADE), 180, 260), morph(disc(*PEEK_SHADE), disc(*done), 440, 330)],
-        "inkEyes": look, "paperEyes": look,
-    }
-    # Under the new moon the lit ball draws in a little, or its edge would show as a pale rim.
-    if not night:
-        steps["ball"] = [morph(disc(*MOON), disc(54, 54, .96 * R), 720, 120)]
+    steps = {"moon": [step(f"scale{a}", f"{NEARER:.3f}", 1, 360, 640, "fast_out_slow_in") for a in "XY"], "inkEyes": look}
+    if night:
+        steps["close"] = [step("fillAlpha", 1, 0, 480, 520, "fast_out_slow_in")]
+    else:
+        steps["paperEyes"] = look
+        steps["shade"] = [morph(disc(*AWAY), disc(*covered), 440, 560)]
+        # Under the shade the lit ball draws in a little, or its edge would show as a pale rim.
+        steps["ball"] = steps["close"] = [morph(disc(*MOON), disc(54, 54, .96 * R), 900, 100)]
     write("native_launch_mark" + end,
-          f'<animated-vector {NS}>\n<aapt:attr name="android:drawable">\n' + vector(moon(night, 0, SHADE, as_icon), ns="") + "</aapt:attr>\n"
+          f'<animated-vector {NS}>\n<aapt:attr name="android:drawable">\n' + vector(moon(night, NEARER, AWAY, as_icon), ns="") + "</aapt:attr>\n"
           + "".join(target(*s) for s in steps.items()) + "</animated-vector>\n")
     # Before Android 12 the opening is still.
-    write("launch_mark" + end, vector(moon(night, 0, done, rising), 288))
+    write("launch_mark" + end, vector(moon(night, 1, covered, rest), 288))

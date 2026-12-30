@@ -189,9 +189,40 @@ class NavigationTest {
         waitForText("Search settings")
         // Settings has the whole screen: the dock stays with Home and Models.
         compose.onNodeWithTag("home-dock").assertDoesNotExist()
+        compose.onNodeWithText("Appearance", substring = false).performClick()
+        compose.onNodeWithText("Light").assertIsDisplayed()
+        // Back retraces every step: it jumped from Settings over the store to Home.
         compose.onNodeWithContentDescription("Back").performClick()
+        waitForText("Search settings")
+        compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        waitForText("AI Model Store")
+        tab("Models").assertIsSelected()
+        compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        waitForTag("home-prompt")
         tab("Home").assertIsSelected()
         compose.onNode(hasSetTextAction() and hasText(draft)).assertIsDisplayed()
+    }
+
+    @Test fun backFromAChatReturnsToTheListAsItWasLeft() {
+        openHome()
+        val chat = com.allniteco.nitelm.core.Conversation(title = "Kept for later", messages = listOf(com.allniteco.nitelm.core.Message(user = true, text = "hello there")))
+        @Suppress("UNCHECKED_CAST")
+        val state = com.allniteco.nitelm.core.NiteViewModel::class.java.getDeclaredField("mutable").apply { isAccessible = true }
+            .get(vm()) as kotlinx.coroutines.flow.MutableStateFlow<com.allniteco.nitelm.core.UiState>
+        compose.runOnUiThread { state.value = state.value.let { it.copy(conversations = listOf(chat) + it.conversations) } }
+        openNavigation()
+        compose.onNodeWithText("Projects").performClick()
+        waitForText("Search conversations")
+        compose.onNodeWithText("Search conversations").performTextInput("Kept for")
+        compose.onNodeWithText("Kept for later").performClick()
+        waitForText("hello there")
+        fun back() = compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        compose.waitForIdle()
+        back()
+        compose.waitUntil(10_000) { compose.onAllNodes(hasSetTextAction() and hasText("Kept for")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Kept for later").assertIsDisplayed()
+        back()
+        waitForText("hello there")
     }
 
     private fun vm() = androidx.lifecycle.ViewModelProvider(compose.activity)[com.allniteco.nitelm.core.NiteViewModel::class.java]
@@ -246,6 +277,29 @@ class NavigationTest {
         compose.onNodeWithContentDescription("Close search").performClick()
         compose.onNodeWithTag("home-greeting").assertIsDisplayed()
         compose.onNodeWithText("Results").assertDoesNotExist()
+    }
+
+    @Test fun aSkillIsWrittenChosenAndTurnedOff() {
+        openHome()
+        compose.onNodeWithContentDescription("Chat tools").performClick()
+        waitForText("Skills")
+        compose.onNodeWithText("Skills").performScrollTo().performClick()
+        waitForText("Add or change skills")
+        compose.onNodeWithText("Add or change skills").performScrollTo().performClick()
+        waitForText("Add a skill")
+        compose.onNodeWithText("Add a skill").performClick()
+        waitForText("Instructions")
+        compose.onNodeWithText("Name").performTextInput("Test chef")
+        compose.onNodeWithText("Instructions").performTextInput("Answer as a chef.")
+        compose.onNodeWithText("Questions to start with (optional)").performTextInput("What can I cook?")
+        compose.onNodeWithText("Save").performScrollTo().performClick()
+        waitForText("Test chef")
+        compose.onNodeWithText("Test chef").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription("Turn off Test chef").fetchSemanticsNodes().isNotEmpty() }
+        waitForText("What can I cook?")
+        compose.onNodeWithContentDescription("Turn off Test chef").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("What can I cook?").fetchSemanticsNodes().isEmpty() }
+        compose.runOnUiThread { vm().library.state.value.skills.filter { it.name == "Test chef" }.forEach(vm()::deleteSkill) }
     }
 
     private fun conversations(): List<com.allniteco.nitelm.core.Conversation> {

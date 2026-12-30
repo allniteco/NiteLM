@@ -5,7 +5,10 @@ import com.allniteco.nitelm.core.Grounding
 import com.allniteco.nitelm.core.WebAnswer
 import com.allniteco.nitelm.core.WebPage
 import com.allniteco.nitelm.core.dated
+import com.allniteco.nitelm.core.bestFirst
 import com.allniteco.nitelm.core.drawnOn
+import com.allniteco.nitelm.core.merged
+import com.allniteco.nitelm.core.searchesIn
 import com.allniteco.nitelm.core.linkIn
 import com.allniteco.nitelm.core.plainExcerpt
 import com.allniteco.nitelm.core.tokens
@@ -166,5 +169,32 @@ class WebSearchTest {
         assertTrue("small models add things of their own unless told not to: $text", "using only what the results say" in text)
         assertTrue(text, "[Page 1, site1.com]\nRockets fly." in text)
         assertTrue(WebAnswer("x", long.take(1), linked = true).heading().startsWith("The web page in the request, opened just now"))
+    }
+
+    @Test fun aWiderNetPutsThePageThatFitsNearTheTop() {
+        val other = (1..12).map { page(it, "Rockets of the world, part $it, with many pictures of launches and crowds.") }
+        val pages = other + page(13, "The half life of carbon-14 is 5,730 years and of uranium-238 4.5 billion years.")
+        assertEquals(listOf("Page 1", "Page 13"), bestFirst("half life of carbon-14 and uranium-238", pages).take(2).map { it.title })
+        assertEquals("what changes by the day keeps the order", pages, bestFirst("uranium price today", pages))
+    }
+
+    @Test fun onlySearchesAboutTheQuestionAreMade() {
+        val question = "Compare solar and wind power in Bangladesh"
+        assertEquals(listOf(question, "solar power cost Bangladesh", "wind power potential Bangladesh"),
+            searchesIn("1. \"solar power cost Bangladesh\"\n2. wind power potential Bangladesh\n3. solar panels", question))
+        val alone = listOf(question, "$question explained in detail")
+        assertEquals("never one search only", alone, searchesIn("Sure!\nbest pizza recipe\n", question))
+        assertEquals("the question again, or a made-up website", alone, searchesIn("1. \"$question\"\nsite:solar.gov.in solar power", question))
+        assertTrue(searchesIn("solar power call 01712345678", question).none { "0171" in it })
+        assertEquals("hello world meaning", webQuestion("hello world meaning", emptyList(), withFiles = true, outright = true))
+    }
+
+    @Test fun aDeepSearchReadsMoreFromSeveralPages() {
+        val pages = (1..6).map { n -> page(n, (1..30).joinToString("\n") { "Fact $it of page $n about rockets and their engines. ".repeat(5) }) }
+        val chosen = WebAnswer("rockets engines", pages, deep = true).choose(3_000)
+        assertTrue("${chosen.size} pages", chosen.size >= 3)
+        assertTrue(chosen.sumOf { tokens(it.second) + tokens(it.first.label) } <= 2_400)
+        assertEquals("each page once", chosen.size, chosen.map { it.first }.distinct().size)
+        assertEquals("found by both searches", "Page 2", merged(listOf(listOf(pages[0], pages[1]), listOf(pages[1], pages[2]))).first().title)
     }
 }

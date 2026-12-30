@@ -32,19 +32,34 @@ data class Document(val id: String, val name: String, val project: String?, val 
 /** A prompt the person reuses, offered when they type "/". */
 data class SavedPrompt(val name: String, val text: String)
 
+/**
+ * A way of helping that the person picks for a chat: standing [instructions], questions to start with, and files of its
+ * own (documents whose project is [files]).
+ */
+data class Skill(val id: String, val name: String, val instructions: String, val starters: List<String> = emptyList(), val about: String = "") {
+    val files get() = "skill:$id"
+    val builtIn get() = builtInSkills.any { it.id == id }
+}
+
 data class LibraryData(
     val memories: List<Memory> = emptyList(),
     val documents: List<Document> = emptyList(),
     /** What NiteLM should know or do in each project. */
     val instructions: Map<String, String> = emptyMap(),
     val prompts: List<SavedPrompt> = emptyList(),
+    /** The person's own, besides [builtInSkills]. */
+    val skills: List<Skill> = emptyList(),
     /** The file being read right now. */
     val reading: String? = null,
 ) {
+    /** Null when there is none, or when it was deleted. */
+    fun skill(id: String?) = id?.let { (builtInSkills + skills).firstOrNull { s -> s.id == it } }
+    /** The fixed part of what the model is told in [chat]: how to speak, when it is spoken, and its skill. */
+    fun style(chat: Conversation, voice: String? = null) = listOfNotNull(voice, skill(chat.skill)?.instructions).joinToString("\n\n").ifEmpty { null }
     /** Files added to [chat] that go with its next message. */
     fun waitingFor(chat: Conversation?) = documents.filter { d -> chat != null && chat.id in d.chats && chat.messages.none { m -> m.files.any { it.id == d.id } } }
     /** Files with text to look things up in; pictures go to the model itself. */
-    fun documentsFor(chat: Conversation) = documents.filter { !it.picture }.filter { chat.id in it.chats || (it.project != null && it.project == chat.project) }
+    fun documentsFor(chat: Conversation) = documents.filter { !it.picture }.filter { chat.id in it.chats || (it.project != null && (it.project == chat.project || it.project == skill(chat.skill)?.files)) }
     fun memoriesFor(project: String) = memories.filter { it.project == null || it.project == project }
     /** Without the chats that [keep] refuses, and without files only they used. */
     fun withoutChats(keep: (String) -> Boolean) = copy(documents = documents.mapNotNull { d ->
@@ -60,7 +75,8 @@ internal fun LibraryData.withRestored(saved: LibraryData, texts: Set<String>): L
         documents = documents.map { d -> theirs[d.id]?.let { d.copy(chats = d.chats + it.chats) } ?: d } +
             theirs.values.filter { d -> d.id in texts && documents.none { it.id == d.id } },
         instructions = saved.instructions + instructions,
-        prompts = prompts + saved.prompts.filter { p -> prompts.none { it.name.equals(p.name, true) } })
+        prompts = prompts + saved.prompts.filter { p -> prompts.none { it.name.equals(p.name, true) } },
+        skills = skills + saved.skills.filter { s -> skills.none { it.id == s.id } })
 }
 
 /** The prompts "/" always offers. Each ends where the person's own text begins. */
@@ -71,6 +87,16 @@ internal val builtInPrompts = listOf(
     SavedPrompt("fix", "Fix the spelling and grammar, and change nothing else:\n"),
     SavedPrompt("shorten", "Make this shorter and keep the meaning:\n"),
     SavedPrompt("email", "Write a short, friendly email about:\n"),
+)
+
+/** Worded on the 0.8B model: short, and saying what to do rather than what not to. */
+internal val builtInSkills = listOf(
+    Skill("study", "Study helper", "You are a patient study helper. Explain the topic in simple words and short steps, and give one everyday example. " +
+        "End every answer with one short question that checks whether the user understood. When the user answers it, say whether that is right and why.",
+        listOf("Explain photosynthesis to me", "What is the difference between speed and velocity?", "Help me plan for an exam"), "Explains step by step, then checks that you understood"),
+    Skill("email", "Email writer", "You are an email writer. Turn whatever the user says into a finished email that the user can send: a line that starts with \"Subject:\", a greeting, a short clear message, and a closing. " +
+        "The user is the sender, so write as \"I\". Use only facts the user gave. Greet with [Name] and sign with [Your name] when the names are not known. Reply with the email only.",
+        listOf("Ask my manager for this Friday off", "Thank a client for the meeting", "Say no to an invitation politely"), "Turns a few words into a finished email"),
 )
 
 /** What the home screen offers for a file that waits to be sent. Tables are not among them: small models mix their numbers up. */
@@ -327,8 +353,8 @@ class Library(private val context: Context, private val scope: CoroutineScope, p
     }
 
     /** The person's own standing instructions and memories, for the safety check. */
-    internal fun personal(project: String) = mutable.value.let { d ->
-        (listOf(d.instructions[project].orEmpty()) + d.memoriesFor(project).map { it.text }).joinToString(" ")
+    internal fun personal(chat: Conversation) = mutable.value.let { d ->
+        (listOf(d.instructions[chat.project].orEmpty(), d.style(chat).orEmpty()) + d.memoriesFor(chat.project).map { it.text }).joinToString(" ")
     }
 
     /** Reads [uri] and keeps its text for [chat] or [project]. */
@@ -379,14 +405,14 @@ class Library(private val context: Context, private val scope: CoroutineScope, p
         ?.use { if (it.moveToFirst()) it.getString(0) else null }?.replace(Regex("""[\p{Cntrl}\[\]]"""), " ")?.trim()?.take(80)?.ifEmpty { null } ?: "File"
 
     /** Everything known that helps with [prompt] in [chat], in about [room] tokens. [quick]: a question about something in a file gets only the best passages. */
-    internal suspend fun ground(chat: Conversation, prompt: String, room: Int, files: Boolean = true, web: WebAnswer? = null, quick: Boolean = false): Grounding = withContext(Dispatchers.IO) {
+    internal suspend fun ground(chat: Conversation, prompt: String, room: Int, files: Boolean = true, web: WebAnswer? = null, quick: Boolean = false, off: Set<Tool> = emptySet()): Grounding = withContext(Dispatchers.IO) {
         val data = mutable.value
         val instructions = data.instructions[chat.project].orEmpty().take(room)
         var left = room - tokens(instructions)
         // The newest memories first, and never so many that the files are crowded out.
         val limit = left / 2
         val memories = if (chat.temporary) emptyList() else data.memoriesFor(chat.project).map { it.text }.takeLastWhile { left -= tokens(it) + 2; left >= limit }
-        val notes = toolNotes(prompt)
+        val notes = toolNotes(prompt, off = off)
         // [room] keeps a third for earlier messages; what the web said matters more, and the oldest messages go first anyway.
         val pages = web?.choose(minOf(left, room) + room / 2 - 80).orEmpty()
         // The person asked for the web: files get the room its pages leave.
@@ -436,7 +462,11 @@ class Library(private val context: Context, private val scope: CoroutineScope, p
                 Document(d.getString("id"), d.getString("name"), d.text("project"), (0 until chats.length()).map(chats::getString).toSet(), d.getInt("characters"))
             },
             instructions.keys().asSequence().associateWith(instructions::getString),
-            list("prompts").map { SavedPrompt(it.getString("name"), it.getString("text")) })
+            list("prompts").map { SavedPrompt(it.getString("name"), it.getString("text")) },
+            list("skills").map { s ->
+                val starters = s.getJSONArray("starters")
+                Skill(s.getString("id"), s.getString("name"), s.getString("instructions"), (0 until starters.length()).map(starters::getString))
+            })
     }
 
     private fun write(data: LibraryData) {
@@ -453,6 +483,7 @@ class Library(private val context: Context, private val scope: CoroutineScope, p
                 .put("chats", array(it.chats) { c -> c }).put("characters", it.characters) })
             .put("instructions", JSONObject(data.instructions))
             .put("prompts", array(data.prompts) { JSONObject().put("name", it.name).put("text", it.text) })
+            .put("skills", array(data.skills) { JSONObject().put("id", it.id).put("name", it.name).put("instructions", it.instructions).put("starters", array(it.starters) { s -> s }) })
         return root.toString().encodeToByteArray()
     }
 }

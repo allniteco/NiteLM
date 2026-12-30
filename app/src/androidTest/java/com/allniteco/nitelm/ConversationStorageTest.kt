@@ -12,6 +12,7 @@ import com.allniteco.nitelm.core.LocalStore
 import com.allniteco.nitelm.core.Memory
 import com.allniteco.nitelm.core.Message
 import com.allniteco.nitelm.core.SentFile
+import com.allniteco.nitelm.core.Skill
 import com.allniteco.nitelm.core.Snapshot
 import com.allniteco.nitelm.core.appendMarkdownTo
 import com.allniteco.nitelm.core.appendUser
@@ -73,8 +74,8 @@ class ConversationStorageTest {
             File(old.filesDir, "library").mkdirs()
             File(old.filesDir, "library/$id").writeText("The boiler code is 4471. 🌱")
             library.load()
-            val chat = Conversation(title = "Boiler", messages = listOf(Message(user = true, text = "What is the code?"), Message(user = false, text = "4471", sources = listOf("notes.txt"))))
-            library.change { it.copy(memories = listOf(Memory("m", "I live in Dhaka")), documents = listOf(Document(id, "notes.txt", null, setOf(chat.id), 27)), instructions = mapOf("Home" to "Be brief")) }
+            val chat = Conversation(title = "Boiler", skill = "s", messages = listOf(Message(user = true, text = "What is the code?"), Message(user = false, text = "4471", sources = listOf("notes.txt"))))
+            library.change { it.copy(memories = listOf(Memory("m", "I live in Dhaka")), documents = listOf(Document(id, "notes.txt", null, setOf(chat.id), 27)), instructions = mapOf("Home" to "Be brief"), skills = listOf(Skill("s", "Chef", "Answer as a chef.", listOf("What can I cook?")))) }
             val zip = File(directory, "backup.zip")
             val saved = Snapshot(listOf(chat))
             writeBackup(old, Uri.fromFile(zip), saved, library)

@@ -241,8 +241,8 @@ private fun detail(trace: Trace, step: TraceStep, now: Long): String? {
     return when {
         step.stage == Stage.Searching && step.end != null -> when (val pages = trace.pages) {
             null, 0 -> "$time · nothing found"
-            1 -> "$time · 1 page"
-            else -> "$time · $pages pages"
+            1 -> "$time · 1 page found"
+            else -> "$time · $pages pages found" + if (trace.opened > 0) ", ${trace.opened} read in full" else ""
         }
         step.stage == Stage.Reading && metrics != null -> "$time · ${metrics.promptTokens} tokens"
         else -> time

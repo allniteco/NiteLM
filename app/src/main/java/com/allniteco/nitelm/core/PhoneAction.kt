@@ -13,6 +13,7 @@ import java.util.Locale
 /** Something the phone's own Clock or Calendar app can do. NiteLM only prepares it; the person taps to set it. */
 internal sealed interface PhoneAction {
     val title: String
+    val tool get() = if (this is Event) Tool.Calendar else Tool.Alarms
     data class Timer(val seconds: Int, override val title: String) : PhoneAction
     data class Alarm(val at: LocalDateTime, override val title: String) : PhoneAction
     data class Event(val at: LocalDateTime, override val title: String) : PhoneAction
@@ -143,8 +144,9 @@ private fun day(at: LocalDateTime, now: LocalDateTime) = when (at.toLocalDate())
     else -> at.format(DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale.ENGLISH))
 } + " at " + at.format(DateTimeFormatter.ofPattern("h:mm a", Locale.ENGLISH)).uppercase()
 
-/** What NiteLM says beside the button. Never that it is done: nothing is set until the person taps. */
-internal fun phoneAnswer(prompt: String, now: LocalDateTime = LocalDateTime.now()): String? = phoneAction(prompt, now)?.let { action ->
+/** What NiteLM says beside the button. Never that it is done: nothing is set until the person taps. With the tool [off], that is said: the model would claim to have set it. */
+internal fun phoneAnswer(prompt: String, now: LocalDateTime = LocalDateTime.now(), off: Set<Tool> = emptySet()): String? = phoneAction(prompt, now)?.let { action ->
+    if (action.tool in off) return "${action.tool.label} ${if (action.tool == Tool.Alarms) "are" else "is"} turned off. You can turn ${if (action.tool == Tool.Alarms) "them" else "it"} on in Settings, under Plugins."
     val what = if (action.title.isEmpty() || action.title == "Alarm") (if (action is PhoneAction.Timer) "a timer" else "an alarm") else "“${action.title}”"
     val tap = when (action) { is PhoneAction.Timer -> "start it"; is PhoneAction.Alarm -> "set it"; is PhoneAction.Event -> "add it to your calendar" }
     "Here’s $what for ${action.whenText(now)}. Tap the button below to $tap."

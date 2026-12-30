@@ -133,6 +133,9 @@ class IdentityTest {
         for (same in listOf("Inside, I run Gemma 3 270M.", "I am Gemini.", "I am happy to help.", "Gemma is a model by Google."))
             assertEquals(same, asNiteLM(same, "Gemma 3 270M"))
         assertEquals("I am Happy.", asNiteLM("I am Happy.", null))
+        assertEquals("Hi Sara,\n\nSee you.\n\nBest regards,\n[Your name]", asNiteLM("Hi Sara,\n\nSee you.\n\nBest regards,\nNiteLM", null))
+        assertEquals("Thanks,\n\n[Your name]", asNiteLM("Thanks,\n\nI", null))
+        listOf("Best regards,\nIsaac", "This app is called\nNiteLM").forEach { assertEquals(it, asNiteLM(it, null)) }
         assertEquals("I am Imported.", asNiteLM("I am Imported.", "Imported model"))
     }
 

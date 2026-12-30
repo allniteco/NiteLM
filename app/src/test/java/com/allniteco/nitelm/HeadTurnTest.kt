@@ -7,11 +7,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** The avatar rests looking up to the right; its glances must not be stuck there. */
+/** A face with a pose of its own must still be able to look anywhere. */
 class HeadTurnTest {
     private fun look(x: Float, y: Float) = headTurn(20f, 14f, Offset(x, y))
 
-    @Test fun restsWhereItAlwaysDid() = assertEquals(Offset(20f, 14f), look(0f, 0f))
+    @Test fun restsInItsPose() = assertEquals(Offset(20f, 14f), look(0f, 0f))
 
     @Test fun looksEquallyFarToEverySide() {
         assertEquals(look(1f, 0f).x, -look(-1f, 0f).x, .01f)
@@ -21,6 +21,11 @@ class HeadTurnTest {
     @Test fun evenTheShortestGlanceLeavesTheRestingSide() {
         assertTrue(look(-.5f, 0f).x < 0f)
         assertTrue(look(0f, .5f).y < 0f)
+    }
+
+    @Test fun noExpressionWinks() = com.allniteco.nitelm.ui.Faces.forEach {
+        val (thin, thick) = listOf(it.left.h, it.right.h).sorted()
+        assertTrue("an eye is shut or nearly: $thin against $thick", thin >= 8f && thick <= thin * 2.2f)
     }
 
     @Test fun eyesMoveWithEveryLetterTyped() {

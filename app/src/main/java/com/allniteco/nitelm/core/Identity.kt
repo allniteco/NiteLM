@@ -208,6 +208,9 @@ internal fun identityFacts(question: String, model: String?): String? {
 
 private val calledAModel = Regex("""\b((?:I am|I['’]m|[Mm]y name is) \**NiteLM\**), (?=(?:an?|the) (?:(?!assistant)[\w-]+ ){0,3}model\b)""")
 
+/** The end of an email written for the person: small models sign it with their own name, or with "I". */
+private val signedByNiteLM = Regex("""(?i)(\b(?:regards|sincerely|wishes|thanks|thank you|cheers|faithfully|respectfully|yours),?[ \t]*\n\s*)(?:NiteLM|I)\s*$""")
+
 /**
  * [text] with the loaded [model] never introducing itself by its own name, as small ones do: "I am Gemma" is NiteLM. A model
  * that goes on about itself ("I am Gemma, a model trained by Google") keeps its name as well, or NiteLM would be Google's; so
@@ -221,5 +224,5 @@ internal fun asNiteLM(text: String, model: String?): String {
         val (intro, name, aboutItself) = it.destructured
         intro + if (aboutItself.isEmpty()) "NiteLM" else "NiteLM, running on $name"
     }
-    return calledAModel.replace(named, "$1, running on ")
+    return signedByNiteLM.replace(calledAModel.replace(named, "$1, running on "), "$1[Your name]")
 }

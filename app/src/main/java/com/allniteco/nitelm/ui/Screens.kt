@@ -319,6 +319,7 @@ private fun SettingsIndex(s: UiState, vm: NiteViewModel, go: (Destination) -> Un
                 SettingsLink("Personalization", "Local profile and response preferences", NiteIcons.PersonOutline, Destination.Personalization),
                 SettingsLink("Appearance", "${s.preferences.theme.name} · ${Tint.named(s.tint).name} colour", NiteIcons.Palette, Destination.Appearance),
                 SettingsLink("Language & accessibility", "Display and text preferences", NiteIcons.Language, Destination.Accessibility),
+                SettingsLink("Plugins", "Skills, and what NiteLM may do", NiteIcons.Build, Destination.Plugins),
             ),
             "On-device intelligence" to listOf(
                 SettingsLink("Intelligence", "Modes, hardware and inference settings", NiteIcons.DeveloperBoard, Destination.Intelligence),
