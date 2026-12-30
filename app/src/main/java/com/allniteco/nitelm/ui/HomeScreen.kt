@@ -38,6 +38,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
@@ -57,6 +58,7 @@ internal fun EmptyHome(
     modifier: Modifier,
     onMode: () -> Unit,
     go: (Destination) -> Unit,
+    onDeepSearch: () -> Unit,
     motion: TemporaryMotion,
     typing: Boolean = false,
     caret: () -> Offset? = { null },
@@ -138,6 +140,14 @@ internal fun EmptyHome(
                     Icon(NiteIcons.Tune, "Choose mode", Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(state.model?.name ?: state.preferences.mode.name, textAlign = TextAlign.Center)
+                }
+                // It needs a model to write the answer; until there is one, "Get a model" stands here.
+                if (state.models.isNotEmpty()) TextButton(onClick = onDeepSearch,
+                    modifier = Modifier.heightIn(min = NiteChrome.actionTarget).semantics { stateDescription = if (state.deep) "On" else "Off" },
+                    colors = ButtonDefaults.textButtonColors(contentColor = if (state.deep) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)) {
+                    Icon(NiteIcons.Search, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Deep search")
                 }
                 // The remembered model loads by itself; its progress shows here instead of a button.
                 if (state.model == null && state.modelBusy) Text(state.runtime.label,

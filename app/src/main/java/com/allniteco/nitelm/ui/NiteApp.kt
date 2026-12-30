@@ -263,14 +263,15 @@ fun NiteApp(
     }
     // Reference: a chat started by pulling up opens with the keyboard ready.
     val composerFocus = remember { FocusRequester() }
-    fun startNewChat() {
-        openChat(null)
+    fun startTyping() {
         scope.launch {
             withFrameNanos { }
             runCatching { composerFocus.requestFocus() }
             keyboard?.show()
         }
     }
+    fun startNewChat() { openChat(null); startTyping() }
+    fun toggleDeep() { if (state.deep || vm.deepExplained) vm.setDeep(!state.deep) else deepDialog = true }
     val dictate = rememberDictation(vm::notice) { said ->
         draft.edit { append(if (length == 0 || charAt(length - 1).isWhitespace()) said else " $said") }
     }
@@ -435,6 +436,7 @@ fun NiteApp(
                                                             .padding(homePadding),
                                                         onMode = { modeSheet = true },
                                                         go = ::go,
+                                                        onDeepSearch = { toggleDeep(); if (vm.state.value.deep) startTyping() },
                                                         motion = ghost,
                                                         typing = keyboardUp,
                                                         caret = { caret.value },
@@ -660,7 +662,7 @@ fun NiteApp(
             }
         }
         if (webSearch) WebSearchDialog({ webSearch = false; askAgain = false }) { webSearch = false; vm.setWeb(true); if (askAgain) { askAgain = false; vm.regenerate() } }
-        if (deepDialog) DeepSearchDialog({ deepDialog = false }) { deepDialog = false; vm.setDeep(true) }
+        if (deepDialog) DeepSearchDialog({ deepDialog = false }) { deepDialog = false; vm.setDeep(true); startTyping() }
         if (webDialog) WebDialog({ webDialog = false }) { webDialog = false; vm.attachFromWeb(it) }
         if (skillSheet) SkillSheet(files, state.skill, { skillSheet = false }, { skillSheet = false; go(Destination.Plugins) }) { skillSheet = false; vm.setSkill(it) }
         if (toolsSheet) NiteSheet({ toolsSheet = false }) {
@@ -678,7 +680,7 @@ fun NiteApp(
                 RowItem("Web search", "Look questions up before answering, with links to the pages", NiteIcons.Language,
                     trailing = { Switch(state.web, null) }, onClick = { toolsSheet = false; toggleWeb() })
                 RowItem("Deep search", "Several searches and whole pages for your next question. Takes a minute or more.", NiteIcons.Search,
-                    trailing = { Switch(state.deep, null) }, onClick = { toolsSheet = false; if (state.deep || vm.deepExplained) vm.setDeep(!state.deep) else deepDialog = true })
+                    trailing = { Switch(state.deep, null) }, onClick = { toolsSheet = false; toggleDeep() })
                 if (showEmptyHome) {
                     Section(stringResource(R.string.home_prompt_starters))
                     PromptStarters { prompt ->

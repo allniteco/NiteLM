@@ -916,3 +916,9 @@ Installed on the phone (phase1a copy) 2026-12-30 15:11, APK sha256 0f5658c277e19
 
 Checks: 203 unit tests, 0 failed; lint 0 errors; release Kotlin compiles; emulator: NavigationTest (19, two of them covering back) and the face tests in both themes (2) passed. UNVERIFIED: a phone; Plugins to chat and back, and managing a chat from a list, were not tested on their own.
 Installed on the phone (phase1a copy) 2026-12-30 15:23, APK sha256 ad662a38b5f1f3fb; chats, library, models and voices unchanged. Not opened by us; the owner tests.
+
+## Deep search on Home (2026-12-30)
+
+A "Deep search" button beside the mode on Home (`ui/HomeScreen.kt`), shown once a model is installed. The first time it explains what is sent; then it turns deep search on for the next question and opens the message field. Pressing it again turns it off.
+
+Checks: 203 unit tests, 0 failed; lint and the release Kotlin compile passed; emulator: NavigationTest 20 of 20, one of them for this button (with a stand-in model, no search sent). UNVERIFIED: a phone.

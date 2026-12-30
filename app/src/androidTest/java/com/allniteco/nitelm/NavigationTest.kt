@@ -1,5 +1,6 @@
 package com.allniteco.nitelm
 
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.geometry.Offset
 import androidx.lifecycle.Lifecycle
@@ -206,9 +207,7 @@ class NavigationTest {
     @Test fun backFromAChatReturnsToTheListAsItWasLeft() {
         openHome()
         val chat = com.allniteco.nitelm.core.Conversation(title = "Kept for later", messages = listOf(com.allniteco.nitelm.core.Message(user = true, text = "hello there")))
-        @Suppress("UNCHECKED_CAST")
-        val state = com.allniteco.nitelm.core.NiteViewModel::class.java.getDeclaredField("mutable").apply { isAccessible = true }
-            .get(vm()) as kotlinx.coroutines.flow.MutableStateFlow<com.allniteco.nitelm.core.UiState>
+        val state = state()
         compose.runOnUiThread { state.value = state.value.let { it.copy(conversations = listOf(chat) + it.conversations) } }
         openNavigation()
         compose.onNodeWithText("Projects").performClick()
@@ -224,6 +223,32 @@ class NavigationTest {
         back()
         waitForText("hello there")
     }
+
+    @Test fun homeTurnsOnDeepSearchOnceItIsExplained() {
+        compose.activity.getSharedPreferences("nitelm-runtime", 0).edit().remove("deepSearch").commit()
+        openHome()
+        val state = state()
+        val before = state.value.models
+        compose.runOnUiThread { state.value = state.value.copy(models = listOf(com.allniteco.nitelm.core.LocalModel("0".repeat(64), "Test model", "qwen", 1L))) }
+        fun shortcut() = compose.onNode(hasText("Deep search") and SemanticsMatcher.keyIsDefined(SemanticsProperties.StateDescription))
+        try {
+            compose.waitForIdle()
+            shortcut().performClick()
+            waitForText("Use deep search?")
+            check(!vm().state.value.deep)
+            compose.onNodeWithText("Use it").performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription("Turn off deep search").fetchSemanticsNodes().isNotEmpty() }
+            check(vm().state.value.deep)
+            compose.onNode(hasSetTextAction()).assertIsFocused()
+            shortcut().performClick()
+            compose.waitUntil(10_000) { !vm().state.value.deep }
+            compose.onNodeWithText("Use deep search?").assertDoesNotExist()
+        } finally { compose.runOnUiThread { state.value = state.value.copy(models = before, deep = false) } }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun state() = com.allniteco.nitelm.core.NiteViewModel::class.java.getDeclaredField("mutable").apply { isAccessible = true }
+        .get(vm()) as kotlinx.coroutines.flow.MutableStateFlow<com.allniteco.nitelm.core.UiState>
 
     private fun vm() = androidx.lifecycle.ViewModelProvider(compose.activity)[com.allniteco.nitelm.core.NiteViewModel::class.java]
 
