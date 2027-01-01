@@ -1,17 +1,21 @@
-# NiteLM 1.1.0 (versionCode 5)
+# NiteLM 1.1.0 and 1.2.0
 
-Status 2026-12-27: built and checked on the PC and the emulator, **not signed, not uploaded, not yet run on a phone**.
+Status 2027-01-01: 1.1.0 (versionCode 5, signed 2026-12-28) went live on 2026-12-30. **This code is 1.2.0 (versionCode 6)**, signed in Android Studio with the same key
+(signer SHA-256 `3B:47:41:5C…48:1B`): `app/release/app-release.aab`, 22,101,634 bytes, sha256 `9744a7fd1729713283b0a21ae31dc5bb69ff4decd084a272a1911c558bf2abcd`. Uploaded to production
+with the new store listing in 72 languages (`NiteLM-assets/store-listing/1.2.0`: `build.py`, `listing.json`).
 
-## What's new (paste into Play, en-US)
+Tested: the same code as versionCode 5 in release form on the emulator (Android 15, arm64 translated): first start, the two shortcuts, the no-model notice and one offline answer.
+Not tested: the 1.2.0 bundle itself, a phone, and in release form the widget, photos and web search. The translations were not read by native speakers.
+
+## What's new (1.2.0, en-US; the other 71 languages are in `listing.json`)
 
 ```text
-• Web search: turn it on and NiteLM looks things up before answering, with links
-• Pictures: ask about a photo or screenshot, read on your phone (Qwen3.5 only)
-• Have answers read aloud, or speak instead of typing
-• Edit a message, start a temporary chat, back up and restore
-• A bigger Model Store: search Hugging Face and see what should run well on your phone
-• Save answers as Word, Markdown or text; alarms and email drafts with your tap
-• A calmer look and more reliable downloads
+• Deep search for bigger questions: several searches, then one answer
+• Skills: Study helper, Email writer, or your own
+• Home screen widget and icon shortcuts
+• A new icon and a livelier NiteLM
+• Better answers when you ask for a comparison
+• Faster replies, and many fixes
 ```
 
 ## Privacy policy page (published 2026-12-26)
@@ -34,20 +38,75 @@ In section 6: "Wikipedia: articles you look up by topic."
 
 ### Still to publish, with the owner's yes, before 1.1.0 goes out
 
-The page does not yet mention web search, reading aloud, voice typing, temporary chats, pictures or backups. Use the five paragraphs in
-`app/src/main/assets/privacy-policy.txt` from "Web search is off until you turn it on" to "it is not encrypted", and add
-"Keenable: questions you ask while web search is on" to section 6.
+Written 2027-01-01 against the live page (dated December 26, 2026), the code and Keenable's own pages read that day. Nothing below is published.
 
-In Data safety, look again at "In-app search history" and "Other user-generated content": while web search is on, the person's questions go to Keenable,
-which keeps them with the IP address. It is optional and starts only after the in-app explanation, but Keenable is not AllNite Co.'s contracted
-service provider, so the answer to "shared" has to be decided for it.
+Change the date at the top, then:
 
-Pictures: they stay on the phone and are never uploaded, so "Photos and videos" should stay "not collected". Reading them needs one more file from Hugging Face, like a model.
+Section 2, replace "Your conversations are not automatically transmitted to external services." with:
 
-Read the store description again for any promise that nothing leaves the phone, and the content rating answer about browsing the web. The captions on
-the eight store pictures were checked and are still true.
+> Your conversations are not transmitted to external services, except for the questions you ask while web search is on or for which you choose deep search, as described in Section 13.
 
-Keenable's keyless access is free and limited per IP address, and its terms are aimed at businesses. Ask them to confirm use in a public app before a wide roll-out.
+Section 6, add to the list of services:
+
+> Keenable: Web search results for questions you ask while web search is on or with deep search.
+
+and replace "These services are not used to perform AI inference or automatically process your private conversations." with:
+
+> These services are not used to perform AI inference. While web search is on, your questions are sent to Keenable, or to Wikipedia when Keenable gives no result, before NiteLM answers them.
+
+After section 12, add these sections. "Changes to This Privacy Policy" becomes 18 and "Contact Information" 19.
+
+**13. Web Search and Deep Search**
+
+> Web search is off until you turn it on. Before it is first used, NiteLM explains what is sent and asks for your agreement. You can turn it off at any time.
+>
+> While it is on, NiteLM looks a question up before answering it. It sends the question, and the earlier question it continues if there is one, to Keenable (keenable.ai), a search company. Keenable also receives your IP address and the name NiteLM. If Keenable gives no result, the question is sent to Wikipedia instead. A link in your message is opened directly, and that website receives your IP address.
+>
+> Deep search is used only for a question you choose it for, even while web search is off. It sends the same question, and up to two more searches your device words from it, in the same way. NiteLM then opens up to five of the pages found, and those websites receive your IP address.
+>
+> Keenable is not operated by AllNite Co. It keeps queries, results and IP addresses, with no fixed time limit, and its terms let it use what is sent to run, improve and train its products. To ask about or delete what it holds, write to privacy@keenable.ai. Keenable Privacy Policy: https://keenable.ai/privacy
+>
+> Email addresses and long numbers are removed from a question first. Anything else you write in it is sent, so leave out what you want to keep private. Your answers, files, pictures, memories and the rest of the chat are not sent, and the answer is written on your device.
+
+**14. Pictures**
+
+> Pictures you add to a chat are read on your device by the model you downloaded and are never uploaded. NiteLM sees only the pictures you pick, or take with your phone's camera app, and asks for no photo or camera permission. It keeps a smaller copy without the place and time the camera wrote in it. A question you send with a picture is never looked up on the web. A later question in the same chat can be, if web search is on. Reading pictures needs one more download from Hugging Face, which works like a model download.
+
+**15. Reading Aloud and Voice Typing**
+
+> Reading aloud uses the voices installed on your phone, never one that needs the internet. Voice typing opens your phone's own speech service, which listens and hands NiteLM the text. Its provider's privacy terms apply, and NiteLM never receives the sound.
+
+**16. Temporary Chats**
+
+> A temporary chat is kept in memory only while it is open. It is not saved, uses no memories and adds none. Web search, if it is on, works in it too. A file you add to it is stored until you leave the chat.
+
+**17. Backups**
+
+> A backup is written only where you choose. It holds your saved chats, memories, project instructions, saved prompts, name, preferences, the text of added files and the pictures in your chats. It is not encrypted, so keep it in a protected location.
+
+### Data safety, for the same submission as 1.1.0
+
+| Data | Collected | Shared | Why |
+| --- | --- | --- | --- |
+| In-app search history | Yes, optional, not ephemeral, app functionality | **Change to yes**, app functionality | Questions go to Keenable, which keeps them and may train on them, so it is not a service provider. Google lets this go undeclared when the app explains it and the person agrees, and NiteLM does both; declaring it anyway is the cautious answer. Owner decides. |
+| Other user-generated content | Yes, optional, as now | No, as now | The excerpt in a report; Cloudflare is a service provider. |
+| Photos, files, messages, calendar | No | No | Read on the phone. An email, text or event goes to the person's own app on their tap. |
+| Voice or sound | No | No | Voice typing is the phone's own service. This changes if Talk goes public. |
+| Location | No | No | NiteLM does not use the IP address for it. Keenable is asked whether it does; if yes, approximate location is declared. |
+
+"Encrypted in transit" stays yes: every address is HTTPS. The deletion link stays the privacy page, which now names Keenable's address too.
+
+### Store description, two sentences to change
+
+- "Internet access is needed to obtain models online and to submit voluntary online content reports." becomes: "Internet access is needed to obtain models, to submit voluntary content reports, and for optional web search, which sends your question to a search service."
+- "These are text-based uses." becomes: "With a compatible model you can also ask about a photo or screenshot, read on your phone."
+
+Its other promises (answers are made on the phone, ordinary AI use uploads no prompts) stay true. Content rating: NiteLM opens pages to read their text and shows links, but has no browser of its own, so "no browser" stays true.
+
+### Talk: recommended to stay out of 1.1.0
+
+It would need the microphone permission, a new answer under "Voice or sound", a section on the privacy page and its own consent step: on phones without offline speech it uses the phone's online speech service.
+No real spoken question has been measured. Release builds already leave out Talk, Live and the microphone permission, so keeping it out needs no work.
 
 ## Play declarations (submission 14, sent 2026-12-26 with the owner's approval, in review)
 
