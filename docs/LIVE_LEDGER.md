@@ -922,3 +922,39 @@ Installed on the phone (phase1a copy) 2026-12-30 15:23, APK sha256 ad662a38b5f1f
 A "Deep search" button beside the mode on Home (`ui/HomeScreen.kt`), shown once a model is installed. The first time it explains what is sent; then it turns deep search on for the next question and opens the message field. Pressing it again turns it off.
 
 Checks: 203 unit tests, 0 failed; lint and the release Kotlin compile passed; emulator: NavigationTest 20 of 20, one of them for this button (with a stand-in model, no search sent). UNVERIFIED: a phone.
+Installed on the phone (phase1a copy) 2026-12-30 16:03, from d4ac290, APK sha256 48177859183569cb; chats, library, models and voices unchanged. Not opened by us; phase 2 (phone testing) starts here.
+
+## Deep search timed on a phone (2026-12-30)
+
+OnePlus CPH2719, debug build of d4ac290 as a separate copy (`.plugins`, removed after), Qwen3.5 0.8B Q4_K_M, Lite mode (temperature 0), USB power, battery 31.9 -> 32.4 C, thermal status 0. `SkillDeviceTest#deepSearch`, one run of each question, so no percentiles.
+
+- **Basil (how-to):** 32.6 s: searching 4.6, preparing 0.7, reading 14.0 (2,103 tokens), writing 13.3. 39 pages found, 3 read in full. Reads well; not checked line by line against the pages.
+- **Rajshahi and Sylhet (comparison):** at most 46 s: searching 6.0, preparing 0.3, reading 18.8 (2,718 tokens), then writing. The log gives writing as 0.0 s because it was read before that stage was closed; the limit comes from the test's start in logcat and includes loading the model. 28 pages found, 3 read in full.
+- **FAIL, quality:** the comparison contradicts itself. It gives Rajshahi 1,604 mm of rain and Sylhet 4,885, then concludes that Rajshahi has more. The test passed, since it only checks length and sources.
+- Raw log: `NiteLM-assets/search-quality/phone-deep-2026-12-30.txt`. UNVERIFIED: the 2B and 4B on a phone, Adaptive settings outside deep search, repeated runs, battery.
+
+## Comparisons in deep search (2027-01-01)
+
+Cause of the contradiction above: the small model reads each side correctly, then mixes the figures when it rewrites both into one answer. `Comparison.kt` now reads each side from passages about that side only, shows those notes under its name, and lets the model write only a conclusion, which is left out unless every figure belongs to the side it is given to and "more" or "less" agrees with them. A fact is dropped if it has a figure the pages lack, or if it measures the side against something else ("227 m taller than" was given to five towers). Conclusions about another model (Pro Max, Ultra) are left out. Models that always reason keep the old way.
+
+Emulator (x86_64, API 35), Qwen3.5 0.8B, real searches, one run a question on the final code: 181, 170 and 160 s. The three conclusions agree with the notes above them and name what was asked (`NiteLM-assets/search-quality/emulator-comparisons-2027-01-01.txt`). No contradiction between the two sides' figures seen. Still wrong at times inside one side: "57 elevators tall", and a Sylhet line with "0°C, and 71°C" as monthly averages (figures from a page, meaning lost). UNVERIFIED: a phone, including how much longer it takes there; the 2B and 4B.
+
+## Widget and icon shortcuts (2027-01-01)
+
+- Holding the app's icon offers New chat, Deep search and Talk; the "Ask NiteLM" widget (4 by 1, light and dark) has the same three. `Quick.kt`, plain Android widgets, no new dependency. Talk is offered only in debug builds, as in the app.
+- They open a new chat, or keep the draft on an empty one. Deep search still explains itself once first, and says so when there is no model. During an answer they ask to stop it first.
+- Found on the way and fixed: the message box gave up focus if the keyboard took over 300 ms to appear; white shortcut drawings on white in the dark theme; the keyboard came back over Talk.
+
+Checks: 208 unit tests, 0 failed; lint and the release Kotlin compile passed; NavigationTest 22 of 22. By hand on the emulator: the widget placed from the launcher, each part tapped with the app closed; Talk also with it open. UNVERIFIED: a phone, other makers' launchers, Android below 15, large text, TalkBack.
+
+## Files made in chat, and Think with photos and files (2027-01-01)
+
+- "Make a presentation about volcanoes", "Save that as a PDF", "Add a slide about …": rules see the request (`FileRequest.kt`), the model writes the words, `MadeFiles.kt` builds the file on the phone: PDF, DOCX, PPTX, XLSX, CSV, MD, TXT, HTML and code. No new dependency. Only the words and the kind are stored; the file is built again each time it is opened, saved or shared.
+- Think now also works with a photo. Questions looked up on the web are still answered without it.
+- When reasoning runs out of room the question is asked again without it. That no longer reads the file twice: a second memory point after the question (`asked` in `inference.cpp`). Emulator, 0.8B, 426-token prompt, one run: 8,108 ms, then 128 ms (`PromptReuseTest`).
+- Wording was chosen on the PC with 0.8B (`NiteLM-assets/file-making/`): told of a number of slides, an edit drops one to fit a new one in; told to write a CSV "ready to be saved", it listed countries without end.
+- Photos with Think, 0.8B, PC, 33 questions, one run, scored by pattern: 28 right without; with Think 19, and 12 more ran out of room, of which the answer without reasoning gets 9. So about as accurate, and slower.
+
+UNVERIFIED: a phone; larger models; the files opened in Microsoft Office (checked against the ISO 29500 schemas instead).
+
+Checks: 217 unit tests and 43 device tests (emulator, API 35), 0 failed; lint without errors; the shrunk release build passed. By hand: Think with a photo and a PDF; making, changing, previewing, saving, sharing and opening a file.

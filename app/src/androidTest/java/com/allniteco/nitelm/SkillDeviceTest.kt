@@ -102,6 +102,33 @@ class SkillDeviceTest {
         }
     }
 
+    /** Needs the internet. Each side of a comparison is answered from its own pages. */
+    @Test fun comparisons() = chat {
+        for ((question, sides) in listOf("Compare Rajshahi and Sylhet climate" to listOf("Rajshahi", "Sylhet"), "Which is taller, Burj Khalifa or Merdeka 118?" to listOf("Burj Khalifa", "Merdeka 118"),
+            "iPhone 17 vs Galaxy S26 battery capacity" to listOf("iPhone 17", "Galaxy S26"))) {
+            start(null)
+            main { vm.setDeep(true) }
+            val began = android.os.SystemClock.elapsedRealtime()
+            val answer = ask(question, limit = 420_000)
+            val message = vm.state.value.active!!.messages.last()
+            Log.i(TAG, "comparison: ${(android.os.SystemClock.elapsedRealtime() - began) / 100 / 10f}s, sources ${message.sources.size}")
+            sides.forEach { assertTrue(answer, "**$it**\n\n- " in answer) }
+            assertTrue("finished, with sources", !message.incomplete && message.sources.isNotEmpty())
+        }
+    }
+
+    /** Needs the internet. Stopped while it notes the first side, a comparison keeps what was shown and the next question is answered. */
+    @Test fun comparisonStops() = chat {
+        start(null)
+        main { vm.setDeep(true); check(vm.send("Compare Rajshahi and Sylhet climate")) }
+        withTimeout(120_000) { vm.streamingPreview.first { "\n- " in it } }
+        main { vm.stop() }
+        assertTrue("stopped", withTimeoutOrNull(5_000) { vm.state.first { !it.generating } } != null)
+        val kept = vm.state.value.active!!.messages.last()
+        assertTrue(kept.text, kept.incomplete && kept.text.startsWith("**Rajshahi**") && "**Sylhet**" !in kept.text)
+        assertTrue(ask("What is 12 * 12?").contains("144"))
+    }
+
     /** Without the internet a deep search says so, and never answers from memory. A failed second try keeps the first answer. */
     @Test fun deepSearchOffline() = chat {
         fun shell(command: String) = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command).close()

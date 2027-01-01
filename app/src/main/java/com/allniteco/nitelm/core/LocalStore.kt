@@ -44,7 +44,7 @@ class LocalStore(private val context: Context) {
             Conversation(c.getString("id"), c.getString("title"), (0 until ms.length()).map { j ->
                 val m = ms.getJSONObject(j); Message(m.getString("id"),m.getBoolean("user"),m.getString("text"),m.optBoolean("demo"),m.optBoolean("incomplete"),
                     m.optJSONArray("sources")?.let { a -> (0 until a.length()).map(a::getString) }.orEmpty(),
-                    m.optJSONArray("files")?.let { a -> (0 until a.length()).map(a::getJSONObject).map { SentFile(it.getString("id"), it.getString("name")) } }.orEmpty())
+                    m.optJSONArray("files")?.let { a -> (0 until a.length()).map(a::getJSONObject).map { SentFile(it.getString("id"), it.getString("name")) } }.orEmpty(), m.optString("made").ifEmpty { null })
             },c.optBoolean("pinned"),c.optBoolean("bookmarked"),c.optString("project","Personal"),c.optString("parentId").takeIf { it.isNotEmpty() }, c.optLong("updatedAt"), skill = c.optString("skill").ifEmpty { null })
         },p,root.optString("activeId").takeIf { it.isNotEmpty() }, root.optBoolean("keepsFiles"))
     }
@@ -65,6 +65,7 @@ class LocalStore(private val context: Context) {
         root.put("activeId", snapshot.activeId.orEmpty()).put("keepsFiles", snapshot.keepsFiles)
         root.put("conversations",JSONArray().apply { snapshot.conversations.forEach { c -> put(JSONObject().put("id",c.id).put("title",c.title).put("pinned",c.pinned).put("bookmarked",c.bookmarked).put("project",c.project).put("parentId",c.parentId ?: "").put("updatedAt",c.updatedAt).put("skill",c.skill.orEmpty()).put("messages",JSONArray().apply { c.messages.forEach { m -> put(JSONObject().put("id",m.id).put("user",m.user).put("text",m.text).put("demo",m.demo).put("incomplete",m.incomplete).apply {
             if (m.sources.isNotEmpty()) put("sources", JSONArray(m.sources))
+            if (m.made != null) put("made", m.made)
             if (m.files.isNotEmpty()) put("files", JSONArray(m.files.map { JSONObject().put("id", it.id).put("name", it.name) }))
         }) } })) } })
         return root.toString().encodeToByteArray()

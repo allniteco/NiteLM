@@ -57,7 +57,7 @@ internal fun webQuestion(prompt: String, earlier: List<String>, withFiles: Boole
         outright -> inContext()
         withFiles -> return null
         text.length > 600 || smallTalk.matches(text) || writing.matches(text) && !fresh.containsMatchIn(text) -> return null
-        identityAnswer(text, null) != null || phoneAnswer(text) != null || identityFacts(text, null) != null || memoryIn(text) != null -> return null
+        identityAnswer(text, null) != null || phoneAnswer(text) != null || fileAnswer(text) != null || identityFacts(text, null) != null || memoryIn(text) != null -> return null
         toolNotes(text).any { it.startsWith("Calculator") } || ownFile.containsMatchIn(text) -> return null
         else -> inContext()
     }
@@ -181,6 +181,22 @@ internal data class WebAnswer(val question: String, val pages: List<WebPage>, va
             answering(page, text, left / (sharing - i) - label)?.let { left -= tokens(it) + label; page to it }
         }
         return best + wanted.drop(sharing).takeWhile { (page, text) -> left -= tokens(text) + tokens(page.label) + 4; left >= 0 }
+    }
+
+    /** What the pages say of [side], and not only of [other], in at most [room] tokens: best first, never from one page alone. */
+    fun about(side: String, other: String, topic: String, room: Int): List<Pair<WebPage, String>> {
+        val parts = pages.filter { ContentSafety.allows(it.title) && !otherScript(it.text) }.flatMap { page ->
+            val named = speaksOf(page.title, side, other) && !speaksOf(page.title, other, side)
+            passages(page.label, page.text).filter { ContentSafety.allows(it.text) && (named && !speaksOf(it.text, other, side) || speaksOf(it.text, side, other)) }.map { it to page }
+        }.toMap()
+        var left = room
+        val taken = mutableListOf<Pair<WebPage, String>>()
+        for (part in search("$side $topic", parts.keys.toList(), Int.MAX_VALUE).sortedBy { speaksOf(it.text, other, side) }) {
+            val page = parts.getValue(part)
+            val cost = tokens(part.text) + tokens(page.label) + 4
+            if (taken.count { it.first == page } < 2 && cost <= left) { left -= cost; taken += page to part.text }
+        }
+        return taken
     }
 
     /** [opening] when it fits in [room]; else its start, or the part of the page that says more of what was asked. */

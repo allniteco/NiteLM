@@ -110,7 +110,7 @@ internal fun WebSearchDialog(onClose: () -> Unit, onAllow: () -> Unit) {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("NiteLM looks your question up first, answers from what it finds, and links the pages. The answer is still written on this phone.")
             Text("What is sent: your question, and the earlier question it continues if there is one. It goes to Keenable, a search company, which " +
-                "keeps it with your IP address. If Keenable is busy, Wikipedia is asked instead. A link in your message is opened directly.")
+                "keeps it with your IP address and may use it to improve and train its products. If Keenable is busy, Wikipedia is asked instead. A link in your message is opened directly.")
             Text("What is never sent: answers, files and memories. Email addresses and long numbers are taken out. You can turn this off at any time.")
         }
     }, confirmButton = { TextButton(onAllow) { Text("Turn on") } }, dismissButton = { TextButton(onClose) { Text("Not now") } })
@@ -124,7 +124,7 @@ internal fun DeepSearchDialog(onClose: () -> Unit, onAllow: () -> Unit) {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("For your next question, NiteLM makes up to three searches, opens the best pages in full and writes a longer answer from them. It can take a minute or more.")
             Text("What is sent: your question, the earlier question it continues if there is one, and searches worded from it. They go to Keenable, a search company, which " +
-                "keeps them with your IP address. If it is busy, Wikipedia is asked instead. NiteLM also opens up to five of the pages found, so those websites see your IP address too.")
+                "keeps them with your IP address and may use them to improve and train its products. If it is busy, Wikipedia is asked instead. NiteLM also opens up to five of the pages found, so those websites see your IP address too.")
             Text("What is never sent: answers, files and memories. Email addresses and long numbers are taken out.")
         }
     }, confirmButton = { TextButton(onAllow) { Text("Use it") } }, dismissButton = { TextButton(onClose) { Text("Not now") } })

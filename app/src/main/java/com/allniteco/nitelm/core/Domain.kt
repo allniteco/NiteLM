@@ -28,7 +28,9 @@ data class Message(val id: String = UUID.randomUUID().toString(), val user: Bool
     /** The files, with their pages, that an answer drew on. */
     val sources: List<String> = emptyList(),
     /** The files the person sent with it. */
-    val files: List<SentFile> = emptyList()) {
+    val files: List<SentFile> = emptyList(),
+    /** The kind of file an answer is the contents of ("pdf"), or its full name when the person gave one. */
+    val made: String? = null) {
     /** What it asks NiteLM: a file sent without a word asks what is in it. */
     val asked get() = text.ifBlank { when {
         files.isEmpty() -> ""

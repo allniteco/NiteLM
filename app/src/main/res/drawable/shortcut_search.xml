@@ -1,0 +1,5 @@
+<!-- With its own background: a launcher puts a bare drawing on white, where the dark theme's white lines vanish. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/widget_background" />
+    <foreground><inset android:drawable="@drawable/quick_search" android:inset="33%" /></foreground>
+</adaptive-icon>

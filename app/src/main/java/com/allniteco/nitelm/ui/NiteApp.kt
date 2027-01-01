@@ -26,6 +26,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.zIndex
 import com.allniteco.nitelm.BuildConfig
+import com.allniteco.nitelm.Quick
 import com.allniteco.nitelm.R
 import kotlinx.coroutines.CancellationException
 import androidx.compose.animation.AnimatedVisibility
@@ -129,6 +130,7 @@ fun NiteApp(
     val pickPicture = rememberPicturePicker(vm::attach)
     val takePicture = rememberCamera(vm::attach)
     // The file being looked at.
+    var looking by rememberSaveable { mutableStateOf<String?>(null) }
     var viewing by rememberSaveable(stateSaver = listSaver<SentFile?, String>({ it?.let { f -> listOf(f.id, f.name) }.orEmpty() }, { SentFile(it[0], it[1]) })) { mutableStateOf(null) }
     val storeSearch = remember { StoreSearch() }
     var modeSheet by rememberSaveable { mutableStateOf(false) }
@@ -313,6 +315,31 @@ fun NiteApp(
             backStack = arrayListOf()
         }
     }
+    val quick by vm.quick.collectAsStateWithLifecycle()
+    LaunchedEffect(quick, state.ready, launchReleased) {
+        val wanted = quick ?: return@LaunchedEffect
+        if (!state.ready || !launchReleased) return@LaunchedEffect
+        vm.quick.value = null
+        if (vm.state.value.generating && vm.state.value.activeId != null) { vm.notice("Stop generation before starting a new chat."); return@LaunchedEffect }
+        live = false
+        talk = false
+        searching = false
+        viewing = null
+        looking = null
+        // On an empty chat already: what is half written there stays.
+        if (vm.state.value.active?.messages.isNullOrEmpty()) { closeDrawer(); routeName = Destination.Chat.name; backStack = arrayListOf() } else openChat(null)
+        when (wanted) {
+            Quick.Ask -> startTyping()
+            Quick.Deep -> when {
+                vm.state.value.models.isEmpty() -> vm.notice("Deep search needs a model. Get one from Models first.")
+                vm.deepExplained -> { vm.setDeep(true); startTyping() }
+                else -> deepDialog = true
+            }
+            Quick.Talk -> { dismissComposer(); vm.reader.stop(); talk = true }
+        }
+    }
+    // Opened from the widget over a keyboard that was left up, it would come back over Talk, which has nothing to type in.
+    LaunchedEffect(talk, imeVisible) { if (talk && imeVisible) dismissComposer() }
     val snack = remember { SnackbarHostState() }
     LaunchedEffect(state.notice) {
         state.notice?.let { notice ->
@@ -407,7 +434,7 @@ fun NiteApp(
                         val radius = DrawerBackdropBlur.toPx() * backdropProgress()
                         renderEffect = if (canBlur && radius > .5f) BlurEffect(radius, radius, TileMode.Clamp) else null
                     }
-                    .then(if (drawerOpen || live || talk || viewing != null || searchShown) Modifier.clearAndSetSemantics { } else Modifier)) {
+                    .then(if (drawerOpen || live || talk || viewing != null || looking != null || searchShown) Modifier.clearAndSetSemantics { } else Modifier)) {
                     // Reference: a tab page scrolls on under the tab bar, which fades it out; it is never cut off in a line.
                     val dockedPage = showDock && !showEmptyHome && !imeVisible
                     val pageBottom = if (dockedPage) dockBottom.asPaddingValues().calculateBottomPadding() + HomeDockClearance else 0.dp
@@ -446,7 +473,7 @@ fun NiteApp(
                                                 ChatScreen(state, vm, composerHeight, { modeSheet = true }, ::go, draft::setTextAndPlaceCursorAtEnd,
                                                     onLookUp = { if (vm.webExplained) { vm.setWeb(true); vm.regenerate() } else { askAgain = true; webSearch = true } },
                                                     onNewChat = ::startNewChat,
-                                                    openFile = { viewing = it }, picture = vm.library::picture,
+                                                    openFile = { viewing = it }, openMade = { looking = it }, picture = vm.library::picture,
                                                     onEdit = { message ->
                                                         editing = message.id
                                                         draft.setTextAndPlaceCursorAtEnd(message.text)
@@ -642,6 +669,7 @@ fun NiteApp(
             if (searchShown) Box(Modifier.fillMaxSize().zIndex(2f)) {
                 ChatSearch(state.conversations, searchPlace, searching, state.preferences.reducedMotion, { openChat(it); searching = false }, { searching = false }) { searchShown = false }
             }
+            looking?.let { id -> state.active?.messages?.firstOrNull { it.id == id } }?.let { Box(Modifier.fillMaxSize().zIndex(2f)) { MadeFileViewer(it, vm::notice) { looking = null } } }
             viewing?.let { Box(Modifier.fillMaxSize().zIndex(2f)) { FileViewer(it, vm.library) { viewing = null } } }
             LocalLaunchHandoff.current?.let { Box(Modifier.zIndex(3f)) { LaunchTitle(it) } }
             if (legacyLaunch) {
@@ -806,20 +834,24 @@ private fun Composer(
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     var focused by remember { mutableStateOf(false) }
     var restoreKeyboard by rememberSaveable { mutableStateOf(false) }
+    // A keyboard that is slow to come up has not been dismissed.
+    var keyboardCame by remember { mutableStateOf(false) }
     val softKeyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(imeShown, windowFocused) {
         when {
             !windowFocused -> if (focused) restoreKeyboard = true
-            imeShown -> restoreKeyboard = false
+            imeShown -> { restoreKeyboard = false; keyboardCame = true }
             restoreKeyboard -> {
                 restoreKeyboard = false
                 runCatching { focusRequester.requestFocus() }
                 softKeyboard?.show()
             }
-            focused -> {
+            focused && keyboardCame -> {
                 delay(300)
+                keyboardCame = false
                 focusManager.clearFocus()
             }
+            else -> keyboardCame = false
         }
     }
     Surface(
@@ -944,6 +976,7 @@ private fun ChatScreen(
     onLookUp: () -> Unit,
     onEdit: (Message) -> Unit,
     openFile: (SentFile) -> Unit,
+    openMade: (String) -> Unit,
     picture: (String) -> java.io.File?,
     onNewChat: (() -> Unit)? = null,
 ) {
@@ -1072,7 +1105,7 @@ private fun ChatScreen(
                     branch = if (state.generating || conversation.temporary) null else ({ setDraft(""); vm.branch(conversation.id, message.id) }),
                     bookmarked = conversation.bookmarked,
                     regenerate = vm::regenerate,
-                    openFile = openFile, picture = picture,
+                    openFile = openFile, openMade = openMade, picture = picture,
                     edit = if (message.user && message.text.isNotBlank() && !state.generating) ({ onEdit(message) }) else null,
                     reading = reading == message.id,
                     readAloud = { vm.reader.toggle(message.id, message.text) },
@@ -1097,7 +1130,9 @@ private fun ChatScreen(
                     state.streamingId?.let { traces[it] }?.let { ThinkingPanel(it, live = true, reducedMotion = state.preferences.reducedMotion) }
                         ?: Text(state.runtime.label, color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
                     val preview by vm.streamingPreview.collectAsStateWithLifecycle()
-                    CompositionLocalProvider(LocalWritten provides written) { RichText(preview) }
+                    val made = state.streamingId?.let { traces[it]?.made }
+                    if (made != null) { if (preview.isNotBlank()) MadeFileCard(Message(user = false, text = preview, made = made), writing = true, {}, vm::notice) }
+                    else CompositionLocalProvider(LocalWritten provides written) { RichText(preview) }
                 } }
             }
         }
@@ -1131,6 +1166,7 @@ private fun MessageView(
     bookmarked: Boolean,
     regenerate: () -> Unit,
     openFile: (SentFile) -> Unit,
+    openMade: (String) -> Unit,
     picture: (String) -> java.io.File?,
     edit: (() -> Unit)?,
     reading: Boolean,
@@ -1214,7 +1250,8 @@ private fun MessageView(
             if (canRegenerate) ActionIcon(NiteIcons.Refresh, "Retry response", regenerate, modifier = Modifier.size(40.dp, 48.dp))
         }
     } else Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        SelectionContainer { RichText(message.text) }
+        if (message.made != null) MadeFileCard(message, writing = false, { openMade(message.id) }, notice)
+        else SelectionContainer { RichText(message.text) }
         if (message.sources.isNotEmpty()) Sources(message.sources, notice)
         if (message.incomplete) Text("Incomplete response", color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.labelMedium)

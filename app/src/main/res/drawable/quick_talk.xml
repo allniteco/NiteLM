@@ -1,0 +1,4 @@
+<!-- The same drawing as in ui/NiteIcons.kt, for the widget and the shortcuts. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:pathData="M4 10V14 M8 7V17 M12 4V20 M16 7V17 M20 10V14" android:strokeColor="@color/widget_ink" android:strokeWidth="1.8" android:strokeLineCap="round" android:strokeLineJoin="round" />
+</vector>

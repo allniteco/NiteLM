@@ -197,7 +197,7 @@ class NativeEngine(context: Context) : IntelligenceEngine {
     override fun generate(request: GenerationRequest) = flow {
         // "Who are you?" always gets NiteLM's own answer, whichever model is loaded.
         // Alarms and the like are the phone's to set: the chat shows a button beside this answer.
-        if (!request.continuing) (identityAnswer(request.prompt, request.model) ?: phoneAnswer(request.prompt, off = request.off))?.let { answer ->
+        if (!request.continuing) (identityAnswer(request.prompt, request.model) ?: phoneAnswer(request.prompt, off = request.off) ?: fileAnswer(request.prompt))?.let { answer ->
             emit(GenerationEvent.Phase(RuntimeState.Generating))
             emit(GenerationEvent.Delta(answer))
             emit(GenerationEvent.Completed)
@@ -228,7 +228,8 @@ class NativeEngine(context: Context) : IntelligenceEngine {
             val inputUser = relevant.indexOfLast { it.user }
             val pictures = if (relevant.any { it.id == request.conversation.getOrNull(shown)?.id }) sent else emptyList()
             // Leaves room for NiteLM's own instructions, and a third of the rest for the conversation so far.
-            val room = (budget.context - budget.output - tokens(request.prompt) - 320 - tokens(request.style.orEmpty()) - pictures.size * pictureTokens(pictures.size)) * 2 / 3
+            // As much with reasoning as without: the same words are read if it has to be asked again.
+            val room = (budget.context - (if (thinking) maxOf(budget.output, p.outputTokens) else budget.output) - tokens(request.prompt) - 320 - tokens(request.style.orEmpty()) - pictures.size * pictureTokens(pictures.size)) * 2 / 3
             val preface = if (room > 0) request.preface?.invoke(room) else null
             val messages = relevant
                 .mapIndexed { index, message ->

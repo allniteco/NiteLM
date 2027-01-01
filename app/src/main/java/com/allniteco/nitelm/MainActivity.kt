@@ -42,7 +42,10 @@ class MainActivity : ComponentActivity() {
             launchReleased = false
             configureLaunchTransition { launchReleased = true }
         }
-        if (savedInstanceState == null) receive(intent)
+        if (savedInstanceState == null) {
+            receive(intent)
+            kotlin.concurrent.thread { Quick.publish(applicationContext) }
+        }
         setContent {
             val state by vm.state.collectAsStateWithLifecycle()
             LaunchedEffect(state.ready, state.preferences.theme) { if (state.ready) applyNightMode(state.preferences.theme) }
@@ -61,7 +64,7 @@ class MainActivity : ComponentActivity() {
         receive(intent)
     }
 
-    /** Text or a file shared from another app. */
+    /** Text or a file shared from another app, or what a shortcut or the widget opens. */
     private fun receive(intent: Intent?) {
         // Opened again from recents, the old share is not repeated.
         if (intent == null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
@@ -72,6 +75,7 @@ class MainActivity : ComponentActivity() {
                 if (file != null || text != null) vm.receive(text, file)
             }
             Intent.ACTION_PROCESS_TEXT -> intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()?.let { vm.receive(it, null) }
+            else -> Quick.of(intent.action)?.let { vm.quick.value = it }
         }
     }
 

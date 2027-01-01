@@ -71,6 +71,38 @@ class PromptReuseTest {
         }
     }
 
+    /** When reasoning runs out of room, the same question is asked without it: the file is not read a second time. */
+    @Test fun askingAgainWithoutReasoningReadsNothingTwice() = runBlocking {
+        val model = installedModel()
+        assumeTrue(model != null)
+        assumeTrue("phone too warm", target.getSystemService(PowerManager::class.java).currentThermalStatus < PowerManager.THERMAL_STATUS_MODERATE)
+        val memory = ActivityManager.MemoryInfo().also { target.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }
+        assumeTrue("only ${memory.totalMem shr 20} MB of memory", memory.totalMem >= 6L shl 30)
+        val engine = NativeEngine(target)
+        try {
+            assertTrue(engine.load(model!!, true, 2048))
+            val file = (1..14).joinToString("\n") { "Rule $it. Members of the library keep their bags in locker ${it * 7} and speak quietly in room $it." } + "\nReplacing a lost card costs 350 taka."
+            val question = "How much does it cost to replace a lost card?"
+            suspend fun ask(thinking: Boolean): Pair<String, Long> {
+                val text = StringBuilder(); var readMs = -1L
+                engine.arm()
+                engine.generate(GenerationRequest(question, Mode.Adaptive, listOf(Message(user = true, text = question)),
+                    Preferences(context = 2048, outputTokens = 64, threads = 4, temperature = 0f), thinking = thinking, preface = { "From the file:\n$file" })).collect { event ->
+                    if (event is GenerationEvent.Delta) text.append(event.text)
+                    if (event is GenerationEvent.Metrics) readMs = event.value.evaluationMs
+                }
+                return text.toString() to readMs
+            }
+            val first = ask(thinking = true)
+            val second = ask(thinking = false)
+            Log.i(TAG, "reasoning read in ${first.second} ms, asked again in ${second.second} ms -> ${second.first}")
+            assertTrue("read again: ${first.second} ms, then ${second.second} ms", second.second * 5 < first.second)
+            assertTrue(second.first, "350" in second.first)
+        } finally {
+            engine.shutdown()
+        }
+    }
+
     /** A chat longer than the window: what is read ahead is what the question then needs, turn after turn. */
     @Test fun readingAheadLeavesOnlyTheQuestion() = runBlocking {
         val model = installedModel()

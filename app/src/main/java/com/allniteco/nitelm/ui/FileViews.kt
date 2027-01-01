@@ -1,5 +1,21 @@
 package com.allniteco.nitelm.ui
 
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.FileProvider
+import com.allniteco.nitelm.core.FileType
+import com.allniteco.nitelm.core.Message
+import com.allniteco.nitelm.core.madeType
+import kotlinx.coroutines.launch
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfRenderer
@@ -204,6 +220,75 @@ internal fun SentFileCard(file: SentFile, surface: Color, open: () -> Unit, menu
     }
 }
 
+/** A file NiteLM made, or is [writing], under the answer it is in. Reference (ChatGPT and Claude): the file stands for the answer, and opens on a tap. */
+@Composable
+internal fun MadeFileCard(message: Message, writing: Boolean, open: () -> Unit, notice: (String) -> Unit) {
+    val context = LocalContext.current
+    val colors = MaterialTheme.colorScheme
+    val made = message.made ?: return
+    val type = madeType(made)
+    val name = remember(message.text, writing) { if (writing && message.text.isBlank()) "" else madeName(message.text, made) }
+    val save = saveMade(message, notice)
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(selectedChrome())) {
+        Row(
+            Modifier.fillMaxWidth().then(if (writing) Modifier else Modifier.clickable(onClickLabel = "Open the file", onClick = open))
+                .semantics(mergeDescendants = true) { }.heightIn(min = 72.dp).padding(horizontal = 18.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FileKind("x.${type.name}")
+            Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                Text(name.substringBeforeLast('.').ifEmpty { type.label }, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                val count = message.text.split(Regex("\\s+")).count { it.any(Char::isLetterOrDigit) }
+                Text(if (writing) "Writing · $count ${if (count == 1) "word" else "words"}" else type.label + if (message.incomplete) " · not finished" else "",
+                    style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+            }
+            if (writing) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+            else Icon(NiteIcons.ChevronRight, null, Modifier.size(20.dp), tint = colors.onSurfaceVariant)
+        }
+        if (!writing) Row(Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp)) {
+            @Composable fun action(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) = TextButton(onClick, Modifier.heightIn(min = NiteChrome.actionTarget)) {
+                Icon(icon, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text(label)
+            }
+            action("Save", NiteIcons.Download, save)
+            action("Share", NiteIcons.Share) { context.hand(message, Intent.ACTION_SEND, notice) }
+        }
+    }
+}
+
+/** Saves the file where the person chooses. */
+@Composable
+private fun saveMade(message: Message, notice: (String) -> Unit): () -> Unit {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val type = madeType(message.made.orEmpty())
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(type.mime)) { uri ->
+        if (uri != null) scope.launch { context.save(uri, notice) { makeFile(message.text, type) } }
+    }
+    return { launcher.launch(madeName(message.text, message.made.orEmpty())) }
+}
+
+/** Writes what [bytes] makes to the place the person chose. */
+internal suspend fun Context.save(uri: Uri, notice: (String) -> Unit, bytes: () -> ByteArray) = try {
+    withContext(Dispatchers.IO) { bytes().let { made -> (contentResolver.openOutputStream(uri, "wt") ?: throw IOException()).use { it.write(made) } } }
+    notice("Saved")
+} catch (_: IOException) { notice("Could not save the file. Choose another place and try again.") } catch (_: SecurityException) { notice("Could not save the file there.") }
+
+/** Gives the made file to another app, which may read this one file only. */
+private fun Context.hand(message: Message, action: String, notice: (String) -> Unit) {
+    val made = message.made ?: return
+    try {
+        val folder = File(cacheDir, "made")
+        // Kept a day, as the other app may still be reading it.
+        folder.listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - 86_400_000 }?.forEach { it.deleteRecursively() }
+        val file = File(File(folder, message.id).apply { mkdirs() }, madeName(message.text, made))
+        file.writeBytes(makeFile(message.text, madeType(made)))
+        val uri = FileProvider.getUriForFile(this, "$packageName.camera", file)
+        val intent = Intent(action).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (action == Intent.ACTION_SEND) startActivity(Intent.createChooser(intent.setType(madeType(made).mime).putExtra(Intent.EXTRA_STREAM, uri).apply { clipData = ClipData.newRawUri(null, uri) }, null))
+        else startActivity(intent.setDataAndType(uri, madeType(made).mime))
+    } catch (_: ActivityNotFoundException) { notice("No app on this phone opens this kind of file") } catch (_: IOException) { notice("The file could not be made. Free some space and try again.") }
+}
+
 /** The pages of an open PDF; Android's reader opens one page at a time. */
 private class PdfPages(file: File) {
     private val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
@@ -261,19 +346,55 @@ internal fun FileViewer(file: SentFile, library: Library, close: () -> Unit) {
             } ?: Shown.Gone
         } else try { shown = Shown.Pages(pdf); awaitCancellation() } finally { pdf.close() }
     }
+    Viewer(file.name, shown, close) { done ->
+        DropdownMenuItem({ Text("Remove from this phone", color = colors.error) }, { done(); library.remove(file.id); close() },
+            leadingIcon = { Icon(NiteIcons.DeleteOutline, null, tint = colors.error) })
+    }
+}
+
+/** A file NiteLM made, as it will look: pages for documents, slides and tables, the words of any other. */
+@Composable
+internal fun MadeFileViewer(message: Message, notice: (String) -> Unit, close: () -> Unit) {
+    val context = LocalContext.current
+    val made = message.made ?: return
+    var shown by remember(message) { mutableStateOf<Shown>(Shown.Opening) }
+    LaunchedEffect(message) {
+        val type = madeType(made)
+        val pages = when (type) {
+            FileType.pptx -> ::slidePages
+            FileType.pdf, FileType.docx, FileType.xlsx, FileType.csv, FileType.md -> ::pdfDocument
+            else -> null
+        }
+        val pdf = if (pages == null) null else withContext(Dispatchers.IO) {
+            val copy = File.createTempFile("look", ".pdf", context.cacheDir)
+            try { copy.writeBytes(pages(message.text)); PdfPages(copy) } catch (_: IOException) { null } finally { copy.delete() } // open already, so it can be read on
+        }
+        if (pdf == null) shown = Shown.Words(withContext(Dispatchers.Default) { if (pages == null) makeFile(message.text, type).decodeToString() else message.text }.lines().chunked(40).map { null to it.joinToString("\n") })
+        else try { shown = Shown.Pages(pdf); awaitCancellation() } finally { pdf.close() }
+    }
+    val save = saveMade(message, notice)
+    Viewer(madeName(message.text, made), shown, close) { done ->
+        DropdownMenuItem({ Text("Save") }, { done(); save() }, leadingIcon = { Icon(NiteIcons.Download, null) })
+        DropdownMenuItem({ Text("Share") }, { done(); context.hand(message, Intent.ACTION_SEND, notice) }, leadingIcon = { Icon(NiteIcons.Share, null) })
+        DropdownMenuItem({ Text("Open in another app") }, { done(); context.hand(message, Intent.ACTION_VIEW, notice) }, leadingIcon = { Icon(NiteIcons.FileOpen, null) })
+    }
+}
+
+@Composable
+private fun Viewer(name: String, shown: Shown, close: () -> Unit, menuItems: @Composable (done: () -> Unit) -> Unit) {
+    val colors = MaterialTheme.colorScheme
     BackHandler(onBack = close)
     Column(Modifier.fillMaxSize().background(colors.background).pointerInput(Unit) { detectTapGestures { } }.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
         Row(Modifier.fillMaxWidth().heightIn(min = NiteChrome.headerHeight).padding(horizontal = NiteChrome.headerGutter), verticalAlignment = Alignment.CenterVertically) {
             ChromeAction(NiteIcons.ArrowBack, "Close the file", close)
-            Text(file.name, Modifier.weight(1f).padding(horizontal = 12.dp).semantics { heading() }, style = MaterialTheme.typography.titleMedium,
+            Text(name, Modifier.weight(1f).padding(horizontal = 12.dp).semantics { heading() }, style = MaterialTheme.typography.titleMedium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             Box {
                 var menu by remember { mutableStateOf(false) }
                 ChromeAction(NiteIcons.MoreVert, "File options", { menu = true }, shown != Shown.Gone)
                 DropdownMenu(menu, { menu = false }, shape = RoundedCornerShape(20.dp), containerColor = colors.surfaceContainer, tonalElevation = 0.dp,
                     shadowElevation = 2.dp, border = colors.chromeBorder()) {
-                    DropdownMenuItem({ Text("Remove from this phone", color = colors.error) }, { menu = false; library.remove(file.id); close() },
-                        leadingIcon = { Icon(NiteIcons.DeleteOutline, null, tint = colors.error) })
+                    menuItems { menu = false }
                 }
             }
         }
@@ -287,7 +408,7 @@ internal fun FileViewer(file: SentFile, library: Library, close: () -> Unit) {
                 var zoom by remember { mutableFloatStateOf(1f) }
                 var move by remember { mutableStateOf(Offset.Zero) }
                 val pinch = rememberTransformableState { change, pan, _ -> zoom = (zoom * change).coerceIn(1f, 5f); move = if (zoom == 1f) Offset.Zero else move + pan }
-                Image(now.image.asImageBitmap(), file.name, Modifier.fillMaxSize().clipToBounds()
+                Image(now.image.asImageBitmap(), name, Modifier.fillMaxSize().clipToBounds()
                     .pointerInput(Unit) { detectTapGestures(onDoubleTap = { zoom = if (zoom > 1.2f) 1f else 2.5f; move = Offset.Zero }) }
                     .transformable(pinch).graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = move.x; translationY = move.y })
             }

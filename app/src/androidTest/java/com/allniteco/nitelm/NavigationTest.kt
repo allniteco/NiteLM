@@ -206,20 +206,22 @@ class NavigationTest {
 
     @Test fun backFromAChatReturnsToTheListAsItWasLeft() {
         openHome()
-        val chat = com.allniteco.nitelm.core.Conversation(title = "Kept for later", messages = listOf(com.allniteco.nitelm.core.Message(user = true, text = "hello there")))
+        // Opening it saves it, so each run needs its own.
+        val title = "Kept for later ${System.currentTimeMillis()}"
+        val chat = com.allniteco.nitelm.core.Conversation(title = title, messages = listOf(com.allniteco.nitelm.core.Message(user = true, text = "hello there")))
         val state = state()
         compose.runOnUiThread { state.value = state.value.let { it.copy(conversations = listOf(chat) + it.conversations) } }
         openNavigation()
         compose.onNodeWithText("Projects").performClick()
         waitForText("Search conversations")
-        compose.onNodeWithText("Search conversations").performTextInput("Kept for")
-        compose.onNodeWithText("Kept for later").performClick()
+        compose.onNodeWithText("Search conversations").performTextInput(title.substringAfterLast(' '))
+        compose.onNodeWithText(title).performClick()
         waitForText("hello there")
         fun back() = compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         compose.waitForIdle()
         back()
-        compose.waitUntil(10_000) { compose.onAllNodes(hasSetTextAction() and hasText("Kept for")).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("Kept for later").assertIsDisplayed()
+        compose.waitUntil(10_000) { compose.onAllNodes(hasSetTextAction() and hasText(title.substringAfterLast(' '))).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(title).assertIsDisplayed()
         back()
         waitForText("hello there")
     }
@@ -239,11 +241,58 @@ class NavigationTest {
             compose.onNodeWithText("Use it").performClick()
             compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription("Turn off deep search").fetchSemanticsNodes().isNotEmpty() }
             check(vm().state.value.deep)
-            compose.onNode(hasSetTextAction()).assertIsFocused()
-            shortcut().performClick()
+            compose.waitUntil(10_000) { compose.onAllNodes(hasSetTextAction() and isFocused()).fetchSemanticsNodes().isNotEmpty() }
+            // The keyboard may cover it by now, so it is pressed without a place on the screen.
+            shortcut().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
             compose.waitUntil(10_000) { !vm().state.value.deep }
             compose.onNodeWithText("Use deep search?").assertDoesNotExist()
         } finally { compose.runOnUiThread { state.value = state.value.copy(models = before, deep = false) } }
+    }
+
+    private fun open(quick: Quick) = compose.runOnUiThread { compose.activity.startActivity(quick.intent(compose.activity)) }
+
+    /** The shortcuts on the app's icon and the widget both open the app this way. */
+    @Test fun shortcutsOpenFromAnywhereAndKeepTheDraft() {
+        openHome()
+        compose.onNode(hasSetTextAction()).performTextInput("half written")
+        openNavigation()
+        compose.onNodeWithContentDescription("Settings").performClick()
+        waitForText("Search settings")
+        open(Quick.Ask)
+        compose.waitUntil(10_000) { compose.onAllNodes(hasSetTextAction() and hasText("half written") and isFocused()).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("home-prompt").assertExists()
+
+        val state = state()
+        val before = state.value.models
+        try {
+            compose.runOnUiThread { state.value = state.value.copy(models = emptyList()) }
+            open(Quick.Deep)
+            waitForText("Deep search needs a model. Get one from Models first.")
+            check(!vm().state.value.deep)
+            compose.activity.getSharedPreferences("nitelm-runtime", 0).edit().remove("deepSearch").commit()
+            compose.runOnUiThread { state.value = state.value.copy(models = listOf(com.allniteco.nitelm.core.LocalModel("0".repeat(64), "Test model", "qwen", 1L))) }
+            open(Quick.Deep)
+            waitForText("Use deep search?")
+            check(!vm().state.value.deep)
+            compose.onNodeWithText("Use it").performClick()
+            compose.waitUntil(10_000) { vm().state.value.deep }
+            open(Quick.Deep)
+            compose.waitForIdle()
+            check(vm().state.value.deep) { "a second time keeps it on" }
+        } finally { compose.runOnUiThread { state.value = state.value.copy(models = before, deep = false) } }
+    }
+
+    @Test fun theIconAndTheWidgetOfferWhatTheAppHas() {
+        val context = compose.activity
+        val shortcuts = context.getSystemService(android.content.pm.ShortcutManager::class.java)
+        compose.waitUntil(10_000) { shortcuts.dynamicShortcuts.size == Quick.offered.size }
+        check(shortcuts.dynamicShortcuts.sortedBy { it.rank }.map { it.shortLabel.toString() } == listOf("New chat", "Deep search", "Talk"))
+        compose.runOnUiThread {
+            val widget = android.widget.RemoteViews(context.packageName, R.layout.widget_ask).apply(context, android.widget.FrameLayout(context))
+            check(widget.findViewById<android.view.View>(R.id.widget_deep).contentDescription == "Deep search")
+        }
+        val offered = android.appwidget.AppWidgetManager.getInstance(context).getInstalledProvidersForPackage(context.packageName, null)
+        check(offered.single().provider.className == AskWidget::class.java.name)
     }
 
     @Suppress("UNCHECKED_CAST")

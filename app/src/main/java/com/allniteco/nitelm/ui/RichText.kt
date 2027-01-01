@@ -57,10 +57,11 @@ import java.io.File
 import kotlin.math.max
 
 internal enum class MarkdownKind { Paragraph, Heading, Quote, Code, Math, Table, Rule }
-internal data class MarkdownBlock(val kind: MarkdownKind, val text: String)
+/** [level]: how deep a heading is, 0 for the top. */
+internal data class MarkdownBlock(val kind: MarkdownKind, val text: String, val level: Int = 0)
 
 private val fencePattern = Regex("^ {0,3}(`{3,}|~{3,})(.*)$")
-private val headingPattern = Regex("^ {0,3}#{1,6}\\s+(.+)$")
+private val headingPattern = Regex("^ {0,3}(#{1,6})\\s+(.+)$")
 private val quotePattern = Regex("^ {0,3}> ?(.*)$")
 private val bulletPattern = Regex("^(\\s*)[-*+]\\s+(.+)$")
 private val orderedPattern = Regex("^(\\s*\\d+[.)])\\s+(.+)$")
@@ -153,7 +154,7 @@ internal fun markdownBlocks(text: String): List<MarkdownBlock> = buildList {
             }
             heading != null -> {
                 flush(MarkdownKind.Paragraph)
-                add(MarkdownBlock(MarkdownKind.Heading, heading.groupValues[1]))
+                add(MarkdownBlock(MarkdownKind.Heading, heading.groupValues[2], heading.groupValues[1].length - 1))
             }
             quote != null -> {
                 flush(MarkdownKind.Paragraph)

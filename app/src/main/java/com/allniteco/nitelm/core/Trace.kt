@@ -33,6 +33,8 @@ class Trace(val messageId: String) {
     var opened by mutableIntStateOf(0)
     /** Files are read for the answer. */
     var file by mutableStateOf(false)
+    /** The answer is the contents of a file of this kind. */
+    var made by mutableStateOf<String?>(null)
     /** The model's reasoning, shown once each clause has passed review. */
     var thought by mutableStateOf("")
     /** Characters of the answer shown so far. */

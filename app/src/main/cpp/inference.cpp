@@ -48,6 +48,9 @@ struct Session {
     size_t checkpoint_tokens = 0;
     /** Where the checkpoint stands in the model's own count, in which a picture takes fewer places than it has tokens. */
     llama_pos checkpoint_pos = 0;
+    /** The same after a prompt that asks for reasoning, up to where it says so: asking again without reasoning goes on from here. */
+    std::vector<uint8_t> asked;
+    size_t asked_tokens = 0;
     llama_token pending_token = LLAMA_TOKEN_NULL;
     int remaining = 0;
     int output_limit = 0;
@@ -64,6 +67,8 @@ void forget(Session & s) {
     s.past.clear();
     s.checkpoint.clear();
     s.checkpoint_tokens = 0;
+    s.asked.clear();
+    s.asked_tokens = 0;
 }
 void use_threads(Session & s, int threads) {
     llama_set_n_threads(s.context.get(), threads, threads);
@@ -99,9 +104,13 @@ size_t reuse_memory(Session & s, const std::vector<llama_token> & tokens) {
     // At least the last token is read again: its logits start the answer.
     const size_t shared = std::min(shared_prefix(s.past, tokens), tokens.size() - 1);
     if (shared > 0 && llama_memory_seq_rm(memory, 0, shared, -1)) return shared;
-    if (s.checkpoint_tokens > 0 && s.checkpoint_tokens <= shared &&
-        llama_state_seq_set_data_ext(s.context.get(), s.checkpoint.data(), s.checkpoint.size(), 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY) &&
-        llama_memory_seq_rm(memory, 0, s.checkpoint_tokens, -1)) return s.checkpoint_tokens;
+    const auto back = [&](const std::vector<uint8_t> & state, size_t at) {
+        return at > 0 && at <= shared &&
+            llama_state_seq_set_data_ext(s.context.get(), state.data(), state.size(), 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY) &&
+            llama_memory_seq_rm(memory, 0, at, -1);
+    };
+    if (back(s.asked, s.asked_tokens)) return s.asked_tokens;
+    if (back(s.checkpoint, s.checkpoint_tokens)) return s.checkpoint_tokens;
     llama_memory_clear(memory, true);
     forget(s);
     return 0;
@@ -434,6 +443,12 @@ extern "C" JNIEXPORT jint JNICALL JNI_METHOD(prepare)(JNIEnv * env, jobject, jlo
             // Only an optimisation: a template that cannot render the probe simply gets no checkpoint.
             try { history = shared_prefix(prompt_tokens(s, probe), tokens); } catch (...) { history = 0; }
         }
+        size_t asked = 0;
+        if (pictures.empty() && input.enable_thinking) {
+            auto probe = input;
+            probe.enable_thinking = false;
+            try { asked = shared_prefix(prompt_tokens(s, probe), tokens); } catch (...) { asked = 0; }
+        }
         if (s.cancelled) return 0;
         if (length >= static_cast<size_t>(context)) {
             fail(env, "The latest prompt exceeds the context budget. Shorten it or reduce the output limit.");
@@ -519,12 +534,20 @@ extern "C" JNIEXPORT jint JNICALL JNI_METHOD(prepare)(JNIEnv * env, jobject, jlo
             saved = checkpoint;
             saved_tokens = checkpoint_tokens;
         }
+        std::vector<uint8_t> question;
+        if (asked > reused && asked < tokens.size()) {
+            if (!read(reused, asked)) return 0;
+            question = save_state(s);
+            reused = asked;
+        }
         if (!read(reused, tokens.size())) return 0;
         __android_log_print(ANDROID_LOG_INFO, "NiteNative", "prompt %d tokens of %d, %zu reused, checkpoint at %zu (%zu KiB)",
             total, context, kept, saved_tokens, saved.size() / 1024);
         s.past = std::move(tokens);
         s.checkpoint = std::move(saved);
         s.checkpoint_tokens = saved_tokens;
+        s.asked_tokens = question.empty() ? 0 : asked;
+        s.asked = std::move(question);
         return total;
     } catch (...) { fail(env, "Could not format or evaluate the model prompt"); return 0; }
 }

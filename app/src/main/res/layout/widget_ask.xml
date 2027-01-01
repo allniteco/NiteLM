@@ -1,0 +1,15 @@
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent">
+    <LinearLayout android:id="@android:id/background" android:layout_width="match_parent" android:layout_height="56dp" android:layout_gravity="center"
+        android:background="@drawable/widget_background" android:gravity="center_vertical" android:orientation="horizontal" android:paddingHorizontal="4dp">
+        <LinearLayout android:id="@+id/widget_ask" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
+            android:background="@drawable/widget_press" android:gravity="center_vertical" android:orientation="horizontal" android:paddingHorizontal="8dp">
+            <ImageView android:layout_width="32dp" android:layout_height="32dp" android:importantForAccessibility="no" android:src="@mipmap/ic_launcher_round" />
+            <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="12dp" android:layout_weight="1" android:ellipsize="end"
+                android:maxLines="1" android:text="@string/widget_hint" android:textColor="@color/widget_hint" android:textSize="16sp" />
+        </LinearLayout>
+        <ImageView android:id="@+id/widget_deep" android:layout_width="48dp" android:layout_height="48dp" android:background="@drawable/widget_press"
+            android:contentDescription="@string/quick_deep" android:padding="12dp" android:src="@drawable/quick_search" />
+        <ImageView android:id="@+id/widget_talk" android:layout_width="48dp" android:layout_height="48dp" android:background="@drawable/widget_press"
+            android:contentDescription="@string/quick_talk" android:padding="12dp" android:src="@drawable/quick_talk" android:visibility="gone" />
+    </LinearLayout>
+</FrameLayout>

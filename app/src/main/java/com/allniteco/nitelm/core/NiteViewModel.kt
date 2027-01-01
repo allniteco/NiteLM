@@ -79,6 +79,8 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
     /** Text shared from another app, waiting to be put in the message field. */
     private val incoming = MutableStateFlow<String?>(null)
     val shared = incoming.asStateFlow()
+    /** What a shortcut or the widget opened the app for, until the screen has done it. */
+    internal val quick = MutableStateFlow<com.allniteco.nitelm.Quick?>(null)
     /** Models the person found on Hugging Face and started downloading. */
     private val foundModels = MutableStateFlow(runtimePrefs.getStringSet(FOUND, emptySet()).orEmpty().mapNotNull(ModelArtifact::fromJson))
     internal val found = foundModels.asStateFlow()
@@ -659,13 +661,23 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         val withPicture = c.messages.last { it.user }.files.any { it.picture }
         // A question sent with a picture is about the picture.
         val deep = voice == null && !withPicture && c.messages.last { it.user }.id == deepFor
-        val toLookUp = if (voice != null || continuing || round > 0 || withPicture || !(mutable.value.web || deep)) null
+        // A file to make: the model is told how to write it, and NiteLM builds it from the answer. Speech makes none.
+        val asking = c.messages.indexOfLast { it.user }
+        val before = c.messages.take(asking).lastOrNull { !it.user && !it.demo }
+        val request = if (voice != null || continuing) null else fileRequest(prompt, before)
+        // "Save that as a PDF": the answer itself goes in, word for word.
+        val copied = request?.takeIf { it.again && c.messages[asking].files.isEmpty() }?.let {
+            if (before != null) before.text.takeIf(it.type::suits)
+            else if (library.state.value.documentsFor(c).isEmpty()) "What should be in it? Say what it is about, for example “${it.type.label} about healthy breakfasts”." else null
+        }
+        val made = if (continuing) c.messages.last().made else request?.made.takeUnless { copied != null && before == null }
+        val toLookUp = if (voice != null || continuing || round > 0 || withPicture || copied != null || !(mutable.value.web || deep)) null
             else linkIn(prompt) ?: webQuestion(prompt, c.messages.dropLast(1).filter { it.user && it.text.isNotBlank() }.map { it.text },
                 withFiles = library.state.value.documents.any { c.id in it.chats }, outright = deep)
         val always = mutable.value.model?.reasoning == Reasoning.Always
         // Small models talk themselves out of what they just read: with a 0.8B model 7 of 12 answers from the web were
         // right after reasoning and 12 of 12 without it.
-        val think = think && ((toLookUp == null && !withPicture) || always)
+        val think = think && copied == null && (toLookUp == null || always)
         val p = mutable.value.preferences.let { base ->
             // More to read, and room to say it in one go: going on in a second round would read every page again.
             if (deep) base.copy(mode = Mode.Adaptive, context = maxOf(base.context, DEEP_CONTEXT), outputTokens = maxOf(base.outputTokens, 1024))
@@ -690,9 +702,10 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         val response = StringBuilder(existing?.text.orEmpty())
         val initialLength = response.length
         val prefix = response.toString()
-        val message = existing ?: if (messageId != null) Message(messageId, false, "") else Message(user = false, text = "")
+        val message = existing ?: if (messageId != null) Message(messageId, false, "", made = made) else Message(user = false, text = "", made = made)
         val trace = traces[message.id]?.takeIf { round > 0 } ?: Trace(message.id).also { traces[message.id] = it }
         trace.round++
+        trace.made = made
         mutable.update { it.copy(generating = true, runtime = RuntimeState.Preparing, metrics = null, streamingId = message.id) }
         preview.value = prefix
         viewModelScope.launch {
@@ -724,12 +737,19 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
                 var webPages = emptyList<Pair<WebPage, String>>()
                 var lastReveal = 0L
                 val off = mutable.value.toolsOff
-                engine.generate(GenerationRequest(prompt, p.mode, c.messages, p, continuing, think, model, style = library.state.value.style(c, voice),
+                // A question about two things: each side's facts by themselves. When one side has no pages, or the model must reason, as any other.
+                val sides = if (deep && !think && !continuing && web != null) sidesIn(web.question) else null
+                val read = sides?.let { s -> listOf(web!!.about(s.a, s.b, s.about, SIDE_ROOM), web.about(s.b, s.a, s.about, SIDE_ROOM)) }?.takeIf { both -> both.all { it.isNotEmpty() } }
+                if (read != null) { webPages = read.flatten(); sources = webPages.map { it.first.source }.distinct().take(5) }
+                val guide = made?.let { madeType(it).instructions(prompt, fileRequest(prompt, before)?.edit == true) }
+                (if (copied != null) flowOf(GenerationEvent.Phase(RuntimeState.Generating), GenerationEvent.Delta(copied), GenerationEvent.Completed)
+                else if (read != null) compare(web!!.question, sides!!, read, p) else engine.generate(GenerationRequest(prompt, p.mode, c.messages, p, continuing, think, model, style = library.state.value.style(c, voice),
                     alwaysThinks = always, preface = { room ->
                         // Spoken answers skip files: reading passages first would hold up the reply.
-                        library.ground(c, prompt, room, files = voice == null, web = web, quick = p.mode == Mode.Lite, off = off).also { sources = it.sources; webPages = it.web; trace.file = it.passages.isNotEmpty() }.preface()
+                        val found = library.ground(c, prompt, room - tokens(guide.orEmpty()), files = voice == null, web = web, quick = p.mode == Mode.Lite, off = off).also { sources = it.sources; webPages = it.web; trace.file = it.passages.isNotEmpty() }.preface()
+                        listOfNotNull(found, guide).joinToString("\n\n").ifEmpty { null }
                     }, off = off, files = voice == null && (withPicture || library.state.value.documentsFor(c).isNotEmpty()),
-                    eyes = if (voice != null) null else mutable.value.model?.let(models::eyes), picture = library::picture))
+                    eyes = if (voice != null) null else mutable.value.model?.let(models::eyes), picture = library::picture)))
                     .transform<GenerationEvent, Any> { event ->
                         if (event !is GenerationEvent.Delta) { emit(event); return@transform }
                         val answer = split.feed(event.text)
@@ -863,7 +883,8 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun lookUp(question: String, prompt: String, trace: Trace, deep: Preferences?, always: Boolean): WebAnswer? {
         trace.stage(Stage.Searching)
         val isLink = linkIn(question) == question
-        val searches = if (deep == null || isLink) null else searchesIn(if (always) "" else otherSearches(question, deep), question)
+        val searches = if (deep == null || isLink) null else sidesIn(question)?.let { sides -> listOf(question) + sides.both.map { "$it ${sides.about}".trim() } }
+            ?: searchesIn(if (always) "" else otherSearches(question, deep), question)
         if (cancelRequested) return null
         // On its own, so that Stop and the time limit never wait for a slow connection to give up.
         val work = viewModelScope.async(Dispatchers.IO) {
@@ -884,6 +905,55 @@ class NiteViewModel(app: Application) : AndroidViewModel(app) {
         if (deep != null) throw DeepSearchFailed(why)
         notice("$why This answer comes from the model alone.")
         return null
+    }
+
+    /**
+     * Compares the two [sides] of [question] from what was [read] about each: the facts of one, those of the other, then a
+     * conclusion, which is left out when it disagrees with them. One answer to whoever collects it.
+     */
+    private fun compare(question: String, sides: Sides, read: List<List<Pair<WebPage, String>>>, p: Preferences) = flow {
+        suspend fun ask(text: String, limit: Int, preface: (suspend (Int) -> String?)? = null, line: suspend (String) -> Unit): String {
+            val said = StringBuilder()
+            var from = 0
+            engine.generate(GenerationRequest(text, p.mode, listOf(Message(user = true, text = text)), p.copy(outputTokens = limit, temperature = 0f, localName = "", customInstructions = ""), preface = preface)).collect { event ->
+                when (event) {
+                    is GenerationEvent.Delta -> {
+                        said.append(event.text)
+                        // Whole lines only: a number is not known until its last digit.
+                        while (said.indexOf("\n", from) >= 0) { val end = said.indexOf("\n", from); line(said.substring(from, end)); from = end + 1 }
+                    }
+                    is GenerationEvent.Phase, is GenerationEvent.Metrics -> emit(event)
+                    GenerationEvent.Completed -> { if (from < said.length) line(said.substring(from)); from = said.length }
+                    // The line it was cut in is not a whole fact.
+                    GenerationEvent.OutputLimit -> from = said.length
+                    else -> Unit
+                }
+            }
+            return said.toString()
+        }
+        val facts = sides.both.mapIndexed { i, side ->
+            var pages = ""
+            val kept = linkedMapOf<Set<String>, String>()
+            emit(GenerationEvent.Delta("${if (i > 0) "\n" else ""}**$side**\n\n"))
+            // A phone short of memory has less room: then the best of the pages.
+            ask(askForFacts(side, sides.about), 200, preface = { room ->
+                var left = room * 3 / 2
+                pages = read[i].takeWhile { (page, text) -> left -= tokens(text) + tokens(page.label) + 4; left >= 0 }.joinToString("\n") { (page, text) -> "[${page.label}]\n$text" }
+                "Parts of web pages:\n$pages"
+            }) { line ->
+                val fact = factIn(line, pages, sides.both[1 - i])
+                if (fact != null && kept.size < 6 && kept.putIfAbsent(terms(fact).toSet(), fact) == null) emit(GenerationEvent.Delta("- $fact\n"))
+            }
+            if (cancelRequested) return@flow
+            if (kept.isEmpty()) emit(GenerationEvent.Delta("The pages found give nothing clear.\n"))
+            ownFacts(kept.values.joinToString("\n") { "- $it" }, side)
+        }
+        if (facts.none { it.isEmpty() }) {
+            val conclusion = ask(askForConclusion(question, sides, facts[0], facts[1]), 90) {}
+            if (cancelRequested) return@flow
+            checkedConclusion(conclusion, sides, facts[0], facts[1])?.let { emit(GenerationEvent.Delta("\n$it")) }
+        }
+        emit(GenerationEvent.Completed)
     }
 
     /** What the model would also search for. Only [question] is shown to it, so nothing else from the chat can end up in a search. */
@@ -929,6 +999,8 @@ private const val MAX_AUTO_ROUNDS = 12
 private const val LIVE_OUTPUT_TOKENS = 160
 private class DeepSearchFailed(why: String) : Exception(why)
 private const val LOOK_UP_MS = 15_000L
+/** What is read about each side of a comparison, in tokens. */
+private const val SIDE_ROOM = 1_100
 private const val DEEP_MS = 30_000L
 private const val DEEP_CONTEXT = 4096
 private const val DEEP = "deepSearch"
